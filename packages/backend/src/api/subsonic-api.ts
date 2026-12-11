@@ -198,7 +198,21 @@ export const makeSubsonicAPI = (config: SubsonicApiConfig) =>
     const json = <T extends Schema.Struct<Schema.Struct.Fields>>(method: string, params: RequestParams, parse: ResponseParser<T>, retries: number) =>
       Effect.gen(function* () {
         const response = yield* request(method, params, retries);
-        const text = yield* response.text;
+        // A stalled body must not block the session's only playlist worker forever.
+        // Leave streaming library reads on their existing unlimited body policy.
+        const text = yield* method.endsWith("Playlist") || method === "getPlaylists"
+          ? response.text.pipe(
+              Effect.timeoutOrElse({
+                duration: "2 minutes",
+                orElse: () =>
+                  Effect.fail(
+                    new HttpClientError.HttpClientError({
+                      reason: new HttpClientError.TransportError({ request: response.request, description: "playlist response did not finish within 2 minutes" }),
+                    }),
+                  ),
+              }),
+            )
+          : response.text;
         const payload = yield* Effect.try({
           try: () => (text === "" ? null : JSON.parse(text)),
           catch: (cause) => new HttpClientError.HttpClientError({ reason: new HttpClientError.DecodeError({ request: response.request, response, cause }) }),

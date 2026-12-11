@@ -207,7 +207,25 @@ describe("Effect SubsonicAPI", () => {
     }),
   );
 
-  it.effect("does not time a response out once its headers are in, however long the body takes", () =>
+  it.effect("bounds a stalled playlist response after headers without repeating the write", () =>
+    Effect.gen(function* () {
+      let calls = 0;
+      const client = HttpClient.make((request) => {
+        calls++;
+        return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(new ReadableStream())));
+      });
+      const failure = yield* Effect.gen(function* () {
+        const api = yield* SubsonicAPI;
+        const hanging = yield* Effect.forkChild(Effect.flip(api.createPlaylist({ name: "Mix" })));
+        yield* TestClock.adjust("2 minutes");
+        return yield* Fiber.join(hanging);
+      }).pipe(Effect.provide(withClient(client)));
+      expect(failure.message).toContain("did not finish");
+      expect(calls).toBe(1);
+    }),
+  );
+
+  it.effect("does not time a library response out once its headers are in, however long the body takes", () =>
     Effect.gen(function* () {
       let release!: () => void;
       const body = new ReadableStream<Uint8Array>({

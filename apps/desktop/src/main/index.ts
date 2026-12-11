@@ -54,7 +54,7 @@ async function startAppOrReset(options: AppOptions): Promise<Awaited<ReturnType<
       const { response } = await dialog.showMessageBox({
         type: "error",
         message: "The library database could not be opened",
-        detail: `${cause.databasePath}\n\n${cause.message}\n\nThe library is a copy of what is on your server. Resetting deletes this file and the downloaded covers. You log in again, and the library is downloaded again.`,
+        detail: `${cause.databasePath}\n\n${cause.message}\n\nResetting permanently deletes unsynced playlist edits, the saved login, this database and downloaded covers. Only data already on the server can be downloaded again.`,
         buttons: ["Reset library", "Quit"],
         defaultId: 1,
         cancelId: 1,

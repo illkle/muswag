@@ -10,7 +10,8 @@ import type { LibrarySyncStatus } from "@muswag/model";
 import type { BinaryState } from "#shared/commands/player";
 
 const mocks = vi.hoisted(() => ({
-  logout: vi.fn<() => Promise<void>>(),
+  logout: vi.fn<(discard?: boolean) => Promise<void>>(),
+  syncPlaylists: vi.fn(),
   openMpvDialog: vi.fn(),
   playerError: null as string | null,
   librarySync: { running: false, progress: null, error: null, lastSyncedAt: null } as LibrarySyncStatus,
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   user: { id: 1, password: "secret", url: "https://music.example.com/", username: "tester" } as { id: number; password: string; url: string; username: string } | undefined,
 }));
 
+vi.mock("#/playlists/actions", () => ({ PlaylistActions: { syncNow: mocks.syncPlaylists } }));
 vi.mock("#/session/session", () => ({
   Session: { logout: mocks.logout },
   useUser: () => ({ data: mocks.user }),
@@ -192,6 +194,21 @@ describe("ServerMenu", () => {
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Log out" }));
     await waitFor(() => expect(mocks.logout).toHaveBeenCalledOnce());
+  });
+
+  it("rechecks pending edits after sync and only discards them on explicit confirmation", async () => {
+    const error = Object.assign(new Error("Unsynced edits"), { name: "PendingPlaylistChanges" });
+    mocks.logout.mockRejectedValueOnce(error).mockRejectedValueOnce(error);
+    renderServerMenu();
+    fireEvent.click(screen.getByRole("button", { name: "Log out…" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.click(dialog.getByRole("button", { name: "Log out" }));
+    fireEvent.click(await dialog.findByRole("button", { name: "Sync and log out" }));
+    await waitFor(() => expect(mocks.logout).toHaveBeenCalledTimes(2));
+    expect(mocks.syncPlaylists).toHaveBeenCalledOnce();
+    expect(mocks.logout.mock.calls).toEqual([[], []]);
+    fireEvent.click(await dialog.findByRole("button", { name: "Discard edits and log out" }));
+    await waitFor(() => expect(mocks.logout).toHaveBeenLastCalledWith(true));
   });
 
   it("does not log out when the confirmation is cancelled", async () => {

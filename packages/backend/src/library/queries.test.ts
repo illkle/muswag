@@ -553,6 +553,8 @@ describe("LibraryQueries albums list", () => {
       yield* seed({ songs: [apiSong("one", "album"), apiSong("two", "album")] });
       const playlist = yield* (yield* PlaylistCommands).create({ name: "Mix", songIds: ["two", "gone", "one", "two"] });
 
+      expect(yield* LibraryQueries.playlists()).toEqual([{ id: playlist.id, name: "Mix", comment: "", public: false, readonly: false, owner: null, songCount: 4, pending: true }]);
+      expect(yield* LibraryQueries.playlistSongIds(playlist.id)).toEqual(["two", "gone", "one", "two"]);
       const detail = yield* LibraryQueries.playlist(playlist.id);
       expect(detail.playlist?.local?.entries.map(({ songId }) => songId)).toEqual(["two", "gone", "one", "two"]);
       expect(detail.songs.map(({ id }) => id).sort()).toEqual(["one", "two"]);
@@ -571,7 +573,7 @@ describe("LibraryQueries albums list", () => {
       expect(yield* LibraryQueries.sourceName({ type: "playlist", playlistId: playlist.id })).toBe("Mix");
       expect(yield* LibraryQueries.sourceName({ type: "album", albumId: "gone" })).toBeNull();
       expect(yield* LibraryQueries.sourceName({ type: "library", sort: "title" })).toBeNull();
-      expect((yield* LibraryQueries.playlists()).map(({ local }) => local?.name)).toEqual(["Mix"]);
+      expect((yield* LibraryQueries.playlists()).map(({ name }) => name)).toEqual(["Mix"]);
     }).pipe(Effect.provide(layer)),
   );
 

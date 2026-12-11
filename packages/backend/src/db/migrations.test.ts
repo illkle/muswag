@@ -59,6 +59,29 @@ describe("migrations", () => {
     db.close();
   });
 
+  it("holds pre-journal drafts, edits and deletions for review without flagging synced playlists", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      const at = migrations.findIndex((m) => m.name.endsWith("_playlist_outbox"));
+      for (const sql of migrations.slice(0, at).flatMap((m) => m.sql)) db.exec(sql);
+      const row = db.prepare("INSERT INTO playlists(id, serverId, base, local, revision) VALUES(?,?,?,?,1)");
+      const state = JSON.stringify({ name: "Mine", comment: "", public: false, readonly: false, entries: [] });
+      row.run("clean", "clean", state, state);
+      row.run("draft", null, null, state);
+      row.run("edited", "edited", state, state.replace("Mine", "Renamed"));
+      row.run("gone", "gone", state, null);
+      for (const sql of migrations.slice(at).flatMap((m) => m.sql)) db.exec(sql);
+      expect(db.prepare("SELECT playlistId, json_extract(attempt,'$.type') AS kind FROM playlist_attempts WHERE issue IS NOT NULL ORDER BY playlistId").all()).toEqual([
+        { playlistId: "draft", kind: "create" },
+        { playlistId: "edited", kind: "update" },
+        { playlistId: "gone", kind: "delete" },
+      ]);
+      expect(db.prepare("SELECT * FROM playlist_operations").all()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
   it("give the songs already stored the order keys a sync would, as far as SQLite can make them", () => {
     const db = new DatabaseSync(":memory:");
     const at = migrations.findIndex((migration) => migration.name.endsWith("_songs_order_keys"));

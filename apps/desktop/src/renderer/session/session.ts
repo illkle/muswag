@@ -30,9 +30,9 @@ export const Session = {
     return startPromise;
   },
 
-  login: (credentials: LoginCredentials) => appCommand("session:login", credentials).then(() => undefined),
+  login: (credentials: LoginCredentials, discardPending = false) => appCommand("session:login", credentials, discardPending).then(() => undefined),
   /** Main stops playback, ends the session and deletes the local library. */
-  logout: () => appCommand("session:logout").then(() => undefined),
+  logout: (discardPending = false) => appCommand("session:logout", discardPending).then(() => undefined),
 };
 
 export const useUser = () => {

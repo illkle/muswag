@@ -5,7 +5,6 @@ export * from "./db/changes.js";
 export * from "./db/database.js";
 export * from "./library/library-sync.js";
 export * from "./playlists/commands.js";
-export * from "./playlists/merge.js";
 export * from "./playlists/sync-manager.js";
 export * from "./session/credentials-store.js";
 export * from "./session/session-manager.js";

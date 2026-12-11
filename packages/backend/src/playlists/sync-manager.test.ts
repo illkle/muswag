@@ -1,213 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { it as effectIt } from "@effect/vitest";
-import {
-  playlists,
-  SubsonicApiError,
-  SubsonicDecodeError,
-  type CreatePlaylistArgs,
-  type CreatePlaylistInput,
-  type DeletePlaylistArgs,
-  type GetPlaylistArgs,
-  type PlaylistRecord,
-  type PlaylistSyncStatus,
-  type PlaylistWithSongs,
-  type UpdatePlaylistArgs,
-} from "@muswag/model";
-import { Clock, Effect, Layer, ManagedRuntime, Stream } from "effect";
+import { type GetPlaylistArgs, type PlaylistSyncStatus, SubsonicApiError, SubsonicDecodeError } from "@muswag/model";
+import { Effect, Layer, Stream } from "effect";
 import { TestClock } from "effect/testing";
 
 import { SubsonicAPI, type SubsonicApiService } from "../api/subsonic-api.js";
-import { Db, write } from "../db/database.js";
-import { rowOf, seed, TestDatabase } from "../test/index.js";
-import { PlaylistCommands, PlaylistEdits } from "./commands.js";
-import { PlaylistSyncManager, PlaylistSyncManagerLive, type PlaylistSyncManagerOptions } from "./sync-manager.js";
-
-type FakePlaylist = {
-  id: string;
-  name: string;
-  comment: string;
-  public: boolean;
-  songIds: string[];
-  owner?: string;
-  changed?: string;
-};
-
-function apiPlaylist(playlist: FakePlaylist): PlaylistWithSongs {
-  const { changed, ...rest } = playlist;
-  return {
-    ...rest,
-    songCount: playlist.songIds.length,
-    duration: playlist.songIds.length * 60,
-    created: "2026-07-10T00:00:00.000Z",
-    changed: changed ?? "2026-07-10T00:00:00.000Z",
-    entry: playlist.songIds.map((id) => ({ id, title: id, isDir: false })),
-  };
-}
-
-class FakePlaylistApi {
-  readonly username = "alice";
-  readonly playlists = new Map<string, FakePlaylist>();
-  readonly getPlaylistCalls: string[] = [];
-  readonly updatePlaylistCalls: UpdatePlaylistArgs[] = [];
-  getPlaylistsCalls = 0;
-  readonly getPlaylistsCallTimes: number[] = [];
-  createError: Error | undefined;
-  createPlaylistStarted: (() => void) | undefined;
-  createPlaylistGate: Promise<void> | undefined;
-  listError: Error | undefined;
-  getPlaylistStarted: (() => void) | undefined;
-  getPlaylistGate: Promise<void> | undefined;
-  getPlaylistHook: ((id: string, callNumber: number) => void) | undefined;
-  /** The Subsonic error code the server answers a change to the playlist of this name with. */
-  readonly refusals = new Map<string, number>();
-  nextId = 1;
-
-  private refusal(method: string, name: string | undefined) {
-    const code = name === undefined ? undefined : this.refusals.get(name);
-    return code === undefined ? undefined : new SubsonicApiError({ method, code, message: `server said ${code}` });
-  }
-
-  getPlaylists = Clock.currentTimeMillis.pipe(
-    Effect.flatMap((now) => {
-      this.getPlaylistsCalls += 1;
-      this.getPlaylistsCallTimes.push(now);
-      if (this.listError) return Effect.fail(this.listError);
-      return Effect.succeed({
-        status: "ok" as const,
-        version: "1.16.1",
-        playlists: { playlist: [...this.playlists.values()].map((playlist) => apiPlaylist(playlist)) },
-      });
-    }),
-  );
-
-  getPlaylist({ id }: GetPlaylistArgs) {
-    return Effect.promise(async () => {
-      this.getPlaylistCalls.push(id);
-      this.getPlaylistStarted?.();
-      await this.getPlaylistGate;
-      this.getPlaylistHook?.(id, this.getPlaylistCalls.length);
-      const playlist = this.playlists.get(id);
-      if (!playlist) throw new Error(`Missing playlist: ${id}`);
-      return { status: "ok" as const, version: "1.16.1", playlist: apiPlaylist(playlist) };
-    });
-  }
-
-  createPlaylist(args: CreatePlaylistArgs) {
-    const refusal = this.refusal("createPlaylist", args.name);
-    if (refusal) return Effect.fail(refusal);
-    return Effect.promise(async () => {
-      if (this.createError) throw this.createError;
-      this.createPlaylistStarted?.();
-      await this.createPlaylistGate;
-      const id = `server-${this.nextId++}`;
-      const playlist = {
-        id,
-        name: args.name ?? "Untitled",
-        comment: "",
-        public: false,
-        songIds: args.songId ?? [],
-      };
-      this.playlists.set(id, playlist);
-      return { status: "ok" as const, version: "1.16.1", playlist: apiPlaylist(playlist) };
-    });
-  }
-
-  updatePlaylist(args: UpdatePlaylistArgs) {
-    const refusal = this.refusal("updatePlaylist", args.name);
-    if (refusal) return Effect.fail(refusal);
-    return Effect.sync(() => {
-      this.updatePlaylistCalls.push(args);
-      const playlist = this.playlists.get(args.playlistId);
-      if (!playlist) throw new Error(`Missing playlist: ${args.playlistId}`);
-      for (const index of args.songIndexToRemove ?? []) {
-        playlist.songIds.splice(index, 1);
-      }
-      playlist.songIds.push(...(args.songIdToAdd ?? []));
-      if (args.name !== undefined) playlist.name = args.name;
-      if (args.comment !== undefined) playlist.comment = args.comment;
-      if (args.public !== undefined) playlist.public = args.public;
-      return { status: "ok" as const, version: "1.16.1" };
-    });
-  }
-
-  deletePlaylist({ id }: DeletePlaylistArgs) {
-    const refusal = this.refusal("deletePlaylist", this.playlists.get(id)?.name);
-    if (refusal) return Effect.fail(refusal);
-    return Effect.sync(() => {
-      this.playlists.delete(id);
-      return { status: "ok" as const, version: "1.16.1" };
-    });
-  }
-}
-
-const databaseLayer = () => PlaylistCommands.layer.pipe(Layer.provideMerge(PlaylistEdits.layer), Layer.provideMerge(TestDatabase()));
-
-/** The database and playlist commands, which outlive any one manager like they outlive a session. */
-async function createDb(records: PlaylistRecord[] = []) {
-  const runtime = ManagedRuntime.make(databaseLayer());
-  const run = <A, E>(effect: Effect.Effect<A, E, Layer.Success<ReturnType<typeof databaseLayer>>>) => runtime.runPromise(effect);
-  const commands = await run(PlaylistCommands);
-  if (records.length > 0) await run(seed({ playlists: records }));
-  return {
-    runtime,
-    create: (input: CreatePlaylistInput) => run(commands.create(input)),
-    rename: (id: string, name: string) => run(commands.rename(id, name)),
-    addEntry: (id: string, songId: string) => run(commands.addEntries(id, [songId])).then(([entry]) => entry!),
-    removeEntry: (id: string, entryId: string) => run(commands.removeEntry(id, entryId)),
-    moveEntries: (id: string, entryIds: readonly string[], beforeEntryId: string | null) => run(commands.moveEntries(id, entryIds, beforeEntryId)),
-    delete: (id: string) => run(commands.delete(id)),
-    get: (id: string) => run(rowOf(playlists, id)),
-    all: () => run(Db.use((db) => db.select().from(playlists))),
-    clear: () => run(Db.use((db) => write(db.delete(playlists)))),
-  };
-}
-
-type TestDb = Awaited<ReturnType<typeof createDb>>;
-
-function managerLayer(db: TestDb, api: FakePlaylistApi, options: PlaylistSyncManagerOptions = {}) {
-  return PlaylistSyncManagerLive({
-    intervalMs: 0,
-    debounceMs: 10_000,
-    retryMs: 10_000,
-    ...options,
-  }).pipe(Layer.provide(Layer.mergeAll(Layer.effectContext(db.runtime.contextEffect), Layer.succeed(SubsonicAPI, api as unknown as SubsonicApiService))));
-}
-
-function createManager(db: TestDb, api: FakePlaylistApi, options: PlaylistSyncManagerOptions = {}) {
-  const runtime = ManagedRuntime.make(managerLayer(db, api, options));
-  const service = runtime.runSync(PlaylistSyncManager);
-
-  return {
-    getStatus: () => runtime.runSync(service.status),
-    /** The statuses `select` lets through, starting with the current one. Fails if they take over a second. */
-    statuses: (select: (changes: Stream.Stream<PlaylistSyncStatus>) => Stream.Stream<PlaylistSyncStatus>) =>
-      runtime.runPromise(
-        Stream.runCollect(select(service.changes)).pipe(
-          Effect.timeoutOrElse({
-            duration: 1_000,
-            orElse: () => Effect.flatMap(service.status, (status) => Effect.die(new Error(`Timed out waiting for playlist sync: ${JSON.stringify(status)}`))),
-          }),
-        ),
-      ),
-    // Callers outlive the session in the app; inside this runtime, disposing it would interrupt them.
-    sync: () => Effect.runPromise(service.sync),
-    destroy: () => runtime.dispose(),
-  };
-}
-
-async function waitForCompletedSync(manager: ReturnType<typeof createManager>): Promise<void> {
-  await manager.statuses((changes) =>
-    changes.pipe(
-      Stream.filter((status) => status.lastSyncedAt !== null),
-      Stream.take(1),
-    ),
-  );
-}
-
-/** The status is published before the pass chain finishes unwinding; this waits for the rest. */
-function settle(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
-}
+import { seed } from "../test/index.js";
+import { createDb, createManager, FakePlaylistApi, settle, waitForCompletedSync, apiPlaylist, databaseLayer } from "../test/playlist-sync.js";
+import { PlaylistCommands } from "./commands.js";
+import { PlaylistSyncManager, PlaylistSyncManagerLive } from "./sync-manager.js";
 
 /** Resolves once a pass that started after this call has finished, successfully or not. */
 async function waitForSyncCycle(manager: ReturnType<typeof createManager>): Promise<void> {
@@ -288,7 +89,7 @@ describe("playlist sync manager", () => {
     manager.destroy();
   });
 
-  it("keeps a failed create pending for retry", async () => {
+  it("retains the draft when the worker fails during a create", async () => {
     const db = await createDb();
     const api = new FakePlaylistApi();
     api.createError = new Error("create failed");
@@ -303,7 +104,7 @@ describe("playlist sync manager", () => {
     manager.destroy();
   });
 
-  it("undoes a change the server refuses, tells the user, and still pushes the playlists after it", async () => {
+  it("keeps a refusal for review without blocking other playlists or resending it", async () => {
     const db = await createDb();
     const api = new FakePlaylistApi();
     api.playlists.set("server-1", { id: "server-1", name: "Theirs", comment: "", public: false, songIds: ["song-a"] });
@@ -312,6 +113,7 @@ describe("playlist sync manager", () => {
     await waitForCompletedSync(manager);
     await settle();
 
+    api.nextId = 3;
     // Mutations run in the order of the local ids, so the refused one comes first.
     await db.rename("server-1", "Not allowed");
     await db.rename("server-2", "Mine, renamed");
@@ -320,14 +122,20 @@ describe("playlist sync manager", () => {
     await settle();
 
     expect(api.playlists.get("server-2")?.name).toBe("Mine, renamed");
-    expect(await db.get("server-1")).toMatchObject({ local: { name: "Theirs" }, base: { name: "Theirs" } });
-    expect(status).toMatchObject({ state: "idle", error: 'The server refused the changes to the playlist "Not allowed", which were undone (server said 50)' });
-    // Nothing is left to push, so nothing is retried.
-    expect(manager.getStatus().state).toBe("idle");
-
+    expect(await db.get("server-1")).toMatchObject({ local: { name: "Not allowed" }, base: { name: "Theirs" } });
+    expect(status.error).toBeNull();
+    expect(await db.conflicts()).toEqual([{ id: "server-1", revision: 1, canCopy: true, canRetry: true, name: "Not allowed", message: expect.stringContaining("server said 50") }]);
+    api.refusals.clear();
     api.updatePlaylistCalls.length = 0;
-    expect((await manager.sync()).error).toBeNull();
+    await manager.sync();
     expect(api.updatePlaylistCalls).toEqual([]);
+    await db.addEntry("server-1", "more");
+    await expect(db.resolve("server-1", 1, "discard")).rejects.toThrow(/changed/);
+    await db.resolve("server-1", 2, "copy");
+    await manager.sync();
+    expect(await db.conflicts()).toEqual([]);
+    expect(api.playlists.get("server-1")?.name).toBe("Theirs");
+    expect([...api.playlists.values()]).toContainEqual(expect.objectContaining({ name: "Not allowed (copy)", public: false, songIds: ["song-a", "more"] }));
     manager.destroy();
   });
 
@@ -365,19 +173,27 @@ describe("playlist sync manager", () => {
     await waitForCompletedSync(manager);
     await settle();
 
-    const created = await db.create({ name: "Mix", songIds: ["song-a"] });
+    const created = await db.create({ name: "Mix", songIds: ["song-a"], public: true });
+    const update = api.updatePlaylist.bind(api);
     api.updatePlaylist = ((args) => Effect.fail(new SubsonicApiError({ method: "updatePlaylist", code: 50, message: `server said 50 to ${args.playlistId}` }))) as typeof api.updatePlaylist;
     const status = await manager.sync();
     await settle();
 
     // The server has the playlist, so it is not removed here, and not reported as removed.
     expect([...api.playlists.values()].map(({ name }) => name)).toEqual(["Mix"]);
-    expect(status.error ?? "").not.toContain("removed");
+    expect(status.error).toBeNull();
+    expect(await db.conflicts()).toMatchObject([{ id: created.id, canCopy: true, canRetry: true }]);
+    api.updatePlaylist = update;
+    await db.resolve(created.id, 0, "retry");
+    await manager.sync();
+    expect(api.updatePlaylistCalls).toEqual([{ playlistId: "server-1", public: true }]);
+    expect(api.playlists.size).toBe(1);
+    expect(await db.conflicts()).toEqual([]);
     expect(await db.get(created.id)).toMatchObject({ serverId: "server-1", local: { name: "Mix" } });
     manager.destroy();
   });
 
-  it("removes a new playlist the server refuses to create, and creates the one after it", async () => {
+  it("keeps a refused draft until explicitly discarded and creates other playlists", async () => {
     const db = await createDb();
     const api = new FakePlaylistApi();
     const manager = createManager(db, api);
@@ -390,10 +206,14 @@ describe("playlist sync manager", () => {
     const [first, second] = refused!.local!.name === "Not allowed" ? [refused!, accepted!] : [accepted!, refused!];
     const status = await manager.sync();
 
-    expect(await db.get(first.id)).toBeUndefined();
+    expect((await db.get(first.id))?.local?.name).toBe("Not allowed");
     expect((await db.get(second.id))?.serverId).toBe("server-1");
     expect([...api.playlists.values()].map(({ name }) => name)).toEqual(["Allowed"]);
-    expect(status.error).toBe('The server refused the new playlist "Not allowed", which was removed (server said 50)');
+    expect(status.error).toBeNull();
+    expect(await db.conflicts()).toMatchObject([{ id: first.id, canCopy: true }]);
+    await db.resolve(first.id, 0, "discard");
+    expect(await db.get(first.id)).toBeUndefined();
+    expect(await db.conflicts()).toEqual([]);
     manager.destroy();
   });
 
@@ -471,7 +291,7 @@ describe("playlist sync manager", () => {
     manager.destroy();
   });
 
-  it("leaves out a song the library no longer has when the server does not find it, and sends the rest", async () => {
+  it("never guesses which entries are missing on error 70 and can retry a corrected playlist", async () => {
     const db = await createDb();
     await db.runtime.runPromise(seed({ songs: ["song-a", "song-b"].map((id) => ({ id, title: id, isDir: false })) }));
     const api = new FakePlaylistApi();
@@ -487,11 +307,20 @@ describe("playlist sync manager", () => {
 
     const created = await db.create({ name: "New", songIds: ["song-a", "song-gone"] });
     await db.rename("server-9", "Mix, renamed");
-    await db.addEntry("server-9", "song-gone");
+    const gone = await db.addEntry("server-9", "song-gone");
     await db.addEntry("server-9", "song-b");
     const status = await manager.sync();
 
     expect(status).toMatchObject({ state: "idle", error: null });
+    expect(await db.conflicts()).toHaveLength(2);
+    expect((await db.get(created.id))?.local?.entries).toHaveLength(2);
+    expect((await db.get("server-9"))?.local?.entries).toHaveLength(4);
+    await db.removeEntry(created.id, created.local!.entries[1]!.id);
+    await db.removeEntry("server-9", gone.id);
+    await db.resolve(created.id, 1, "retry");
+    await db.resolve("server-9", 4, "retry");
+    await manager.sync();
+    expect(await db.conflicts()).toEqual([]);
     expect(api.playlists.get("server-9")).toMatchObject({ name: "Mix, renamed", songIds: ["song-new", "song-a", "song-b"] });
     expect((await db.get(created.id))?.local?.entries.map(({ songId }) => songId)).toEqual(["song-a"]);
     expect([...api.playlists.values()].find(({ name }) => name === "New")?.songIds).toEqual(["song-a"]);

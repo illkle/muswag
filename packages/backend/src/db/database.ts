@@ -41,6 +41,8 @@ const DbLive = Layer.effect(
     // migration would require an unknown context instead of the one the database already has.
     const session = (db as unknown as { readonly session: Parameters<typeof migrate>[1] }).session;
     yield* migrate(migrations, session) as Effect.Effect<undefined, Effect.Error<ReturnType<typeof migrate>>>;
+    // Delete a playlist and its journal together, including during account changes.
+    yield* db.run(sql`PRAGMA foreign_keys = ON`);
     return db;
   }),
 );

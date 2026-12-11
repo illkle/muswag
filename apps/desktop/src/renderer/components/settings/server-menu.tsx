@@ -5,6 +5,7 @@ import { useMutation } from "@tanstack/react-query";
 import { usePlayerError, usePlayerMpvBinary } from "#/player/hooks";
 import { getAppUpdateStatus, shortVersion, useAppUpdate } from "#/updates/app-update";
 import { useUser, Session } from "#/session/session";
+import { PlaylistActions } from "#/playlists/actions";
 import { LibraryActions } from "#/library/actions";
 import { syncPercent, useLibrarySyncStatus } from "#/library/queries";
 import { AppUpdateDialog } from "#/components/settings/app-update-dialog";
@@ -29,8 +30,13 @@ function ReadyPill({ children }: { children: ReactNode }) {
 function LogoutDialog({ open, onOpenChange, hostName }: { open: boolean; onOpenChange: (open: boolean) => void; hostName: string }) {
   // Once main has logged out the app leaves for the login page, so only a failure keeps this dialog up.
   const logoutMutation = useMutation({
-    mutationFn: () => Session.logout(),
+    mutationFn: async (action: "logout" | "sync" | "discard") => {
+      if (action === "sync") await PlaylistActions.syncNow();
+      if (action === "discard") await Session.logout(true);
+      else await Session.logout();
+    },
   });
+  const pendingEdits = logoutMutation.error?.name === "PendingPlaylistChanges";
 
   const setOpen = (nextOpen: boolean) => {
     if (logoutMutation.isPending) return;
@@ -53,11 +59,16 @@ function LogoutDialog({ open, onOpenChange, hostName }: { open: boolean; onOpenC
 
         {logoutMutation.isError ? <InlineError alert>{getErrorMessage(logoutMutation.error, "Could not log out")}</InlineError> : null}
 
-        <DialogFooter>
+        <DialogFooter className="flex-wrap">
           <Button type="button" size="sm" variant="outline" disabled={logoutMutation.isPending} onClick={() => setOpen(false)}>
             Cancel
           </Button>
-          <Button type="button" size="sm" variant="destructive" disabled={logoutMutation.isPending} onClick={() => logoutMutation.mutate()}>
+          {pendingEdits ? (
+            <Button type="button" size="sm" onClick={() => logoutMutation.mutate("sync")}>
+              Sync and log out
+            </Button>
+          ) : null}
+          <Button type="button" size="sm" variant="destructive" disabled={logoutMutation.isPending} onClick={() => logoutMutation.mutate(pendingEdits ? "discard" : "logout")}>
             {/* The icon's place takes the spinner, so the button keeps its width while it works. */}
             {logoutMutation.isPending ? <SpinnerGapIcon className="animate-spin" /> : <SignOutIcon />}
             {logoutMutation.isPending ? (
@@ -65,7 +76,7 @@ function LogoutDialog({ open, onOpenChange, hostName }: { open: boolean; onOpenC
                 Logging out…
               </span>
             ) : null}
-            Log out
+            {pendingEdits ? "Discard edits and log out" : "Log out"}
           </Button>
         </DialogFooter>
       </DialogContent>

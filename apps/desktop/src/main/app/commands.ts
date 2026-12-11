@@ -54,8 +54,8 @@ export const serveAppCommands = (options: {
 
     const handlers: Handlers = {
       // Logging in as someone else deletes what the database holds of the account before; the queue goes with it.
-      "session:login": (credentials) => session.login(credentials, { beforeDataIsDeleted: clearQueue }),
-      "session:logout": () => clearQueue.pipe(Effect.andThen(session.logout)),
+      "session:login": (credentials, discardPending) => session.login(credentials, { discardPending, beforeDataIsDeleted: clearQueue }),
+      "session:logout": (discardPending) => session.logout({ discardPending, beforeDataIsDeleted: clearQueue }),
       "library:sync": () => session.use((active) => active.library.sync),
       "library:lastScan": () => session.use((active) => active.library.lastScan),
       "library:setSyncSettings": (settings) => Effect.promise(() => options.syncSettings.set(settings)),
@@ -78,14 +78,15 @@ export const serveAppCommands = (options: {
       // The worker finds the rows, and their current contents are read here.
       "library:search": (query, limit) =>
         Effect.tryPromise(() => options.search(query, limit)).pipe(Effect.flatMap((hits) => (hits ? LibraryQueries.searchResults(hits).pipe(Effect.provideService(Db, db)) : Effect.succeed(null)))),
-      "playlists:create": (input) => commands.create(input),
-      "playlists:rename": (id, name) => commands.rename(id, name),
-      "playlists:setComment": (id, comment) => commands.setComment(id, comment),
-      "playlists:setVisibility": (id, isPublic) => commands.setVisibility(id, isPublic),
-      "playlists:addEntries": (id, songIds, beforeEntryId) => commands.addEntries(id, songIds, beforeEntryId),
-      "playlists:removeEntries": (id, entryIds) => commands.removeEntries(id, entryIds),
-      "playlists:moveEntries": (id, entryIds, beforeEntryId) => commands.moveEntries(id, entryIds, beforeEntryId),
-      "playlists:delete": (id) => commands.delete(id),
+      "playlists:create": (input) => session.edit(commands.create(input)),
+      "playlists:updateDetails": (id, patch) => session.edit(commands.updateDetails(id, patch)),
+      "playlists:resolve": (id, revision, choice) => session.edit(commands.resolve(id, revision, choice)),
+      "playlists:conflicts": () => LibraryQueries.playlistConflicts().pipe(Effect.provideService(Db, db)),
+      "playlists:songIds": (id) => LibraryQueries.playlistSongIds(id).pipe(Effect.provideService(Db, db)),
+      "playlists:addEntries": (id, songIds, beforeEntryId) => session.edit(commands.addEntries(id, songIds, beforeEntryId)),
+      "playlists:removeEntries": (id, entryIds) => session.edit(commands.removeEntries(id, entryIds)),
+      "playlists:moveEntries": (id, entryIds, beforeEntryId) => session.edit(commands.moveEntries(id, entryIds, beforeEntryId)),
+      "playlists:delete": (id) => session.edit(commands.delete(id)),
       "playlists:sync": () => session.use((active) => active.playlists.sync),
       "queue:playSource": (ref, key) => Effect.promise(() => queue.playSource({ ...ref }, key)),
       "queue:shuffleSource": (ref) => Effect.promise(() => queue.shuffleSource({ ...ref })),

@@ -38,7 +38,33 @@ export type RemotePlaylist = Omit<PlaylistState, "entries"> & {
   songIds: string[];
 };
 
-export type RemotePlaylistMutation =
-  | { type: "create"; localId: string; state: PlaylistState }
-  | { type: "replace"; localId: string; serverId: string; expected: RemotePlaylist; state: PlaylistState }
-  | { type: "delete"; localId: string; serverId: string };
+/** Persisted user intent. Entry ids distinguish two occurrences of the same song. */
+export type PlaylistOperation =
+  | { type: "create"; state: PlaylistState }
+  | { type: "details"; patch: Partial<PlaylistDetails> }
+  | { type: "insert"; entries: PlaylistEntry[]; before: string | null }
+  | { type: "remove"; ids: string[] }
+  | { type: "move"; ids: string[]; before: string | null }
+  | { type: "delete" };
+
+/** A write whose outcome must be checked before submitting another one. The prior version is playlists.base. */
+export type PlaylistAttempt = { refused?: true } & ({ type: "create"; state: PlaylistState; knownIds: string[] } | { type: "update"; state: PlaylistState } | { type: "delete" });
+
+export type PlaylistResolution = "retry" | "copy" | "discard";
+
+export type PlaylistConflict = {
+  id: string;
+  revision: number;
+  name: string;
+  message: string;
+  canCopy: boolean;
+  canRetry: boolean;
+};
+
+export type PlaylistSummary = PlaylistDetails & {
+  id: string;
+  songCount: number;
+  readonly: boolean;
+  owner: string | null;
+  pending: boolean;
+};

@@ -12,10 +12,12 @@ export function PlaylistEditDialog({ playlistId, details, open, onOpenChange }: 
       title="Playlist details"
       submitLabel="Save"
       initialValues={details}
-      onSubmit={async ({ name, comment, public: isPublic }) => {
-        if (name.trim() !== details.name) await PlaylistActions.rename(playlistId, name);
-        if (comment !== details.comment) await PlaylistActions.setComment(playlistId, comment);
-        if (isPublic !== details.public) await PlaylistActions.setVisibility(playlistId, isPublic);
+      onSubmit={async ({ name, comment, public: isPublic }, initial) => {
+        await PlaylistActions.updateDetails(playlistId, {
+          ...(name.trim() !== initial.name && { name }),
+          ...(comment !== initial.comment && { comment }),
+          ...(isPublic !== initial.public && { public: isPublic }),
+        });
       }}
     />
   );

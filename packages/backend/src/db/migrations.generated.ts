@@ -85,5 +85,17 @@ export const migrations: MigrationMeta[] = [
     "folderMillis": 1793004722000,
     "hash": "d0ab81a529b178a46bba642e4245a9f211ed6576a15ea8188055a6f9e0bd249c",
     "name": "20261026085202_albums_artist_sort"
+  },
+  {
+    "sql": [
+      "CREATE TABLE `playlist_attempts` (\n\t`playlistId` text PRIMARY KEY,\n\t`revision` integer NOT NULL,\n\t`attempt` text NOT NULL,\n\t`confirmed` integer DEFAULT false NOT NULL,\n\t`issue` text,\n\tCONSTRAINT `fk_playlist_attempts_playlistId_playlists_id_fk` FOREIGN KEY (`playlistId`) REFERENCES `playlists`(`id`) ON DELETE CASCADE\n);\n",
+      "\nCREATE TABLE `playlist_operations` (\n\t`id` integer PRIMARY KEY,\n\t`playlistId` text NOT NULL,\n\t`revision` integer NOT NULL,\n\t`operation` text NOT NULL,\n\tCONSTRAINT `fk_playlist_operations_playlistId_playlists_id_fk` FOREIGN KEY (`playlistId`) REFERENCES `playlists`(`id`) ON DELETE CASCADE\n);\n",
+      "\nCREATE UNIQUE INDEX `playlist_operations_order` ON `playlist_operations` (`playlistId`,`revision`);\n",
+      "\n-- Existing snapshots cannot tell us whether an outstanding write landed. Keep both versions for review.\nINSERT INTO playlist_attempts (playlistId, revision, attempt, issue)\nSELECT id, revision, CASE\n  WHEN local IS NULL THEN json_object('type','delete')\n  WHEN serverId IS NULL THEN json_object('type','create','state',json(local),'knownIds',json_array())\n  ELSE json_object('type','update','state',json(local)) END,\n  'This playlist had unsynced changes before the upgrade. Check the server before choosing which version to keep.'\nFROM playlists WHERE local IS NOT base;\n"
+    ],
+    "bps": true,
+    "folderMillis": 1797026175000,
+    "hash": "07bbbd979164efff263888cbcb4707b8cad409bfaa071002ba7e1f2c44886bb1",
+    "name": "20261211215615_playlist_outbox"
   }
 ];

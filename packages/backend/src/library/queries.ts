@@ -27,7 +27,10 @@ import {
   type ArtistDetail,
   type Discography,
   type PlaylistDetail,
-  type PlaylistRow,
+  type PlaylistSummary,
+  type PlaylistConflict,
+  playlistAttempts,
+  playlistOperations,
   type LibrarySort,
   type QueueItemRow,
   type QueueSourceRef,
@@ -561,15 +564,55 @@ export const LibraryQueries = {
     Db.use((db) =>
       db.transaction((tx) =>
         Effect.gen(function* () {
-          const [playlist = null] = yield* tx.select().from(playlists).where(eq(playlists.id, playlistId));
+          const [playlist = null] = yield* tx
+            .select({ id: playlists.id, serverId: playlists.serverId, local: playlists.local, revision: playlists.revision })
+            .from(playlists)
+            .where(eq(playlists.id, playlistId));
           const detail: PlaylistDetail = { playlist, songs: yield* librarySongsIn(tx, playlist?.local?.entries.map(({ songId }) => songId) ?? []) };
           return detail;
         }),
       ),
     ),
 
-  /** Every playlist, the ones awaiting deletion on the server among them. */
-  playlists: () => Db.use((db) => db.select().from(playlists)).pipe(Effect.map((rows): PlaylistRow[] => rows)),
+  /** Keep both snapshots and occurrence lists out of the sidebar and off IPC. */
+  playlists: () =>
+    Db.use((db) =>
+      db
+        .select({
+          id: playlists.id,
+          name: sql<string>`json_extract(${playlists.local}, '$.name')`,
+          comment: sql<string>`json_extract(${playlists.local}, '$.comment')`,
+          public: sql`json_extract(${playlists.local}, '$.public')`.mapWith(Boolean),
+          readonly: sql`json_extract(${playlists.local}, '$.readonly')`.mapWith(Boolean),
+          owner: sql<string | null>`json_extract(${playlists.local}, '$.owner')`,
+          songCount: sql<number>`json_array_length(${playlists.local}, '$.entries')`,
+          pending: sql`EXISTS (SELECT 1 FROM ${playlistOperations} WHERE ${playlistOperations.playlistId} = ${playlists.id})
+      OR EXISTS (SELECT 1 FROM ${playlistAttempts} WHERE ${playlistAttempts.playlistId} = ${playlists.id})`.mapWith(Boolean),
+        })
+        .from(playlists)
+        .where(isNotNull(playlists.local)),
+    ).pipe(Effect.map((rows): PlaylistSummary[] => rows)),
+
+  playlistSongIds: (id: string) =>
+    Db.use((db) => db.select({ local: playlists.local }).from(playlists).where(eq(playlists.id, id))).pipe(Effect.map(([row]) => row?.local?.entries.map((entry) => entry.songId) ?? [])),
+
+  /** Includes tombstones, which no longer have a sidebar entry. */
+  playlistConflicts: () =>
+    Db.use((db) =>
+      db
+        .select({
+          id: playlists.id,
+          revision: playlists.revision,
+          name: sql<string>`coalesce(json_extract(${playlists.local}, '$.name'), json_extract(${playlists.base}, '$.name'), json_extract(${playlistAttempts.attempt}, '$.state.name'), 'Playlist')`,
+          message: sql<string>`${playlistAttempts.issue}`,
+          canRetry: sql`json_extract(${playlistAttempts.attempt}, '$.refused') IS 1`.mapWith(Boolean),
+          canCopy: sql`${playlists.local} IS NOT NULL`.mapWith(Boolean),
+        })
+        .from(playlistAttempts)
+        .innerJoin(playlists, eq(playlists.id, playlistAttempts.playlistId))
+        .where(isNotNull(playlistAttempts.issue))
+        .orderBy(playlists.id),
+    ).pipe(Effect.map((rows): PlaylistConflict[] => rows)),
 
   /** What the album, artist or playlist `ref` is called; `null` for the library, or for one the library does not have. */
   sourceName: (ref: QueueSourceRef) =>

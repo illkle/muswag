@@ -91,9 +91,7 @@ const defaultCredentials: CredentialsForm = import.meta.env.DEV
  */
 export function ServerStep({ expired, setupDone }: { expired: Pick<CredentialsForm, "url" | "username"> | undefined; setupDone: boolean }) {
   const loginMutation = useMutation({
-    mutationFn: async (values: CredentialsForm) => {
-      await Session.login(values);
-    },
+    mutationFn: ({ values, discard }: { values: CredentialsForm; discard?: boolean }) => (discard ? Session.login(values, true) : Session.login(values)),
   });
 
   // The library of an expired session is kept for a login to the same server as the same user. Taken
@@ -103,7 +101,7 @@ export function ServerStep({ expired, setupDone }: { expired: Pick<CredentialsFo
     defaultValues,
     onSubmit: async ({ value }) => {
       // A failed login is shown from the mutation's state; the form only waits for it.
-      await loginMutation.mutateAsync(value).catch(() => undefined);
+      await loginMutation.mutateAsync({ values: value }).catch(() => undefined);
     },
   });
 
@@ -158,6 +156,11 @@ export function ServerStep({ expired, setupDone }: { expired: Pick<CredentialsFo
         </Button>
       </form>
 
+      {loginMutation.error?.name === "PendingPlaylistChanges" ? (
+        <Button type="button" className="mt-3 w-full" variant="destructive" onClick={() => loginMutation.mutate({ values: form.state.values, discard: true })}>
+          Discard edits and switch accounts
+        </Button>
+      ) : null}
       {loginMutation.isError ? (
         <p className="mt-3 flex gap-2 text-sm text-destructive" role="alert">
           <WarningCircleIcon className="mt-0.5 size-4 shrink-0" weight="fill" />

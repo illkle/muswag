@@ -1,7 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
-import { playlists, type PlaylistRecord, type PlaylistState } from "@muswag/model";
+import { playlistOperations, playlists, type PlaylistRecord, type PlaylistState } from "@muswag/model";
 import { Effect, Fiber, Layer, Stream } from "effect";
 
+import { Db } from "../db/database.js";
 import { rowOf, seed, TestDatabase } from "../test/index.js";
 import { PlaylistCommands, PlaylistEdits } from "./commands.js";
 
@@ -12,6 +13,34 @@ const saved = (id: string) => rowOf(playlists, id).pipe(Effect.map((row) => row 
 const synced = (overrides: Partial<PlaylistState> = {}): PlaylistState => ({ name: "Synced", comment: "", public: false, readonly: false, entries: [], ...overrides });
 
 describe("PlaylistCommands", () => {
+  it.effect("persists one patch per submit, skips no-ops and rolls back when the journal cannot be written", () =>
+    Effect.gen(function* () {
+      const db = yield* Db;
+      const commands = yield* PlaylistCommands;
+      const { id } = yield* commands.create({ name: "Mix", public: true, comment: "Notes" });
+      const patch = { name: "Changed", comment: "", public: false };
+      yield* commands.updateDetails(id, patch);
+      yield* commands.updateDetails(id, patch);
+      expect(yield* db.select().from(playlistOperations)).toMatchObject([{ revision: 0 }, { revision: 1, operation: { type: "details", patch } }]);
+      yield* db.run("CREATE TEMP TRIGGER fail_append BEFORE INSERT ON playlist_operations BEGIN SELECT RAISE(ABORT,'journal full'); END");
+      expect((yield* Effect.exit(commands.rename(id, "Lost")))._tag).toBe("Failure");
+      expect(yield* saved(id)).toMatchObject({ revision: 1, local: patch });
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("validates and moves a large selection with repeated songs in playlist order", () =>
+    Effect.gen(function* () {
+      const commands = yield* PlaylistCommands;
+      const { id, local } = yield* commands.create({ name: "Large", songIds: Array.from({ length: 10000 }, (_, i) => String(i % 8)) });
+      const entries = local!.entries;
+      const selected = entries.filter((_, index) => index % 2 === 0).map((e) => e.id);
+      yield* commands.moveEntries(id, [...selected].reverse(), null);
+      expect((yield* saved(id)).local!.entries.slice(5000).map((e) => e.id)).toEqual(selected);
+      yield* commands.removeEntries(id, selected);
+      expect((yield* saved(id)).local!.entries).toHaveLength(5000);
+    }).pipe(Effect.provide(layer)),
+  );
+
   it.effect("applies ordered offline edits to the persisted playlist row", () =>
     Effect.gen(function* () {
       const commands = yield* PlaylistCommands;

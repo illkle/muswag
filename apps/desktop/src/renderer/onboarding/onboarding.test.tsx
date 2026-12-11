@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ComponentType } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,12 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BinaryState } from "#shared/commands/player";
 
 const mocks = vi.hoisted(() => ({
+  login: vi.fn(),
   binary: { _tag: "Checking" } as BinaryState,
   user: undefined as { url: string; username: string } | undefined,
 }));
 
 vi.mock("#/session/session", () => ({
-  Session: { login: vi.fn() },
+  Session: { login: mocks.login },
   useUser: () => ({ data: mocks.user, expired: undefined, isLoading: false }),
 }));
 vi.mock("#/player/hooks", () => ({
@@ -70,6 +71,24 @@ describe("setup", () => {
     const address = screen.getByLabelText("Server URL") as HTMLInputElement;
     fireEvent.change(address, { target: { value: "music.example.com/" } });
     expect(address.validity.valid).toBe(true);
+  });
+
+  it("requires a separate decision before a different account can discard pending edits", async () => {
+    mocks.login.mockRejectedValueOnce(Object.assign(new Error("Unsynced edits"), { name: "PendingPlaylistChanges" }));
+    await startPage();
+    const account = { url: "https://music.example", username: "carol", password: "example" };
+    for (const [label, value] of [
+      ["Server URL", account.url],
+      ["Username", account.username],
+      ["Password", account.password],
+    ] as const) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    const discard = await screen.findByRole("button", { name: "Discard edits and switch accounts" });
+    expect(mocks.login).toHaveBeenCalledExactlyOnceWith(account);
+    fireEvent.click(discard);
+    await waitFor(() => expect(mocks.login).toHaveBeenLastCalledWith(account, true));
   });
 
   it("asks for mpv after the login, and opens the app only once the user goes on", async () => {

@@ -14,7 +14,8 @@ import { failureNotice } from "#/lib/notify";
 import { dragDetail, startSongDrag, useSongDrop } from "#/lib/song-drag";
 import { cn } from "#/lib/utils";
 import { PlaylistActions } from "#/playlists/actions";
-import { readPlaylist, usePlaylists, usePlaylistSyncStatus, type PlaylistSummary } from "#/playlists/queries";
+import { PlaylistConflicts } from "#/components/playlist/playlist-conflicts";
+import { readPlaylistSongIds, usePlaylists, usePlaylistSyncStatus, type PlaylistSummary } from "#/playlists/queries";
 
 /** A playlist of the sidebar: it opens the playlist, takes songs dropped on it unless it is read-only, and drags its songs. */
 function SidebarPlaylist({ playlist }: { playlist: PlaylistSummary }) {
@@ -43,7 +44,7 @@ function SidebarPlaylist({ playlist }: { playlist: PlaylistSummary }) {
             detail: dragDetail.playlist(playlist.songCount),
             playlistId: playlist.id,
             // The entries as they are when the songs are dropped.
-            songIds: () => readPlaylist(playlist.id).then((record) => record?.local?.entries.map(({ songId }) => songId) ?? []),
+            songIds: () => readPlaylistSongIds(playlist.id),
           })
         }
         className={cn(drop.over && "bg-sidebar-accent ring-2 ring-brand ring-inset")}
@@ -51,6 +52,7 @@ function SidebarPlaylist({ playlist }: { playlist: PlaylistSummary }) {
       >
         <PlaylistIcon weight={active ? "fill" : "regular"} />
         <span>{playlist.name}</span>
+        {playlist.pending ? <span role="img" aria-label="Changes pending" title="Changes pending" className="ml-auto size-1.5 shrink-0 rounded-full bg-current opacity-60" /> : null}
       </SidebarMenuButton>
     </SidebarMenuItem>
   );
@@ -101,6 +103,7 @@ export function SidebarPlaylists() {
 
       {syncError ? <p className="px-2 pb-1 text-xs text-destructive">Sync problem: {syncError}</p> : null}
 
+      <PlaylistConflicts />
       <ContextMenu>
         <ContextMenuTrigger render={<SidebarGroupContent />} className="scrollbar scrollbar-slim scrollbar-flush -mr-1 min-h-0 flex-1 overflow-y-auto pr-1" onContextMenu={onContextMenu}>
           {isLoading ? <p className="px-2 py-1 text-xs text-sidebar-foreground/60">Loading...</p> : null}

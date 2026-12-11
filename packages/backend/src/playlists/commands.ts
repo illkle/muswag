@@ -1,7 +1,19 @@
-import { playlists, type CreatePlaylistInput, type PlaylistEntry, type PlaylistRecord, type PlaylistState } from "@muswag/model";
+import {
+  playlistAttempts,
+  playlists,
+  type CreatePlaylistInput,
+  type PlaylistEntry,
+  type PlaylistRecord,
+  type PlaylistState,
+  type PlaylistDetails,
+  type PlaylistOperation,
+  type PlaylistResolution,
+} from "@muswag/model";
 import { eq } from "drizzle-orm";
 import { Context, Data, Effect, Layer, PubSub, Stream } from "effect";
 
+import { applyOperation, changedDetails } from "./operations.js";
+import { acknowledge, append, createDraft, readRecord } from "./outbox.js";
 import { LibraryChanges } from "../db/changes.js";
 import { Db } from "../db/database.js";
 
@@ -24,10 +36,6 @@ export class PlaylistEdits extends Context.Service<
   );
 }
 
-function createId(): string {
-  return globalThis.crypto.randomUUID();
-}
-
 const fail = (message: string) => new PlaylistError({ message });
 
 /** Runs validation that throws `PlaylistError`, failing with it instead. */
@@ -47,166 +55,119 @@ function requireName(name: string): string {
   return trimmed;
 }
 
-function requireEntryIndex(entries: readonly PlaylistEntry[], entryId: string): number {
-  const index = entries.findIndex(({ id }) => id === entryId);
-  if (index < 0) throw fail(`Playlist entry not found: ${entryId}`);
-  return index;
+function validateEntries(entries: PlaylistEntry[], ids: readonly string[], before: string | null = null) {
+  const known = new Set(entries.map((entry) => entry.id));
+  const requireId = (id: string) => {
+    if (!known.has(id)) throw fail(`Playlist entry not found: ${id}`);
+  };
+  for (const id of ids) requireId(id);
+  if (before !== null) requireId(before);
 }
 
-/** Resolves the insertion point for `beforeEntryId`, where `null` means "append". */
-function requireAnchorIndex(entries: readonly PlaylistEntry[], beforeEntryId: string | null): number {
-  return beforeEntryId === null ? entries.length : requireEntryIndex(entries, beforeEntryId);
+function entriesFor(ids: readonly string[]) {
+  const batch = crypto.randomUUID();
+  return ids.map((songId, index) => ({ id: `local:${batch}:${index}`, songId }));
 }
 
-/** A new revision of the playlist with `update` applied to a copy of its local state. */
-function edit(playlist: WritablePlaylist, update: (state: PlaylistState) => void): PlaylistRecord {
-  const local = structuredClone(playlist.local);
-  update(local);
-  return { ...playlist, local, revision: playlist.revision + 1 };
-}
-
-/**
- * Local-first playlist edits. Each applies to the database in one transaction, bumps the
- * playlist's revision and tells the sync manager, which pushes the change to the server.
- */
+/** Publish a local view and its replayable operation atomically, then wake the session's sync worker. */
 export class PlaylistCommands extends Context.Service<PlaylistCommands>()("@muswag/backend/PlaylistCommands", {
   make: Effect.gen(function* () {
     const db = yield* Db;
     const edits = yield* PlaylistEdits;
-    const changes = yield* LibraryChanges;
+    const { write } = yield* LibraryChanges;
 
-    const read = (playlistId: string) =>
-      db
-        .select()
-        .from(playlists)
-        .where(eq(playlists.id, playlistId))
-        .pipe(Effect.map((rows) => rows[0]));
+    const change = (id: string, build: (state: PlaylistState) => PlaylistOperation | null) =>
+      write(
+        Effect.gen(function* () {
+          const current = yield* readRecord(db, id);
+          const { local, revision } = yield* attempt(() => requireWritable(current, id));
+          const op = yield* attempt(() => build(local));
+          if (!op) return null;
+          const next = applyOperation(local, op);
+          if (op.type === "move" && next?.entries.every((entry, index) => entry.id === local.entries[index]?.id)) return null;
+          yield* db
+            .update(playlists)
+            .set({ local: next, revision: revision + 1 })
+            .where(eq(playlists.id, id));
+          yield* append(db, id, revision + 1, op);
+          return op;
+        }),
+      ).pipe(Effect.tap((op) => (op ? edits.notify : Effect.void)));
 
-    /** Reads the playlist, computes its next version and saves it, all in one transaction. */
-    const change = <A>(playlistId: string, next: (playlist: PlaylistRecord | undefined) => { readonly record: PlaylistRecord; readonly result: A } | null) =>
-      changes
-        .write(
-          Effect.gen(function* () {
-            const current = yield* read(playlistId);
-            const outcome = yield* attempt(() => next(current));
-            if (!outcome) return { changed: false, result: undefined };
-            const { id, ...values } = outcome.record;
-            yield* db.update(playlists).set(values).where(eq(playlists.id, id));
-            return { changed: true, result: outcome.result };
+    const updateDetails = (id: string, patch: Partial<PlaylistDetails>) =>
+      attempt(() => (patch.name === undefined ? patch : { ...patch, name: requireName(patch.name) })).pipe(
+        Effect.flatMap((values) =>
+          change(id, (state) => {
+            const changes = changedDetails(state, { ...state, ...values });
+            return Object.keys(changes).length ? { type: "details", patch: changes } : null;
           }),
-        )
-        .pipe(
-          Effect.tap(({ changed }) => (changed ? edits.notify : Effect.void)),
-          Effect.map(({ result }) => result),
-        );
+        ),
+        Effect.asVoid,
+      );
 
-    const update = (playlistId: string, apply: (state: PlaylistState) => void) =>
-      change(playlistId, (current) => ({ record: edit(requireWritable(current, playlistId), apply), result: undefined })).pipe(Effect.asVoid);
-
-    /** Removes entries as one revision, so removing many costs a single write and a single sync pass. */
-    const removeEntries = (playlistId: string, entryIds: readonly string[]) =>
-      change(playlistId, (current) => {
-        const playlist = requireWritable(current, playlistId);
-        for (const entryId of entryIds) requireEntryIndex(playlist.local.entries, entryId);
-        if (entryIds.length === 0) return null;
-        const removed = new Set(entryIds);
-        const record = edit(playlist, (state) => {
-          state.entries = state.entries.filter(({ id }) => !removed.has(id));
-        });
-        return { record, result: undefined };
+    const removeEntries = (id: string, ids: readonly string[]) =>
+      change(id, (state) => {
+        if (!ids.length) return null;
+        validateEntries(state.entries, ids);
+        return { type: "remove", ids: [...ids] };
       }).pipe(Effect.asVoid);
 
     return {
       create: (input: CreatePlaylistInput) =>
-        attempt((): PlaylistRecord => {
-          const id = createId();
-          return {
-            id,
-            serverId: null,
-            base: null,
-            local: {
-              name: requireName(input.name),
-              comment: input.comment ?? "",
-              public: input.public ?? false,
-              readonly: false,
-              entries: (input.songIds ?? []).map((songId, index) => ({ id: `local:${id}:0:${index}`, songId })),
-            },
-            revision: 0,
-          };
-        }).pipe(Effect.tap((record) => changes.write(db.insert(playlists).values(record)).pipe(Effect.andThen(edits.notify)))),
-
-      rename: (playlistId: string, name: string) =>
-        attempt(() => requireName(name)).pipe(
-          Effect.flatMap((trimmed) =>
-            update(playlistId, (state) => {
-              state.name = trimmed;
-            }),
-          ),
+        attempt(() => requireName(input.name)).pipe(
+          Effect.flatMap((name) => write(createDraft(db, { name, comment: input.comment ?? "", public: input.public ?? false, readonly: false, entries: entriesFor(input.songIds ?? []) }))),
+          Effect.tap(() => edits.notify),
         ),
-
-      setComment: (playlistId: string, comment: string) =>
-        update(playlistId, (state) => {
-          state.comment = comment;
-        }),
-
-      setVisibility: (playlistId: string, isPublic: boolean) =>
-        update(playlistId, (state) => {
-          state.public = isPublic;
-        }),
-
-      /**
-       * Inserts every song as one revision, so adding an album costs a single write and a single sync
-       * pass. Entry ids carry the index because they all share the revision that makes them unique.
-       */
-      addEntries: (playlistId: string, songIds: readonly string[], beforeEntryId: string | null = null) =>
-        change(playlistId, (current) => {
-          const playlist = requireWritable(current, playlistId);
-          const insertAt = requireAnchorIndex(playlist.local.entries, beforeEntryId);
-          if (songIds.length === 0) return null;
-          const revision = playlist.revision + 1;
-          const entries = songIds.map((songId, index): PlaylistEntry => ({ id: `local:${playlistId}:${revision}:${index}`, songId }));
-          const record = edit(playlist, (state) => {
-            state.entries.splice(insertAt, 0, ...entries);
-          });
-          return { record, result: entries };
-        }).pipe(Effect.map((entries) => entries ?? [])),
-
-      removeEntry: (playlistId: string, entryId: string) => removeEntries(playlistId, [entryId]),
-
+      updateDetails,
+      rename: (id: string, name: string) => updateDetails(id, { name }),
+      setComment: (id: string, comment: string) => updateDetails(id, { comment }),
+      setVisibility: (id: string, isPublic: boolean) => updateDetails(id, { public: isPublic }),
+      addEntries: (id: string, songIds: readonly string[], before: string | null = null) =>
+        change(id, (state) => {
+          if (before !== null) validateEntries(state.entries, [], before);
+          return songIds.length ? { type: "insert", entries: entriesFor(songIds), before } : null;
+        }).pipe(Effect.map((op) => (op?.type === "insert" ? op.entries : []))),
       removeEntries,
-
-      /**
-       * Moves entries, in playlist order, to just before `beforeEntryId`, or to the end for `null`, as one
-       * revision. Moved before one of themselves, they go before the first entry after it that stays.
-       * Moving them where they already are is no edit.
-       */
-      moveEntries: (playlistId: string, entryIds: readonly string[], beforeEntryId: string | null) =>
-        change(playlistId, (current) => {
-          const playlist = requireWritable(current, playlistId);
-          const { entries } = playlist.local;
-          for (const entryId of entryIds) requireEntryIndex(entries, entryId);
-          const moving = new Set(entryIds);
-          const before = entries.slice(requireAnchorIndex(entries, beforeEntryId)).find(({ id }) => !moving.has(id))?.id ?? null;
-          const staying = entries.filter(({ id }) => !moving.has(id));
-          const insertAt = requireAnchorIndex(staying, before);
-          const next = [...staying.slice(0, insertAt), ...entries.filter(({ id }) => moving.has(id)), ...staying.slice(insertAt)];
-          if (next.every((entry, index) => entry.id === entries[index]!.id)) return null;
-          const record = edit(playlist, (state) => {
-            state.entries = next;
-          });
-          return { record, result: undefined };
+      removeEntry: (id: string, entryId: string) => removeEntries(id, [entryId]),
+      moveEntries: (id: string, ids: readonly string[], before: string | null) =>
+        change(id, (state) => {
+          validateEntries(state.entries, ids, before);
+          if (!ids.length) return null;
+          const moving = new Set(ids);
+          const at = state.entries.findIndex((entry) => entry.id === before);
+          // A drop onto the selection goes before the next unselected occurrence.
+          const anchor = at < 0 ? null : (state.entries.slice(at).find((entry) => !moving.has(entry.id))?.id ?? null);
+          return { type: "move", ids: [...ids], before: anchor };
         }).pipe(Effect.asVoid),
+      delete: (id: string) => change(id, () => ({ type: "delete" })).pipe(Effect.asVoid),
 
-      /**
-       * Keeps local-only deletes as tombstones too. A create request may already be in flight;
-       * retaining the row lets the sync manager attach the returned server id and delete that remote
-       * playlist.
-       */
-      delete: (playlistId: string) =>
-        change(playlistId, (current) => {
-          const playlist = requireWritable(current, playlistId);
-          return { record: { ...playlist, local: null, revision: playlist.revision + 1 }, result: undefined };
-        }).pipe(Effect.asVoid),
+      /** A stale dialog cannot discard a newer edit. */
+      resolve: (id: string, revision: number, choice: PlaylistResolution) =>
+        write(
+          Effect.gen(function* () {
+            const record = yield* readRecord(db, id);
+            const [sent] = yield* db.select().from(playlistAttempts).where(eq(playlistAttempts.playlistId, id));
+            if (!sent?.issue || !record || revision !== record.revision) return yield* fail("The playlist changed. Review it again.");
+            if (choice === "retry") {
+              if (!sent.attempt.refused) return yield* fail("This request may already have reached the server.");
+              const condition = eq(playlistAttempts.playlistId, id);
+              if (sent.attempt.type === "create" && record.serverId !== null) {
+                // Resume read-back of a successful create. Only its follow-up patch was refused.
+                const { refused: _refused, ...attempt } = sent.attempt;
+                yield* db.update(playlistAttempts).set({ attempt, issue: null }).where(condition);
+              } else yield* db.delete(playlistAttempts).where(condition);
+              return;
+            }
+            if (choice === "copy") {
+              if (!record.local) return yield* fail("This playlist was deleted.");
+              const { name, comment, entries } = record.local;
+              yield* createDraft(db, { name: name + " (copy)", comment, public: false, readonly: false, entries });
+            }
+            yield* acknowledge(db, id, revision);
+            if (record.serverId && record.base) yield* db.update(playlists).set({ local: record.base, base: null }).where(eq(playlists.id, id));
+            else yield* db.delete(playlists).where(eq(playlists.id, id));
+          }),
+        ).pipe(Effect.tap(() => edits.notify)),
     };
   }),
 }) {

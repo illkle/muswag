@@ -1,8 +1,8 @@
 import { desc } from "drizzle-orm";
-import { index, integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, uniqueIndex, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 import type { ArtistID3, Contributor, DiscTitle, ItemDate, ItemGenre, MediaType, RecordLabel, ReplayGain } from "../api/subsonic-api-schema.js";
-import type { PlaylistState } from "../playlists/types.js";
+import type { PlaylistAttempt, PlaylistOperation, PlaylistState } from "../playlists/types.js";
 import type { NowPlaying, QueueSourceRef, SourceCursor } from "../player-queue.js";
 
 /**
@@ -147,6 +147,31 @@ export const playlists = sqliteTable("playlists", {
   revision: integer().notNull(),
 });
 
+/** Only unacknowledged edits live here. Their materialized view is playlists.local. */
+export const playlistOperations = sqliteTable(
+  "playlist_operations",
+  {
+    id: integer().primaryKey(),
+    playlistId: text()
+      .notNull()
+      .references(() => playlists.id, { onDelete: "cascade" }),
+    revision: integer().notNull(),
+    operation: json<PlaylistOperation>().notNull(),
+  },
+  (table) => [uniqueIndex("playlist_operations_order").on(table.playlistId, table.revision)],
+);
+
+/** At most one outstanding server write per playlist. An issue pauses automatic writes until resolved. */
+export const playlistAttempts = sqliteTable("playlist_attempts", {
+  playlistId: text()
+    .primaryKey()
+    .references(() => playlists.id, { onDelete: "cascade" }),
+  revision: integer().notNull(),
+  attempt: json<PlaylistAttempt>().notNull(),
+  confirmed: integer({ mode: "boolean" }).notNull().default(false),
+  issue: text(),
+});
+
 // ---- The playback queue ----
 
 /**
@@ -203,7 +228,7 @@ export const credentials = sqliteTable("credentials", {
 });
 
 /** Tables whose changes are announced, to main's search and queue and to renderers. */
-export const ANNOUNCED_TABLES = [albums, artists, songs, playlists] as const;
+export const ANNOUNCED_TABLES = [albums, artists, songs, playlists, playlistAttempts, playlistOperations] as const;
 
 export type Album = typeof albums.$inferSelect;
 export type Artist = typeof artists.$inferSelect;

@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { albums, credentials, playlists, songs, type LoginCredentials, type SessionCredentials } from "@muswag/model";
+import { albums, credentials, playlists, playlistOperations, songs, type LoginCredentials, type SessionCredentials } from "@muswag/model";
 import { Crypto, Effect, Exit, Fiber, Layer, Option, Stream } from "effect";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import { layer as PathLayer } from "effect/Path";
@@ -7,7 +7,8 @@ import { TestClock } from "effect/testing";
 import { describe, expect } from "vitest";
 
 import { MiniFs } from "../covers/cover-manager.js";
-import { Db } from "../db/database.js";
+import { Db, write } from "../db/database.js";
+import { createDraft } from "../playlists/outbox.js";
 import { PlaylistEdits } from "../playlists/commands.js";
 import { apiAlbum, apiSong, idsOf, seed, TestDatabase } from "../test/index.js";
 import { subsonicToken } from "../api/subsonic-api.js";
@@ -126,7 +127,7 @@ describe("SessionManager", () => {
       expect(yield* manager.credentials).toEqual(sessionOf(goodCredentials));
       expect(yield* manager.snapshot).toEqual({ _tag: "LoggedIn", url: goodCredentials.url, username: "alice" });
 
-      expect(yield* manager.logout).toEqual({ _tag: "LoggedOut" });
+      expect(yield* manager.logout()).toEqual({ _tag: "LoggedOut" });
       expect(yield* storedCredentials).toEqual([]);
       expect(yield* manager.credentials).toBeNull();
       expect(yield* Effect.flip(manager.use(() => Effect.void))).toMatchObject({ _tag: "NotAuthenticated" });
@@ -173,6 +174,30 @@ describe("SessionManager", () => {
     }).pipe(Effect.timeout("5 seconds"), Effect.provide(layer));
   });
 
+  it.effect("guards logout and account replacement before stopping playback or clearing pending edits", () => {
+    const { layer } = makeLayer({ playlistsGate: new Promise(() => {}) });
+    return Effect.gen(function* () {
+      const manager = yield* SessionManager;
+      const db = yield* Db;
+      yield* manager.login(goodCredentials);
+      yield* manager.edit(write(createDraft(db, { name: "Draft", entries: [], comment: "", public: false, readonly: false })));
+      let cleared = 0;
+      const beforeDataIsDeleted = Effect.sync(() => {
+        cleared++;
+      });
+      expect((yield* Effect.flip(manager.logout({ beforeDataIsDeleted })))._tag).toBe("PendingPlaylistChanges");
+      expect((yield* Effect.flip(manager.login({ ...goodCredentials, username: "carol" }, { beforeDataIsDeleted })))._tag).toBe("PendingPlaylistChanges");
+      expect(cleared).toBe(0);
+      expect(yield* manager.credentials).toEqual(sessionOf(goodCredentials));
+      yield* manager.login(goodCredentials);
+      expect(yield* db.select().from(playlistOperations)).toHaveLength(1);
+      yield* manager.logout({ discardPending: true, beforeDataIsDeleted });
+      expect(cleared).toBe(1);
+      expect(yield* db.select().from(playlistOperations)).toEqual([]);
+      expect((yield* Effect.flip(manager.edit(Effect.void)))._tag).toBe("NotAuthenticated");
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("deletes the library, playlists and the cover directory on logout", () => {
     const removed: string[] = [];
     const { layer } = makeLayer({ removed });
@@ -188,7 +213,7 @@ describe("SessionManager", () => {
       // The first login found no account to keep the data of, and cleared what was there.
       removed.length = 0;
 
-      yield* manager.logout;
+      yield* manager.logout();
 
       expect(yield* idsOf(albums)).toEqual([]);
       expect(yield* idsOf(songs)).toEqual([]);
@@ -210,7 +235,7 @@ describe("SessionManager", () => {
       // The playlist manager's startup sync is now waiting on the server.
       yield* Effect.sleep("50 millis");
 
-      yield* manager.logout;
+      yield* manager.logout();
       release();
       yield* Effect.sleep("100 millis");
 

@@ -5,6 +5,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { PlaylistDetails } from "@muswag/model";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { PlaylistEditDialog } from "#/components/playlist/playlist-edit-dialog";
+import { PlaylistActions } from "#/playlists/actions";
+vi.mock("#/playlists/actions", () => ({ PlaylistActions: { updateDetails: vi.fn() } }));
 import { PlaylistFormDialog } from "#/components/playlist/playlist-form-dialog";
 
 afterEach(cleanup);
@@ -19,10 +22,24 @@ const nameField = () => screen.getByLabelText<HTMLInputElement>("Name");
 const descriptionField = () => screen.getByLabelText<HTMLTextAreaElement>("Description");
 
 describe("PlaylistFormDialog", () => {
-  it("keeps what was typed when a save changes the playlist before failing", async () => {
+  it("submits a single patch that excludes fields changed remotely while the dialog was open", async () => {
+    const client = queryClient();
+    const dialog = (comment: string) => (
+      <QueryClientProvider client={client}>
+        <PlaylistEditDialog playlistId="p" open onOpenChange={() => {}} details={{ name: "Mix", comment, public: true }} />
+      </QueryClientProvider>
+    );
+    const view = render(dialog("old"));
+    fireEvent.change(nameField(), { target: { value: "Edited" } });
+    fireEvent.click(screen.getByRole("checkbox"));
+    view.rerender(dialog("new"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(PlaylistActions.updateDetails).toHaveBeenCalledExactlyOnceWith("p", { name: "Edited", public: false }));
+  });
+
+  it("keeps what was typed when a save fails during a refresh", async () => {
     const client = queryClient();
     const saved = { name: "Road trip", comment: "", public: false };
-    // The name is saved, which changes the playlist the dialog was opened for, and the description is refused.
     const onSubmit = vi.fn(async () => Promise.reject(new Error("The description was refused.")));
     const view = render(
       <QueryClientProvider client={client}>

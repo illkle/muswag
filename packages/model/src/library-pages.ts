@@ -56,4 +56,4 @@ export type ArtistIndex = { readonly withAlbums: ReadonlyArray<LibraryArtist>; r
 export type ArtistDetail = { readonly artist: LibraryArtist | null; readonly albums: ReadonlyArray<LibraryAlbum> };
 
 /** A playlist's page: the playlist as stored, `null` when there is none, and the songs of its entries that the library has, in no particular order. */
-export type PlaylistDetail = { readonly playlist: PlaylistRow | null; readonly songs: ReadonlyArray<LibrarySong> };
+export type PlaylistDetail = { readonly playlist: Omit<PlaylistRow, "base"> | null; readonly songs: ReadonlyArray<LibrarySong> };

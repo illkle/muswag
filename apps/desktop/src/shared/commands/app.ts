@@ -22,7 +22,8 @@ import {
   type AuthSnapshot,
   type PlaylistEntry,
   type PlaylistRecord,
-  type PlaylistRow,
+  type PlaylistSummary,
+  type PlaylistConflict,
   type PlaylistSyncStatus,
   type SearchResult,
   type SongPage,
@@ -44,8 +45,8 @@ import { RendererCommand, type CommandResult } from "./player";
 
 /** Argument schemas; main decodes every command against them before running it. */
 export const AppCommandArgs = {
-  "session:login": Schema.Tuple([LoginCredentials]),
-  "session:logout": Schema.Tuple([]),
+  "session:login": Schema.Tuple([LoginCredentials, Schema.Boolean]),
+  "session:logout": Schema.Tuple([Schema.Boolean]),
   "library:sync": Schema.Tuple([]),
   "library:lastScan": Schema.Tuple([]),
   "library:setSyncSettings": Schema.Tuple([SyncSettings]),
@@ -67,9 +68,10 @@ export const AppCommandArgs = {
   "playlists:list": Schema.Tuple([]),
   "playlists:get": Schema.Tuple([Id]),
   "playlists:create": Schema.Tuple([CreatePlaylistInput]),
-  "playlists:rename": Schema.Tuple([Id, Text]),
-  "playlists:setComment": Schema.Tuple([Id, Text]),
-  "playlists:setVisibility": Schema.Tuple([Id, Schema.Boolean]),
+  "playlists:updateDetails": Schema.Tuple([Id, Schema.Struct({ name: Schema.optionalKey(Text), comment: Schema.optionalKey(Text), public: Schema.optionalKey(Schema.Boolean) })]),
+  "playlists:resolve": Schema.Tuple([Id, Schema.Int, Schema.Literals(["retry", "copy", "discard"])]),
+  "playlists:conflicts": Schema.Tuple([]),
+  "playlists:songIds": Schema.Tuple([Id]),
   "playlists:addEntries": Schema.Tuple([Id, Ids, Schema.NullOr(Id)]),
   "playlists:removeEntries": Schema.Tuple([Id, Ids]),
   "playlists:moveEntries": Schema.Tuple([Id, Ids, Schema.NullOr(Id)]),
@@ -134,14 +136,13 @@ export type AppCommandResults = {
   "library:albumsByIds": LibraryAlbum[];
   /** What the album, artist or playlist a queue plays from is called; `null` for the library or one it does not have. */
   "library:sourceName": string | null;
-  /** Every playlist, those awaiting deletion on the server among them. */
-  "playlists:list": PlaylistRow[];
-  /** A playlist as stored, `null` when there is none, and the songs of its entries that the library has. */
+  "playlists:list": PlaylistSummary[];
+  "playlists:conflicts": PlaylistConflict[];
+  "playlists:songIds": string[];
   "playlists:get": PlaylistDetail;
   "playlists:create": PlaylistRecord;
-  "playlists:rename": void;
-  "playlists:setComment": void;
-  "playlists:setVisibility": void;
+  "playlists:updateDetails": void;
+  "playlists:resolve": void;
   "playlists:addEntries": PlaylistEntry[];
   "playlists:removeEntries": void;
   "playlists:moveEntries": void;

@@ -12,7 +12,7 @@ import { useState } from "react";
 type PlaylistFormProps = {
   submitLabel: string;
   initialValues?: PlaylistDetails | undefined;
-  onSubmit: (values: PlaylistDetails) => Promise<unknown>;
+  onSubmit: (values: PlaylistDetails, initial: PlaylistDetails) => Promise<unknown>;
   /** Called when the form is done with: cancelled, or submitted successfully. */
   onClose: () => void;
 };
@@ -43,16 +43,16 @@ export function PlaylistFormDialog({
 
 /**
  * The fields of the dialog. It is mounted when the dialog opens, so the fields start from
- * `initialValues` as they are then and belong to the user afterwards: a save that changed the
- * playlist's name before failing on its description leaves what was typed in place.
+ * `initialValues` and keep any edits if the save fails.
  */
 function PlaylistForm({ submitLabel, initialValues, onSubmit, onClose }: PlaylistFormProps) {
-  const [name, setName] = useState(initialValues?.name ?? "");
-  const [comment, setComment] = useState(initialValues?.comment ?? "");
-  const [isPublic, setIsPublic] = useState(initialValues?.public ?? false);
+  const [initial] = useState<PlaylistDetails>(() => initialValues ?? { name: "", comment: "", public: false });
+  const [name, setName] = useState(initial.name);
+  const [comment, setComment] = useState(initial.comment);
+  const [isPublic, setIsPublic] = useState(initial.public);
 
   const submitMutation = useMutation({
-    mutationFn: () => onSubmit({ name, comment, public: isPublic }),
+    mutationFn: () => onSubmit({ name, comment, public: isPublic }, initial),
     onSuccess: onClose,
   });
 

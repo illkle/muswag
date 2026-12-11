@@ -1,8 +1,9 @@
 import { Db, PlaylistCommands, PlaylistSyncManager, PlaylistSyncManagerLive, SubsonicAPI } from "@muswag/backend";
 import { rowOf } from "@muswag/backend/testing";
-import { playlists } from "@muswag/model";
+import { HttpClientError, HttpClientRequest } from "effect/http";
+import { playlists, playlistOperations, playlistAttempts } from "@muswag/model";
 import { Effect, Layer, ManagedRuntime } from "effect";
-import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 import { createLibrary, subsonicLayerFor } from "./helpers/effect-runtime.js";
 import { librarySetA } from "./library/fixtures.js";
@@ -19,6 +20,8 @@ function playlistSession(server: TestServer) {
   const commands = runtime.runSync(PlaylistCommands);
   return {
     api,
+    pass: () => runtime.runPromise(manager.sync),
+    pending: () => library.run(Db.use((db) => Effect.all([db.select().from(playlistOperations), db.select().from(playlistAttempts)]))),
     commands,
     run: <A, E>(effect: Effect.Effect<A, E>) => runtime.runPromise(effect),
     sync: async () => {
@@ -77,6 +80,27 @@ forEachServer((server, traits) => {
     await run(commands.delete(local.id));
     await sync();
     expect(((await run(api.getPlaylists)).playlists.playlist ?? []).some(({ id }) => id === serverId)).toBe(false);
+  });
+
+  it("recovers committed creates and appends after losing the actual server replies", async () => {
+    const { api, commands, run, pass, sync, pending, serverSongs, record } = session;
+    await sync();
+    const lost = Effect.fail(new HttpClientError.HttpClientError({ reason: new HttpClientError.TransportError({ request: HttpClientRequest.post(server().url), description: "Lost reply" }) }));
+    const create = api.createPlaylist;
+    vi.spyOn(api, "createPlaylist").mockImplementationOnce((args) => create(args).pipe(Effect.andThen(lost)));
+    const draft = await run(commands.create({ name: "Lost replies", songIds: [songs.a] }));
+    expect((await pass()).error).toContain("Lost reply");
+    await sync();
+    const id = (await record(draft.id))!.serverId!;
+    expect((await run(api.getPlaylists)).playlists.playlist?.filter((p) => p.name === "Lost replies")).toHaveLength(1);
+    const update = api.updatePlaylist;
+    vi.spyOn(api, "updatePlaylist").mockImplementationOnce((args) => update(args).pipe(Effect.andThen(lost)));
+    await run(commands.addEntries(draft.id, [songs.a, songs.b]));
+    expect((await pass()).error).toContain("Lost reply");
+    await sync();
+    expect(await serverSongs(id)).toEqual([songs.a, songs.a, songs.b]);
+    expect(await pending()).toEqual([[], []]);
+    expect((await record(draft.id))!.local).toEqual((await record(draft.id))!.base);
   });
 
   it("removes songs at several places and moves one, with songs in the playlist twice", async () => {

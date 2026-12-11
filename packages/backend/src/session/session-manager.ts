@@ -3,6 +3,8 @@ import {
   artists,
   normalizeServerUrl,
   playlists,
+  playlistOperations,
+  playlistAttempts,
   queueItems,
   queueResume,
   queueState,
@@ -36,6 +38,8 @@ export class SessionError extends Data.TaggedError("SessionError")<{
   readonly cause: unknown;
 }> {}
 
+export class PendingPlaylistChanges extends Data.TaggedError("PendingPlaylistChanges")<{ readonly message: string }> {}
+
 export class NotAuthenticated extends Data.TaggedError("NotAuthenticated")<{
   readonly message: string;
 }> {}
@@ -59,13 +63,16 @@ export interface SessionManagerService {
    * credentials carry the address the server was found at, which is the one that is stored, and a
    * token made of the password in its place.
    */
-  readonly login: (credentials: LoginCredentials, options?: LoginOptions) => Effect.Effect<AuthSnapshot, SessionError>;
+  readonly login: (credentials: LoginCredentials, options?: SessionOptions) => Effect.Effect<AuthSnapshot, SessionError | PendingPlaylistChanges>;
   /** Ends the session and deletes the local library, playlists and covers. */
-  readonly logout: Effect.Effect<AuthSnapshot, SessionError>;
+  readonly logout: (options?: SessionOptions) => Effect.Effect<AuthSnapshot, SessionError | PendingPlaylistChanges>;
+  /** Serialize local edits with the check that precedes account replacement. */
+  readonly edit: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | NotAuthenticated, R>;
   readonly use: <A, E, R>(f: (session: AuthenticatedSession) => Effect.Effect<A, E, R>) => Effect.Effect<A, E | NotAuthenticated, R>;
 }
 
-export interface LoginOptions {
+export interface SessionOptions {
+  readonly discardPending?: boolean;
   /** Runs before the data of another account is deleted, for what holds that data outside the database, such as the queue being played. */
   readonly beforeDataIsDeleted?: Effect.Effect<void>;
 }
@@ -239,6 +246,14 @@ const makeSessionManager = (options: SessionManagerOptions) =>
         }),
       );
 
+    // An edit already waiting when the account changes belongs to the old session.
+    const edit = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      use((origin) =>
+        use((active): Effect.Effect<A, E | NotAuthenticated, R> => (active === origin ? effect : Effect.fail(new NotAuthenticated({ message: "The session changed. Reopen the playlist." })))).pipe(
+          transitions.withPermit,
+        ),
+      );
+
     const install = (credentials: SessionCredentials, persist: boolean) =>
       ScopedRef.set(current, acquire(credentials).pipe(Effect.tap(() => (persist ? credentialsStore.save(credentials) : Effect.void)))).pipe(
         Effect.andThen(SubscriptionRef.set(publicState, loggedInSnapshot(credentials))),
@@ -258,7 +273,15 @@ const makeSessionManager = (options: SessionManagerOptions) =>
 
     const clearLocalData = changes.write(Effect.forEach(USER_TABLES, (table) => db.delete(table), { discard: true })).pipe(Effect.andThen(fs.remove(options.coverSaveLocation)));
 
-    const login = (entered: LoginCredentials, loginOptions: LoginOptions = {}) =>
+    const ensureSaved = ({ discardPending }: SessionOptions) =>
+      Effect.gen(function* () {
+        if (discardPending) return;
+        const [edit] = yield* db.select({ id: playlistOperations.playlistId }).from(playlistOperations).limit(1);
+        const [attempt] = yield* db.select({ id: playlistAttempts.playlistId }).from(playlistAttempts).limit(1);
+        if (edit || attempt) return yield* new PendingPlaylistChanges({ message: "This account has unsynced playlist edits. Sync or review them first, or discard them to continue." });
+      });
+
+    const login = (entered: LoginCredentials, loginOptions: SessionOptions = {}) =>
       Effect.gen(function* () {
         const url = normalizeServerUrl(entered.url);
         if (url === null) return yield* new InvalidServerUrl();
@@ -272,6 +295,7 @@ const makeSessionManager = (options: SessionManagerOptions) =>
         return yield* Effect.gen(function* () {
           const account = yield* credentialsStore.account;
           if (account?.url !== credentials.url || account.username !== credentials.username) {
+            yield* ensureSaved(loginOptions);
             // What the database holds is another account's, left by a session that could not be
             // restored or still running. Its services stop first, as on logout.
             yield* loggedOut();
@@ -283,23 +307,27 @@ const makeSessionManager = (options: SessionManagerOptions) =>
           }
           return yield* install(credentials, true);
         }).pipe(transitions.withPermit);
-      }).pipe(Effect.mapError((cause) => new SessionError({ operation: "login", message: loginFailureMessage(cause), cause })));
+      }).pipe(Effect.mapError((cause) => (cause instanceof PendingPlaylistChanges ? cause : new SessionError({ operation: "login", message: loginFailureMessage(cause), cause }))));
 
     // The session's services stop first, so no sync pass can write again after the data is gone.
-    const logout = loggedOut().pipe(
-      Effect.andThen(credentialsStore.clear),
-      Effect.andThen(clearLocalData),
-      Effect.as<AuthSnapshot>({ _tag: "LoggedOut" }),
-      transitions.withPermit,
-      Effect.mapError(
-        (cause) =>
-          new SessionError({
-            operation: "logout",
-            message: "The session was closed, but local cleanup failed",
-            cause,
-          }),
-      ),
-    );
+    const logout = (options: SessionOptions = {}) =>
+      ensureSaved(options).pipe(
+        Effect.andThen(loggedOut()),
+        Effect.andThen(options.beforeDataIsDeleted ?? Effect.void),
+        Effect.andThen(credentialsStore.clear),
+        Effect.andThen(clearLocalData),
+        Effect.as<AuthSnapshot>({ _tag: "LoggedOut" }),
+        transitions.withPermit,
+        Effect.mapError((cause) =>
+          cause instanceof PendingPlaylistChanges
+            ? cause
+            : new SessionError({
+                operation: "logout",
+                message: "The session was closed, but local cleanup failed",
+                cause,
+              }),
+        ),
+      );
 
     return {
       snapshot: SubscriptionRef.get(publicState),
@@ -308,6 +336,7 @@ const makeSessionManager = (options: SessionManagerOptions) =>
       restore,
       login,
       logout,
+      edit,
       use,
     } satisfies SessionManagerService;
   });
