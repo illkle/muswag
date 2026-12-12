@@ -355,7 +355,7 @@ export class QueueManager {
     const state = this.store.state;
     const total = state.userQueueTotal;
     const held = queueStateAt(state, key);
-    if (total && key !== state.nowPlaying?.key && (!held || held.nowPlaying.origin === "user")) {
+    if (total && !held) {
       const plan = await this.storage.preview({ type: "consume", key }, total);
       if (!plan?.selected) return undefined;
       return { state: { ...state, nowPlaying: { ...plan.selected, origin: "user" }, userQueue: plan.head, userQueueTotal: plan.total }, manual: plan.mutation };

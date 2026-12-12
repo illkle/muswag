@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { playlistAttempts, playlistOperations, playlists, type PlaylistRecord } from "@muswag/model";
-import { eq, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database, write } from "../db/database.js";
-import { chunks, STATEMENT_IDS } from "../db/upsert.js";
+import { inIds } from "../library/projections.js";
 import { acknowledge, append, type AttemptRow, type Edit } from "./outbox.js";
 import { plan, type Plan } from "./planner.js";
 import { matchCreations, rebase, remoteState } from "./reconcile.js";
@@ -34,14 +34,7 @@ export function pull(db: Database, snapshot: Snapshot) {
       const used = new Set(all.map((row) => row.id));
       const claimed = new Set(all.flatMap((row) => (row.serverId === null ? [] : [row.serverId])));
       const wanted = all.filter((row) => row.serverId === null || !ids.has(row.serverId) || remote.has(row.serverId)).map((row) => row.id);
-      const records: PlaylistRecord[] = [];
-      for (const batch of chunks(wanted, STATEMENT_IDS))
-        records.push(
-          ...(yield* db
-            .select()
-            .from(playlists)
-            .where(inArray(playlists.id, [...batch]))),
-        );
+      const records = yield* db.select().from(playlists).where(inIds(playlists.id, wanted));
       const unbound = records.flatMap((row) => {
         const sent = attempts.get(row.id);
         return row.serverId === null && sent && !sent.issue && sent.attempt.type === "create" ? [sent] : [];

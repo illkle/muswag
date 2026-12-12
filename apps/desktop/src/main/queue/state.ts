@@ -1,4 +1,4 @@
-import type { NowPlaying, PlaybackItem, QueueSourceRef, SourceCursor, SourceItem, SourceWindow } from "@muswag/model";
+import type { NowPlaying, PlaybackItem, QueueSourceRef, SourceItem, SourceWindow } from "@muswag/model";
 
 /** Everything the window has materialised, in playback order. */
 export function sourceWindowItems(window: SourceWindow): SourceItem[] {
@@ -34,36 +34,30 @@ export function previousTarget(state: QueueManagerState): PlaybackItem | undefin
 /** A queue with an occurrence playing. */
 export type PlayingQueueState = QueueManagerState & { nowPlaying: NowPlaying };
 
-/**
- * The queue once playback is on the occurrence `key` it holds: the one playing, a queued track, or one
- * in the window of the source. Queued tracks passed over on the way leave the queue, as they do when
- * stepped through one at a time, and one that was playing does not go back into it. `undefined` when the
- * queue does not hold `key`.
- */
+/** Resolve the current track or a source occurrence. Manual selections consume their prefix in storage. */
 export function queueStateAt(state: QueueManagerState, key: string): PlayingQueueState | undefined {
   if (state.nowPlaying?.key === key) return { ...state, nowPlaying: state.nowPlaying };
-  const queued = state.userQueue.findIndex((item) => item.key === key);
-  if (queued >= 0)
-    return { nowPlaying: { ...state.userQueue[queued]!, origin: "user" }, userQueueTotal: state.userQueueTotal - queued - 1, userQueue: state.userQueue.slice(queued + 1), source: state.source };
-  const source = state.source;
-  const reached = source && sourceWindowItems(source.window).find((item) => item.key === key);
-  if (!source || !reached) return undefined;
+  if (!state.source) return undefined;
+  const { ref, window } = state.source;
+  const items = sourceWindowItems(window);
+  const index = items.findIndex((item) => item.key === key);
+  const current = items[index];
+  if (!current) return undefined;
+  // Advancing in the source passes the entire manual queue.
+  const passedQueue = window.next.includes(current);
   return {
-    nowPlaying: { key: reached.key, track: reached.track, origin: "source" },
-    // The user queue plays before what follows in the source, so getting there passes all of it.
-    userQueueTotal: source.window.next.includes(reached) ? 0 : state.userQueueTotal,
-    userQueue: source.window.next.includes(reached) ? [] : state.userQueue,
-    source: { ref: source.ref, window: windowAround({ type: "item", key: reached.key, offset: reached.offset }, sourceWindowItems(source.window), source.window.hasMore) },
-  };
-}
-
-/** `items`, in playback order, as the window around `cursor`. A gap cursor has no current occurrence; what follows it starts at its offset. */
-export function windowAround(cursor: SourceCursor, items: readonly SourceItem[], hasMore: boolean): SourceWindow {
-  return {
-    cursor,
-    previous: items.filter(({ offset }) => offset < cursor.offset),
-    current: cursor.type === "item" ? (items.find(({ key }) => key === cursor.key) ?? null) : null,
-    next: items.filter(({ offset }) => (cursor.type === "item" ? offset > cursor.offset : offset >= cursor.offset)),
-    hasMore,
+    nowPlaying: { key, track: current.track, origin: "source" },
+    userQueueTotal: passedQueue ? 0 : state.userQueueTotal,
+    userQueue: passedQueue ? [] : state.userQueue,
+    source: {
+      ref,
+      window: {
+        cursor: { type: "item", key, offset: current.offset },
+        previous: items.slice(0, index),
+        current,
+        next: items.slice(index + 1),
+        hasMore: window.hasMore,
+      },
+    },
   };
 }

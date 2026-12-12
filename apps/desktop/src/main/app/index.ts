@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 
-import { BackendLive, LibraryChanges, QueueRepository, PlaybackSources, SessionManager, type CoverOwner, type Db } from "@muswag/backend";
+import { BackendLive, LibraryChanges, PlaybackSources, SessionManager, type CoverOwner, type Db } from "@muswag/backend";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Cause, Effect, Exit, Fiber, Layer, ManagedRuntime, Scope, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -14,6 +14,7 @@ import type { AppStateHub } from "../app-state";
 import type { PlayerHandle } from "../player/ipc";
 import { libraryChangedEvent, type Renderers } from "../renderers";
 import { createQueue } from "../queue";
+import { createQueueStorage } from "../queue/db-queue-storage";
 import { readSongIds } from "../queue/read-song-ids";
 import { startLibrarySearch } from "../search/library-search";
 import type { SourceDb } from "../queue/source";
@@ -52,7 +53,7 @@ const makeApp = (options: AppOptions) =>
   Effect.gen(function* () {
     const session = yield* SessionManager;
     const changes = yield* LibraryChanges;
-    const run = Effect.runPromiseWith(yield* Effect.context<Db | LibraryChanges>());
+    const run = Effect.runPromiseWith(yield* Effect.context<Db>());
 
     // Renderers hear which tables changed, and read again what they show.
     yield* Effect.acquireRelease(
@@ -70,14 +71,7 @@ const makeApp = (options: AppOptions) =>
         createQueue({
           player: options.player,
           library,
-          tables: {
-            preview: (edit, total) => run(QueueRepository.preview(edit, total)),
-            ids: (offset, limit, field) => run(QueueRepository.ids(offset, limit, field)),
-            page: (offset, limit) => run(QueueRepository.page(offset, limit)),
-            load: () => run(QueueRepository.loadQueue),
-            write: (change) => run(QueueRepository.writeQueue(change)),
-            clear: () => run(QueueRepository.clearQueue),
-          },
+          storage: createQueueStorage(run),
           onUnplayable: (tracks) => options.appState.set("unplayable", tracks),
         }),
       ),
@@ -173,7 +167,7 @@ export async function startApp(options: AppOptions) {
     throw new LibraryDatabaseError(options.databasePath, cause);
   }
 
-  const scope = Effect.runSync(Scope.make());
+  const scope = Scope.makeUnsafe();
   const dispose = async () => {
     await Effect.runPromise(Scope.close(scope, Exit.void));
     await backend.dispose();

@@ -107,6 +107,8 @@ describe("AlbumQueries", () => {
       });
 
       expect(yield* AlbumQueries.albumSongIds(["two", "gone", "one"])).toEqual(["two-1", "one-1", "one-2"]);
+      const many = Array.from({ length: 40000 }, (_, i) => String(i));
+      expect(yield* AlbumQueries.albumSongIds(["one", ...many, "two", "one"])).toEqual(["one-1", "one-2", "two-1", "one-1", "one-2"]);
       expect(yield* AlbumQueries.albumSongIds([])).toEqual([]);
     }).pipe(Effect.provide(layer)),
   );

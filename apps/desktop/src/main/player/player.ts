@@ -111,6 +111,7 @@ export const PlayerLive = Layer.effect(
     /** Set once the player takes no more commands: it is shutting down, or its worker failed. */
     let closing = false;
     let shutdownStarted = false;
+    // The caller tracks its reply until it settles, even if shutdown interrupts the worker mid-request.
     const replies = new Set<Deferred.Deferred<void, CommandFailed>>();
     const positionReplies = new Set<Deferred.Deferred<PlayerPosition | null>>();
 
@@ -425,7 +426,6 @@ export const PlayerLive = Layer.effect(
           return runRequest(message.request.operation).pipe(
             Effect.exit,
             Effect.flatMap((exit) => Deferred.done(message.request.reply, exit)),
-            Effect.ensuring(Effect.sync(() => replies.delete(message.request.reply))),
           );
         case "SessionEvent":
           return handleEvent(message).pipe(Effect.catch((error) => report(error, "event")));
@@ -434,7 +434,6 @@ export const PlayerLive = Layer.effect(
             // mpv going away is reported as such; the position is only not known.
             Effect.orElseSucceed(() => null),
             Effect.flatMap((position) => Deferred.succeed(message.reply, position)),
-            Effect.ensuring(Effect.sync(() => positionReplies.delete(message.reply))),
           );
         case "EngineFailed":
           return engine?.session.generation === message.generation ? report(message.error, "engine") : Effect.void;
@@ -485,8 +484,7 @@ export const PlayerLive = Layer.effect(
       if (closing) return yield* new CommandFailed({ message: "The player is unavailable." });
       const reply = yield* Deferred.make<void, CommandFailed>();
       replies.add(reply);
-      yield* Queue.offer(mailbox, { _tag: "Request", request: { operation, reply } });
-      return yield* Deferred.await(reply);
+      return yield* Queue.offer(mailbox, { _tag: "Request", request: { operation, reply } }).pipe(Effect.andThen(Deferred.await(reply)), Effect.ensuring(Effect.sync(() => replies.delete(reply))));
     });
     /** Where the state says the held track has got to, worked out from when it was last read. */
     const estimatedPosition = Effect.map(Clock.currentTimeMillis, (now): PlayerPosition | null => {
@@ -497,8 +495,7 @@ export const PlayerLive = Layer.effect(
       if (closing) return null;
       const reply = yield* Deferred.make<PlayerPosition | null>();
       positionReplies.add(reply);
-      yield* Queue.offer(mailbox, { _tag: "ReadPosition", reply });
-      return yield* Deferred.await(reply);
+      return yield* Queue.offer(mailbox, { _tag: "ReadPosition", reply }).pipe(Effect.andThen(Deferred.await(reply)), Effect.ensuring(Effect.sync(() => positionReplies.delete(reply))));
     }).pipe(
       // Quitting waits for it, so an mpv slow to answer, or work ahead of the read, does not hold it up:
       // the position the state gives stands in, which is off by no more than mpv has drifted from the clock.

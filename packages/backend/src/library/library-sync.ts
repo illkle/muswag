@@ -15,12 +15,13 @@ import {
   type Song,
 } from "@muswag/model";
 import { count, eq, inArray, sql } from "drizzle-orm";
-import { Cause, Context, Data, Deferred, Effect, Exit, Fiber, Layer, SubscriptionRef } from "effect";
+import { Cause, Context, Data, Effect, Exit, Fiber, FiberHandle, Layer, Option, Semaphore, SubscriptionRef } from "effect";
 
 import { SubsonicAPI, WRONG_CREDENTIALS } from "../api/subsonic-api.js";
 import { LibraryChanges } from "../db/changes.js";
 import { Db, write } from "../db/database.js";
 import { chunks, STATEMENT_IDS, STATEMENT_ROWS, upsertChanged } from "../db/upsert.js";
+import { inIds } from "./projections.js";
 
 export class AlbumWithoutSongs extends Data.TaggedError("AlbumWithoutSongs")<{
   readonly id: string;
@@ -40,62 +41,43 @@ export class LibrarySync extends Context.Service<LibrarySync>()("@muswag/backend
     const db = yield* Db;
     const [saved] = yield* db.select({ lastSyncedAt: syncState.lastSyncedAt }).from(syncState).where(eq(syncState.id, 1));
     const status = yield* SubscriptionRef.make<LibrarySyncStatus>({ ...IDLE_LIBRARY_SYNC, lastSyncedAt: saved?.lastSyncedAt ?? null });
-    type Running = Deferred.Deferred<void, SyncError>;
-    let current: Running | null = null;
+    const running = yield* FiberHandle.make<void, SyncError>();
+    const start = yield* Semaphore.make(1);
 
     const reportProgress: ReportProgress = (progress) => SubscriptionRef.update(status, (previous) => ({ ...previous, progress }));
-
-    const run = (running: Running) =>
-      syncLibrary(reportProgress).pipe(
-        Effect.onExit((exit) =>
-          Exit.isSuccess(exit)
-            ? SubscriptionRef.set(status, { running: false, progress: null, error: exit.value.problem, lastSyncedAt: exit.value.syncedAt })
-            : Cause.hasInterruptsOnly(exit.cause)
-              ? SubscriptionRef.update(status, (previous) => ({ ...previous, running: false, progress: null, error: null }))
-              : // The status has room for one line; the log keeps the rest.
-                Effect.logError("Library sync failed", exit.cause).pipe(
-                  Effect.andThen(SubscriptionRef.update(status, (previous) => ({ ...previous, running: false, progress: null, error: failureMessage(exit.cause) }))),
-                ),
-        ),
-        Effect.exit,
-        Effect.flatMap((exit) =>
-          Effect.suspend(() => {
-            // Before its waiters go on, so that what they ask for next is not taken for this one.
-            if (current === running) current = null;
-            return Deferred.done(running, Exit.asVoid(exit));
-          }),
-        ),
-        Effect.ensuring(
-          Effect.suspend(() => {
-            if (current === running) current = null;
-            // Waiters of an interrupted sync are interrupted too; a no-op once it completed.
-            return Deferred.interrupt(running);
-          }),
-        ),
-        Effect.provide(context),
-      );
-
-    /**
-     * Runs a sync, or joins the one running. A sync is made current and started in one step that
-     * cannot be interrupted: made current but never started, it would keep every caller after
-     * waiting. Only the wait for it can be interrupted.
-     */
-    const sync: Effect.Effect<void, SyncError> = Effect.uninterruptibleMask((restore) =>
-      Effect.suspend(() => {
-        if (current) return restore(Deferred.await(current));
-        const running: Running = Deferred.makeUnsafe<void, SyncError>();
-        current = running;
-        return SubscriptionRef.update(status, (previous) => ({ ...previous, running: true, progress: null, error: null })).pipe(
-          Effect.andThen(Effect.forkIn(run(running), scope)),
-          Effect.andThen(restore(Deferred.await(running))),
-        );
+    const run = syncLibrary(reportProgress).pipe(
+      Effect.onExit((exit) => {
+        if (Exit.isSuccess(exit)) {
+          return SubscriptionRef.set(status, { running: false, progress: null, error: exit.value.problem, lastSyncedAt: exit.value.syncedAt });
+        }
+        const interrupted = Cause.hasInterruptsOnly(exit.cause);
+        const error = interrupted ? null : failureMessage(exit.cause);
+        const reset = SubscriptionRef.update(status, (previous) => ({ ...previous, running: false, progress: null, error }));
+        return interrupted ? reset : Effect.logError("Library sync failed", exit.cause).pipe(Effect.andThen(reset));
       }),
+      Effect.asVoid,
+      Effect.provide(context),
     );
+
+    // Serialize only the decision to start. Callers wait outside the lock and can leave independently.
+    const sync = start
+      .withPermit(
+        Effect.gen(function* () {
+          const current = yield* FiberHandle.get(running);
+          if (Option.isSome(current)) return current.value;
+          return yield* Effect.uninterruptible(
+            SubscriptionRef.update(status, (previous) => ({ ...previous, running: true, progress: null, error: null })).pipe(
+              Effect.andThen(FiberHandle.run(running, Effect.interruptible(run), { startImmediately: false })),
+            ),
+          );
+        }),
+      )
+      .pipe(Effect.flatMap(Fiber.join));
 
     /** A sync, unless one is running or the last ended less than `maxAgeMs` ago. Its failures are in the status. */
     const syncIfStale = (maxAgeMs: number) =>
       Effect.gen(function* () {
-        if (current) return;
+        if (Option.isSome(yield* FiberHandle.get(running))) return;
         const { lastSyncedAt } = yield* SubscriptionRef.get(status);
         if (lastSyncedAt !== null && Date.now() - Date.parse(lastSyncedAt) < maxAgeMs) return;
         yield* sync.pipe(Effect.ignore);
@@ -218,7 +200,7 @@ const syncLibrary = (reportProgress: ReportProgress) =>
 
     const syncedAt = new Date().toISOString();
     // A scan counts as read only once all its songs are. An album that failed has the next sync read every song again.
-    const nextScan = failures.length > 0 ? null : readEverySong ? scan : (state?.serverScan ?? null);
+    const nextScan = failures.length > 0 ? null : scan;
     yield* db
       .insert(syncState)
       .values({ id: 1, serverScan: nextScan, lastSyncedAt: syncedAt })
@@ -405,10 +387,13 @@ const syncEverySong = (listed: ReadonlyArray<Album>, reportProgress: ReportProgr
         pageLength ||= page.length;
         offset += pageLength;
         // Songs of albums the list did not have would only be removed again.
-        const rows = page.filter((song) => song.albumId !== undefined && albumIds.has(song.albumId) && !seen.has(song.id)).map(toSongRow);
-        for (const { id, albumId } of rows) {
+        const rows: Song[] = [];
+        for (const song of page) {
+          const { id, albumId } = song;
+          if (albumId === undefined || !albumIds.has(albumId) || seen.has(id)) continue;
           seen.add(id);
-          seenOf.set(albumId!, (seenOf.get(albumId!) ?? 0) + 1);
+          seenOf.set(albumId, (seenOf.get(albumId) ?? 0) + 1);
+          rows.push(toSongRow(song));
         }
         yield* write(writeSongs(rows));
         yield* reportProgress({ done: seen.size, total });
@@ -454,14 +439,8 @@ const refresh = (target: RefreshTarget) =>
         const entries = playlist.entry ?? [];
         yield* write(
           Effect.gen(function* () {
-            const known = new Set<string>();
-            for (const ids of chunks([...new Set(entries.map(({ id }) => id))], STATEMENT_IDS)) {
-              for (const { id } of yield* db
-                .select({ id: songs.id })
-                .from(songs)
-                .where(inArray(songs.id, [...ids])))
-                known.add(id);
-            }
+            const ids = entries.map(({ id }) => id);
+            const known = new Set((yield* db.select({ id: songs.id }).from(songs).where(inIds(songs.id, ids))).map(({ id }) => id));
             const rows = new Map(entries.filter(({ id }) => known.has(id)).map((song) => [song.id, toSongRow(song)]));
             yield* writeSongs([...rows.values()]);
           }),

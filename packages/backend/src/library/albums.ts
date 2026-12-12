@@ -1,9 +1,8 @@
 import { albums, songs, type AlbumDetail, type AlbumPage, type AlbumPageRequest, type AlbumSort } from "@muswag/model";
-import { eq, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { Effect } from "effect";
 
 import { Db } from "../db/database.js";
-import { chunks, STATEMENT_IDS } from "../db/upsert.js";
 import { ALBUM_ORDERS, albumSongOrder, artistAlbumOrder } from "./ordering.js";
 import { inIds, LIBRARY_ALBUM_COLUMNS, LIBRARY_SONG_COLUMNS } from "./projections.js";
 
@@ -50,35 +49,25 @@ export const AlbumQueries = {
       db
         .select(LIBRARY_ALBUM_COLUMNS)
         .from(albums)
-        .where(inIds(albums.id, [...new Set(ids)]))
+        .where(inIds(albums.id, ids))
         .orderBy(...artistAlbumOrder()),
     ),
 
   /** The cover art ids of the albums in `ids` that the library has, which a song shows its album's cover by. */
-  albumCoverArts: (ids: ReadonlyArray<string>) =>
-    Db.use((db) =>
-      Effect.forEach(chunks([...new Set(ids)], STATEMENT_IDS), (chunk) =>
-        db
-          .select({ id: albums.id, coverArt: albums.coverArt })
-          .from(albums)
-          .where(inArray(albums.id, [...chunk])),
-      ),
-    ).pipe(Effect.map((pages) => pages.flat())),
+  albumCoverArts: (ids: ReadonlyArray<string>) => Db.use((db) => db.select({ id: albums.id, coverArt: albums.coverArt }).from(albums).where(inIds(albums.id, ids))),
 
   /** The songs of the albums `ids`, album after album in that order, each album's in `ALBUM_ORDER`, as its page lists them. */
   albumSongIds: (ids: ReadonlyArray<string>) =>
     Db.use((db) =>
-      Effect.forEach(chunks([...new Set(ids)], STATEMENT_IDS), (chunk) =>
-        db
-          .select({ id: songs.id, albumId: songs.albumId })
-          .from(songs)
-          .where(inArray(songs.albumId, [...chunk]))
-          .orderBy(...albumSongOrder()),
-      ),
+      db
+        .select({ id: songs.id, albumId: songs.albumId })
+        .from(songs)
+        .where(inIds(songs.albumId, ids))
+        .orderBy(...albumSongOrder()),
     ).pipe(
-      Effect.map((pages) => {
+      Effect.map((rows) => {
         const byAlbum = new Map<string | null, string[]>();
-        for (const { id, albumId } of pages.flat()) {
+        for (const { id, albumId } of rows) {
           const album = byAlbum.get(albumId);
           if (album) album.push(id);
           else byAlbum.set(albumId, [id]);

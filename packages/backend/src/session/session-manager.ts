@@ -281,6 +281,16 @@ const makeSessionManager = (options: SessionManagerOptions) =>
         if (edit || attempt) return yield* new PendingPlaylistChanges({ message: "This account has unsynced playlist edits. Sync or review them first, or discard them to continue." });
       });
 
+    // Under the transition lock, stop all writers first and forget the credentials before deleting the library.
+    const clearAccount = (options: SessionOptions) =>
+      ensureSaved(options).pipe(
+        Effect.andThen(loggedOut()),
+        Effect.andThen(options.beforeDataIsDeleted ?? Effect.void),
+        Effect.andThen(credentialsStore.clear),
+        Effect.andThen(clearLocalData),
+        Effect.as<AuthSnapshot>({ _tag: "LoggedOut" }),
+      );
+
     const login = (entered: LoginCredentials, loginOptions: SessionOptions = {}) =>
       Effect.gen(function* () {
         const url = normalizeServerUrl(entered.url);
@@ -295,28 +305,14 @@ const makeSessionManager = (options: SessionManagerOptions) =>
         return yield* Effect.gen(function* () {
           const account = yield* credentialsStore.account;
           if (account?.url !== credentials.url || account.username !== credentials.username) {
-            yield* ensureSaved(loginOptions);
-            // What the database holds is another account's, left by a session that could not be
-            // restored or still running. Its services stop first, as on logout.
-            yield* loggedOut();
-            yield* loginOptions.beforeDataIsDeleted ?? Effect.void;
-            // With its data goes the account itself, so a login that fails from here on does not
-            // leave the next start restoring an account whose library is gone.
-            yield* credentialsStore.clear;
-            yield* clearLocalData;
+            yield* clearAccount(loginOptions);
           }
           return yield* install(credentials, true);
         }).pipe(transitions.withPermit);
       }).pipe(Effect.mapError((cause) => (cause instanceof PendingPlaylistChanges ? cause : new SessionError({ operation: "login", message: loginFailureMessage(cause), cause }))));
 
-    // The session's services stop first, so no sync pass can write again after the data is gone.
     const logout = (options: SessionOptions = {}) =>
-      ensureSaved(options).pipe(
-        Effect.andThen(loggedOut()),
-        Effect.andThen(options.beforeDataIsDeleted ?? Effect.void),
-        Effect.andThen(credentialsStore.clear),
-        Effect.andThen(clearLocalData),
-        Effect.as<AuthSnapshot>({ _tag: "LoggedOut" }),
+      clearAccount(options).pipe(
         transitions.withPermit,
         Effect.mapError((cause) =>
           cause instanceof PendingPlaylistChanges

@@ -1,4 +1,4 @@
-import { Db, SongQueries, AlbumQueries, ArtistQueries, PlaybackSources, PlaylistQueries, SearchQueries, PlaylistCommands, SessionManager } from "@muswag/backend";
+import { type Db, SongQueries, AlbumQueries, ArtistQueries, PlaybackSources, PlaylistQueries, SearchQueries, PlaylistCommands, SessionManager } from "@muswag/backend";
 import { Cause, Effect, Exit, Schema } from "effect";
 
 import { AppCommandArgs, type AppCommandName, type AppCommandReply, type AppCommandResults } from "#shared/commands/app";
@@ -11,7 +11,7 @@ import type { SyncSettingsStore } from "../sync-settings";
 import type { QueueManager } from "../queue/queue-manager";
 import type { LibrarySearch } from "../search/library-search";
 
-type Handlers = { [K in AppCommandName]: (...args: (typeof AppCommandArgs)[K]["Type"]) => Effect.Effect<AppCommandResults[K], unknown> };
+type Handlers = { [K in AppCommandName]: (...args: (typeof AppCommandArgs)[K]["Type"]) => Effect.Effect<AppCommandResults[K], unknown, Db> };
 
 /** Checking for an update of the app and installing it (`app-updater.ts`). */
 export interface AppUpdates {
@@ -37,8 +37,7 @@ export const serveAppCommands = (options: {
   Effect.gen(function* () {
     const session = yield* SessionManager;
     const commands = yield* PlaylistCommands;
-    const db = yield* Db;
-    const run = Effect.runPromiseWith(yield* Effect.context<never>());
+    const run = Effect.runPromiseWith(yield* Effect.context<Db>());
     const { queue, player, updates } = options;
 
     // Ending a session must work even when playback cannot be stopped cleanly.
@@ -52,29 +51,28 @@ export const serveAppCommands = (options: {
       "library:lastScan": () => session.use((active) => active.library.lastScan),
       "library:setSyncSettings": (settings) => Effect.promise(() => options.syncSettings.set(settings)),
       "library:refresh": (target) => session.use((active) => active.library.refresh(target)),
-      "library:artistAppearances": (artistId) => ArtistQueries.artistAppearances(artistId).pipe(Effect.provideService(Db, db)),
-      "library:songPage": (sort, request, withTotal) => SongQueries.songPage(sort, request, withTotal).pipe(Effect.provideService(Db, db)),
-      "library:songIds": (sort, ranges) => SongQueries.songIds(sort, ranges).pipe(Effect.provideService(Db, db)),
-      "library:songPosition": (sort, text) => SongQueries.songPosition(sort, text).pipe(Effect.provideService(Db, db)),
-      "library:albumPage": (sort, request, withTotal) => AlbumQueries.albumPage(sort, request, withTotal).pipe(Effect.provideService(Db, db)),
-      "library:artistIndex": () => ArtistQueries.artistIndex().pipe(Effect.provideService(Db, db)),
-      "library:albumCoverArts": (ids) => AlbumQueries.albumCoverArts(ids).pipe(Effect.provideService(Db, db)),
-      "library:albumSongIds": (ids) => AlbumQueries.albumSongIds(ids).pipe(Effect.provideService(Db, db)),
-      "library:album": (id) => AlbumQueries.album(id).pipe(Effect.provideService(Db, db)),
-      "library:artist": (id) => ArtistQueries.artist(id).pipe(Effect.provideService(Db, db)),
-      "library:discography": (id) => ArtistQueries.discography(id).pipe(Effect.provideService(Db, db)),
-      "library:albumsByIds": (ids) => AlbumQueries.albumsByIds(ids).pipe(Effect.provideService(Db, db)),
-      "library:sourceName": (ref) => PlaybackSources.sourceName(ref).pipe(Effect.provideService(Db, db)),
-      "playlists:list": () => PlaylistQueries.playlists().pipe(Effect.provideService(Db, db)),
-      "playlists:get": (id) => PlaylistQueries.playlist(id).pipe(Effect.provideService(Db, db)),
+      "library:artistAppearances": ArtistQueries.artistAppearances,
+      "library:songPage": SongQueries.songPage,
+      "library:songIds": SongQueries.songIds,
+      "library:songPosition": SongQueries.songPosition,
+      "library:albumPage": AlbumQueries.albumPage,
+      "library:artistIndex": ArtistQueries.artistIndex,
+      "library:albumCoverArts": AlbumQueries.albumCoverArts,
+      "library:albumSongIds": AlbumQueries.albumSongIds,
+      "library:album": AlbumQueries.album,
+      "library:artist": ArtistQueries.artist,
+      "library:discography": ArtistQueries.discography,
+      "library:albumsByIds": AlbumQueries.albumsByIds,
+      "library:sourceName": PlaybackSources.sourceName,
+      "playlists:list": PlaylistQueries.playlists,
+      "playlists:get": PlaylistQueries.playlist,
       // The worker finds the rows, and their current contents are read here.
-      "library:search": (query, limit) =>
-        Effect.tryPromise(() => options.search(query, limit)).pipe(Effect.flatMap((hits) => (hits ? SearchQueries.searchResults(hits).pipe(Effect.provideService(Db, db)) : Effect.succeed(null)))),
+      "library:search": (query, limit) => Effect.tryPromise(() => options.search(query, limit)).pipe(Effect.flatMap((hits) => (hits ? SearchQueries.searchResults(hits) : Effect.succeed(null)))),
       "playlists:create": (input) => session.edit(commands.create(input)).pipe(Effect.map(({ id }) => ({ id }))),
       "playlists:updateDetails": (id, patch) => session.edit(commands.updateDetails(id, patch)),
       "playlists:resolve": (id, revision, choice) => session.edit(commands.resolve(id, revision, choice)),
-      "playlists:conflicts": () => PlaylistQueries.playlistConflicts().pipe(Effect.provideService(Db, db)),
-      "playlists:songIds": (id) => PlaylistQueries.playlistSongIds(id).pipe(Effect.provideService(Db, db)),
+      "playlists:conflicts": PlaylistQueries.playlistConflicts,
+      "playlists:songIds": PlaylistQueries.playlistSongIds,
       "playlists:addEntries": (id, songIds, beforeEntryId) => session.edit(commands.addEntries(id, songIds, beforeEntryId)),
       "playlists:removeEntries": (id, entryIds) => session.edit(commands.removeEntries(id, entryIds)),
       "playlists:moveEntries": (id, entryIds, beforeEntryId) => session.edit(commands.moveEntries(id, entryIds, beforeEntryId)),
@@ -100,10 +98,10 @@ export const serveAppCommands = (options: {
       "window:setTheme": (theme) => Effect.sync(() => options.setTheme(theme)),
     };
 
-    const execute = <K extends AppCommandName>(name: K, input: unknown): Effect.Effect<AppCommandReply<K>> =>
+    const execute = <K extends AppCommandName>(name: K, input: unknown): Effect.Effect<AppCommandReply<K>, never, Db> =>
       Schema.decodeUnknownEffect(AppCommandArgs[name])(input).pipe(
         Effect.mapError(() => ({ _tag: "InvalidCommand", message: `Invalid arguments for ${name}` })),
-        Effect.flatMap((args) => (handlers[name] as (...args: ReadonlyArray<unknown>) => Effect.Effect<AppCommandResults[K], unknown>)(...(args as ReadonlyArray<unknown>))),
+        Effect.flatMap((args) => (handlers[name] as (...args: ReadonlyArray<unknown>) => Effect.Effect<AppCommandResults[K], unknown, Db>)(...(args as ReadonlyArray<unknown>))),
         Effect.exit,
         Effect.flatMap((exit) => {
           if (Exit.isSuccess(exit)) return Effect.succeed<AppCommandReply<K>>({ ok: true, value: exit.value });

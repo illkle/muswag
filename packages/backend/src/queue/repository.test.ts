@@ -1,37 +1,53 @@
 import { describe, expect, it } from "@effect/vitest";
-import { songRow } from "@muswag/model";
+import { queueItems, queueState, songRow } from "@muswag/model";
 import { Effect } from "effect";
 import { LibraryChanges } from "../db/changes.js";
+import { Db } from "../db/database.js";
 import { TestDatabase } from "../test/index.js";
 import { QueueRepository } from "./repository.js";
 
-const layer = TestDatabase();
+const track = songRow({ id: "a", title: "A" });
+const ref = { type: "album", albumId: "album" } as const;
+
 describe("QueueRepository queue storage", () => {
-  it.effect("stores the queue and where it resumes, which announces nothing", () =>
+  it.effect("saves playback and position independently without announcing library changes", () =>
     Effect.gen(function* () {
       const announced: string[] = [];
       (yield* LibraryChanges).subscribe((changes) => announced.push(...changes.map(({ table }) => table)));
-      const track = songRow({ id: "a", title: "A" });
+      const nowPlaying = { key: "now", track, origin: "user" } as const;
+      const source = { ref, cursor: { type: "gap", offset: 2 } } as const;
+      yield* QueueRepository.writeQueue({ state: { nowPlaying, source }, resumePositionSeconds: 12 });
+      yield* QueueRepository.writeQueue({ state: null, resumePositionSeconds: 30.5 });
+      expect(yield* QueueRepository.loadQueue).toEqual({ nowPlaying, source, userQueue: [], userQueueTotal: 0, resumePositionSeconds: 30.5 });
 
-      yield* QueueRepository.writeQueue({
-        upsert: [{ key: "now", list: "now", position: 0, track }],
-        remove: [],
-        state: { id: 1, nowPlayingKey: "now", nowPlayingOrigin: "user", source: null },
-        resumePositionSeconds: 12,
-      });
-      expect(yield* QueueRepository.loadQueue).toMatchObject({ state: { nowPlayingKey: "now" }, items: [{ key: "now" }], resumePositionSeconds: 12 });
-
-      yield* QueueRepository.writeQueue({ upsert: [], remove: [], state: null, resumePositionSeconds: 30.5 });
-      expect((yield* QueueRepository.loadQueue).resumePositionSeconds).toBe(30.5);
-
-      // A change of the queue alone leaves the position where it was.
-      yield* QueueRepository.writeQueue({ upsert: [{ key: "next", list: "user", position: 0, track }], remove: [], state: null, resumePositionSeconds: null });
-      const stored = yield* QueueRepository.loadQueue;
-      expect([stored.items.map(({ key }) => key).sort(), stored.resumePositionSeconds]).toEqual([["next", "now"], 30.5]);
-
+      yield* QueueRepository.writeQueue({ state: { nowPlaying: null, source }, resumePositionSeconds: null });
+      expect(yield* QueueRepository.loadQueue).toMatchObject({ nowPlaying: null, source, resumePositionSeconds: 30.5 });
+      expect(yield* (yield* Db).select().from(queueItems)).toEqual([]);
       yield* QueueRepository.clearQueue;
-      expect(yield* QueueRepository.loadQueue).toEqual({ state: null, items: [], userQueueTotal: 0, resumePositionSeconds: 0 });
+      expect(yield* QueueRepository.loadQueue).toBeNull();
       expect(announced).toEqual([]);
-    }).pipe(Effect.provide(layer)),
+    }).pipe(Effect.provide(TestDatabase())),
+  );
+
+  it.effect("restores an older source window by key and keeps only the playing and manual tracks on save", () =>
+    Effect.gen(function* () {
+      const db = yield* Db;
+      const source = { ref, cursor: { type: "item", offset: 1, key: "b" } } as const;
+      const legacy = { ...source, hasMore: true };
+      yield* db.insert(queueState).values({ id: 1, nowPlayingKey: "b", nowPlayingOrigin: "source", source: legacy });
+      yield* db.insert(queueItems).values([
+        { key: "a", position: 0, list: "source", track },
+        { key: "b", position: 1, list: "source", track },
+        { key: "queued", position: 100, list: "user", track },
+      ]);
+      const restored = yield* QueueRepository.loadQueue;
+      expect(restored).toEqual({ nowPlaying: { key: "b", origin: "source", track }, source, userQueue: [{ key: "queued", track }], userQueueTotal: 1, resumePositionSeconds: 0 });
+      yield* QueueRepository.writeQueue({ state: restored, resumePositionSeconds: null });
+      expect(yield* db.select({ key: queueItems.key, list: queueItems.list }).from(queueItems).orderBy(queueItems.key)).toEqual([
+        { key: "b", list: "now" },
+        { key: "queued", list: "user" },
+      ]);
+      expect(yield* QueueRepository.loadQueue).toEqual(restored);
+    }).pipe(Effect.provide(TestDatabase())),
   );
 });

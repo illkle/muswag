@@ -178,6 +178,18 @@ describe("Effect player", () => {
       yield* player.shutdown;
     }).pipe(Effect.provide(test.layer));
   });
+  it.effect("settles an in-flight command on shutdown", () => {
+    const test = fixture();
+    return Effect.gen(function* () {
+      const player = yield* Player;
+      yield* login(player);
+      test.holdProbes(Effect.never);
+      const command = yield* player.execute({ _tag: "RefreshBinary" }).pipe(Effect.forkChild);
+      yield* until(player, (state) => state.binary._tag === "Checking");
+      yield* player.shutdown;
+      expect((yield* Fiber.await(command))._tag).toBe("Failure");
+    }).pipe(Effect.provide(test.layer));
+  });
   it.effect("a check for mpv that a stop arrives during still ends with its result", () => {
     const test = fixture();
     return Effect.gen(function* () {

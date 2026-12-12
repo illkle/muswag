@@ -1,6 +1,6 @@
 import type { PlayerHandle } from "../player/ipc";
 import type { PlayerCommand } from "#shared/commands/player";
-import { DbQueueStorage, type QueueTables } from "./db-queue-storage";
+import type { QueueStorage } from "./db-queue-storage";
 import { runtimeView } from "./player-port";
 import { QueueManager } from "./queue-manager";
 import { createQueueSources, type SourceDb } from "./source";
@@ -12,10 +12,10 @@ const playerCommand = (player: PlayerHandle, command: PlayerCommand) =>
   });
 
 /**
- * The playback queue, driving `player` with sources read from `library` and stored in `tables`.
+ * The playback queue, driving `player` with sources read from `library`.
  * `onUnplayable` is told the tracks that could not be played, for renderers to see.
  */
-export function createQueue(options: { player: PlayerHandle; library: SourceDb; tables: QueueTables; onUnplayable?: (tracks: readonly UnplayableTrack[]) => void }): QueueManager {
+export function createQueue(options: { player: PlayerHandle; library: SourceDb; storage: QueueStorage; onUnplayable?: (tracks: readonly UnplayableTrack[]) => void }): QueueManager {
   const { player } = options;
   return new QueueManager({
     ...(options.onUnplayable ? { onUnplayable: options.onUnplayable } : {}),
@@ -28,7 +28,6 @@ export function createQueue(options: { player: PlayerHandle; library: SourceDb; 
       subscribe: (listener) => player.subscribe((snapshot) => listener(runtimeView(snapshot))),
     },
     sources: createQueueSources(options.library),
-    // Stored in the queue tables, which the queue restores from after a restart.
-    storage: new DbQueueStorage(options.tables),
+    storage: options.storage,
   });
 }

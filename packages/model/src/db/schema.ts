@@ -174,17 +174,13 @@ export const playlistAttempts = sqliteTable("playlist_attempts", {
 
 // ---- The playback queue ----
 
-/**
- * Every occurrence the queue holds: the user queue, the window of the source being played, and the
- * occurrence playing when it is in neither. Each carries its own copy of the track, so the queue
- * survives the song leaving the library.
- */
+/** Manual entries and the playing track survive removal from the library. Older queues also stored source neighbors. */
 export const queueItems = sqliteTable(
   "queue_items",
   {
     key: text().primaryKey(),
     list: text({ enum: ["now", "user", "source"] }).notNull(),
-    /** Sparse ordering key for manually queued tracks, or the occurrence’s offset in its source. */
+    /** Sparse ordering key for manually queued tracks. */
     position: integer().notNull(),
     track: json<Song>().notNull(),
   },
@@ -196,7 +192,7 @@ export const queueState = sqliteTable("queue_state", {
   id: integer().primaryKey(),
   nowPlayingKey: text(),
   nowPlayingOrigin: text({ enum: ["source", "user"] }).$type<NowPlaying["origin"]>(),
-  source: json<{ ref: QueueSourceRef; cursor: SourceCursor; hasMore: boolean }>(),
+  source: json<{ ref: QueueSourceRef; cursor: SourceCursor }>(),
 });
 
 // ---- Main-only tables ----
@@ -238,5 +234,4 @@ export type Album = typeof albums.$inferSelect;
 export type Artist = typeof artists.$inferSelect;
 export type Song = typeof songs.$inferSelect;
 export type PlaylistRow = typeof playlists.$inferSelect;
-export type QueueItemRow = typeof queueItems.$inferSelect;
 export type QueueStateRow = typeof queueState.$inferSelect;

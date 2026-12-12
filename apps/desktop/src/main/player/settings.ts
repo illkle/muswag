@@ -57,13 +57,12 @@ export const makeSettingsWriter = Effect.fn("makeSettingsWriter")(function* (sto
   const timer = yield* FiberHandle.make<void>();
   let pending: Settings | null = null;
   const write = (settings: Settings) =>
-    store.save(settings).pipe(
-      Effect.tap(() =>
-        Effect.sync(() => {
-          if (pending === settings) pending = null;
-        }),
-      ),
-    );
+    Effect.gen(function* () {
+      const previous = pending;
+      yield* store.save(settings);
+      // An immediate save supersedes a scheduled write, unless another change arrived during the save.
+      if (pending === previous) pending = null;
+    });
   return {
     schedule: (settings: Settings) =>
       Effect.suspend(() => {

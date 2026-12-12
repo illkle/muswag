@@ -66,6 +66,36 @@ const withSongs = (id: string, count: number, overrides: Partial<AlbumWithSongsI
 const savedState = Db.use((db) => db.select().from(syncState).where(eq(syncState.id, 1))).pipe(Effect.map(([state]) => state));
 
 describe("LibrarySync.sync", () => {
+  it.effect("counts duplicate songs on one search page only once before removing stale rows", () => {
+    const { api, calls } = fakeServer({ scan: "scan-1", albums: [withSongs("a", 2)] });
+    const duplicate = song("a-song-0", "a");
+    api.search3 = ({ songOffset }) => Effect.succeed({ ...ok, searchResult3: { song: songOffset ? [] : [duplicate, duplicate] } });
+    return Effect.gen(function* () {
+      yield* seed({ albums: [album("a", { songCount: 2 })], songs: [song("a-song-0", "a"), song("a-song-1", "a")] });
+      yield* (yield* LibrarySync).sync;
+      expect(yield* idsOf(songs)).toEqual(["a-song-0", "a-song-1"]);
+      expect(calls.getAlbum).toEqual(["a"]);
+    }).pipe(Effect.provide(layer(api)));
+  });
+
+  it.effect("releases both callers when the session closes during sync", () => {
+    const { api } = fakeServer({});
+    const started = Deferred.makeUnsafe<void>();
+    api.getArtists = () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never));
+    return Effect.gen(function* () {
+      const session = yield* Scope.make();
+      const library = yield* LibrarySync.make.pipe(Scope.provide(session));
+      const first = yield* Effect.forkChild(library.sync);
+      yield* Deferred.await(started);
+      const second = yield* Effect.forkChild(library.sync);
+      yield* Effect.yieldNow;
+      yield* Scope.close(session, Exit.void);
+      expect(Exit.isFailure(yield* Fiber.await(first))).toBe(true);
+      expect(Exit.isFailure(yield* Fiber.await(second))).toBe(true);
+      expect((yield* library.status).running).toBe(false);
+    }).pipe(Effect.provide(layer(api)));
+  });
+
   it.effect("reads every song through search3 after a scan, and only the albums that look changed while the scan is the same", () => {
     const server: Server = { scan: "scan-1", albums: [withSongs("a", 2), withSongs("b", 1)], artists: [{ id: "artist-1", name: "Artist" }] };
     const { api, calls } = fakeServer(server);
@@ -415,7 +445,7 @@ describe("LibrarySync.sync", () => {
     }).pipe(Effect.provide(layer(api)));
   });
 
-  it.effect("joins a running sync", () => {
+  it.effect("joins a running sync even if one caller leaves early", () => {
     const { api, calls } = fakeServer({});
     const gate = Deferred.makeUnsafe<void>();
     const getArtists = api.getArtists!;
@@ -428,7 +458,9 @@ describe("LibrarySync.sync", () => {
       expect(yield* sync.status).toMatchObject({ running: true });
 
       const joined = yield* Effect.forkChild(sync.sync);
+      const leaving = yield* Effect.forkChild(sync.sync);
       yield* Effect.yieldNow;
+      yield* Fiber.interrupt(leaving);
       expect(calls.albumList).toEqual([]);
 
       yield* Deferred.succeed(gate, undefined);

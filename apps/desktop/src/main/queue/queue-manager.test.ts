@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { type ManualPlan, type ManualEdit, QueueRepository } from "@muswag/backend";
+import { type ManualPlan, type ManualEdit, QueueRepository, type StoredQueue } from "@muswag/backend";
 import { TestDatabase, apiSong, seed } from "@muswag/backend/testing";
 import { ManagedRuntime } from "effect";
 import { createUserPlaybackItem, songRow, type PlaybackItem, type QueueSourceRef, type Song, type SourceCursor, type SourceItem, type SourceWindow } from "@muswag/model";
 import type { QueueManagerState } from "./state";
 import type { QueueSources, SourceAnchor } from "./source";
-import { DbQueueStorage, type QueueStorage, type QueueTables, type StoredQueue } from "./db-queue-storage";
+import { createQueueStorage, type QueueStorage } from "./db-queue-storage";
 import type { ApplyQueueInput, PlayerRuntimeState, QueuePlayerPort } from "./player-port";
 import { QueueManager } from "./queue-manager";
 
@@ -468,29 +468,27 @@ describe("QueueManager", () => {
   it("saves only the resume position while a track plays, which no renderer hears of", async () => {
     vi.useFakeTimers();
     const player = new FakePlayer();
-    const writes: Parameters<QueueTables["write"]>[0][] = [];
-    const tables: QueueTables = {
-      ids: async () => [],
-      page: async () => [],
-      preview: async () => null,
-      load: async () => ({ state: null, userQueueTotal: 0, items: [], resumePositionSeconds: 0 }),
-      write: async (change) => void writes.push(change),
-      clear: async () => {},
-    };
-    const manager = new QueueManager({ player, sources: factory, storage: new DbQueueStorage(tables) });
-    await manager.playSource(album, "a");
-    player.start(occurrence("a"), 1);
-    await vi.advanceTimersByTimeAsync(0);
-    const written = writes.length;
+    const runtime = ManagedRuntime.make(TestDatabase());
+    const writes = vi.spyOn(QueueRepository, "writeQueue");
+    const manager = new QueueManager({ player, sources: factory, storage: createQueueStorage((effect) => runtime.runPromise(effect)) });
+    try {
+      await manager.playSource(album, "a");
+      player.start(occurrence("a"), 1);
+      await vi.advanceTimersByTimeAsync(0);
+      writes.mockClear();
 
-    for (let second = 1; second <= 10; second++) {
-      player.playOn(second);
-      await vi.advanceTimersByTimeAsync(1_000);
+      for (let second = 1; second <= 10; second++) {
+        player.playOn(second);
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+
+      expect(writes).toHaveBeenCalled();
+      for (const [change] of writes.mock.calls) expect(change).toEqual({ state: null, resumePositionSeconds: expect.any(Number) });
+    } finally {
+      manager.dispose();
+      writes.mockRestore();
+      await runtime.dispose();
     }
-
-    expect(writes.length).toBeGreaterThan(written);
-    for (const change of writes.slice(written)) expect(change).toEqual({ upsert: [], remove: [], state: null, resumePositionSeconds: expect.any(Number) });
-    manager.dispose();
   });
 
   it("does not publish or persist queue edits that mpv rejects", async () => {
@@ -1158,16 +1156,8 @@ describe("QueueManager", () => {
 describe("durable manual queue", () => {
   it("bounds playback and restore, retaining the tail through edits, deep selection, and automatic advancement", async () => {
     const runtime = ManagedRuntime.make(TestDatabase());
-    const tables: QueueTables = {
-      load: () => runtime.runPromise(QueueRepository.loadQueue),
-      write: (change) => runtime.runPromise(QueueRepository.writeQueue(change)),
-      clear: () => runtime.runPromise(QueueRepository.clearQueue),
-      preview: (edit, total) => runtime.runPromise(QueueRepository.preview(edit, total)),
-      ids: (offset, limit, field) => runtime.runPromise(QueueRepository.ids(offset, limit, field)),
-      page: (offset, limit) => runtime.runPromise(QueueRepository.page(offset, limit)),
-    };
     const player = new FakePlayer();
-    const create = () => new QueueManager({ player, sources: factory, storage: new DbQueueStorage(tables) });
+    const create = () => new QueueManager({ player, sources: factory, storage: createQueueStorage((effect) => runtime.runPromise(effect)) });
     let queue = create();
     try {
       await runtime.runPromise(seed({ songs: [apiSong("x", "album", { path: "private" }), apiSong("y", "album")] }));
@@ -1209,11 +1199,11 @@ describe("durable manual queue", () => {
       const [last] = await queue.page(30, 1, queue.view().revision);
       await queue.removeQueued([last!.key]);
       expect(player.applies.at(-1)?.items.at(-1)?.key).toBe("c");
-      const persisted = await tables.load();
-      expect(persisted.userQueueTotal).toBe(30);
-      expect(persisted.items.filter((row) => row.list === "user").map((row) => row.key)).toEqual(queue.view().userQueue.map((row) => row.key));
+      const persisted = await runtime.runPromise(QueueRepository.loadQueue);
+      expect(persisted?.userQueueTotal).toBe(30);
+      expect(persisted?.userQueue.map((row) => row.key)).toEqual(queue.view().userQueue.map((row) => row.key));
       await queue.select("c");
-      expect((await tables.load()).userQueueTotal).toBe(0);
+      expect((await runtime.runPromise(QueueRepository.loadQueue))?.userQueueTotal).toBe(0);
     } finally {
       queue.dispose();
       await runtime.dispose();

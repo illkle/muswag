@@ -28,6 +28,19 @@ describe("settings persistence", () => {
 });
 
 describe("settings writer", () => {
+  it.effect("does not overwrite a saved mpv path when flushing a previous volume change", () =>
+    Effect.gen(function* () {
+      const saved: Settings[] = [];
+      const writer = yield* makeSettingsWriter({ load: Effect.succeed(defaultSettings), save: (settings) => Effect.sync(() => void saved.push(settings)) }, Effect.void);
+      const volume = { ...defaultSettings, volumePercent: 33 };
+      const chosen = { ...volume, manualPath: "/new/mpv" };
+      yield* writer.schedule(volume);
+      yield* writer.save(chosen);
+      yield* writer.flush;
+      expect(saved).toEqual([chosen]);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("coalesces scheduled writes and flushes whatever is still pending", () =>
     Effect.gen(function* () {
       const saved: number[] = [];

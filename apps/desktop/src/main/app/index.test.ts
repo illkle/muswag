@@ -102,6 +102,8 @@ describe("app:command", () => {
   it("runs the player's and the updater's commands, and turns down what does not decode", async () => {
     const app = await startApp(options());
     const command = (name: unknown, args: unknown) => handlers.get("app:command")!({}, name, args);
+    expect(await command("playlists:list", [])).toEqual({ ok: true, value: [] });
+    expect(await command("library:album", ["absent"])).toEqual({ ok: true, value: { album: null, songs: [] } });
     try {
       expect(await command("player:execute", [{ _tag: "Seek", seconds: 12 }])).toEqual({ ok: true, value: { ok: true, version: 0 } });
       expect(executed).toEqual([{ _tag: "Seek", seconds: 12 }]);
