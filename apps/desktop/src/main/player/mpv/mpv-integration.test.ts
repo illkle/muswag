@@ -1,6 +1,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { songRow } from "@muswag/model";
 import type { EngineError } from "../errors";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,9 +12,59 @@ import { MpvConnectionLive } from "./connection";
 import { MpvSession, MpvSessionLive, type SessionEvent } from "./session";
 import { booleanProperty, command, numberProperty } from "./protocol";
 import { applyQueue } from "../queue";
+import { AppState, AppStateHub } from "../../app-state";
+import { Binaries } from "../binary/binaries";
+import { Player, PlayerLive } from "../player";
+import { SettingsStore, defaultSettings } from "../settings";
+import { until } from "../test/player-harness";
 
 // Explicitly opt in; CI's mpv job should set this and provide an mpv of at least `MINIMUM_MPV_VERSION`.
 describe.runIf(process.env.MUSWAG_MPV_INTEGRATION === "1")("real mpv session", () => {
+  it("plays across a refilled queue window through the full player worker", async () => {
+    const root = await mkdtemp(join(tmpdir(), "muswag-player-"));
+    const wave = createWave(440);
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "audio/wav", "content-length": wave.length });
+      response.end(wave);
+    });
+    try {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing test audio server port");
+      const path = process.env.MUSWAG_MPV_PATH ?? "mpv";
+      const layer = PlayerLive.pipe(
+        Layer.provide([
+          Layer.succeed(AppState, new AppStateHub()),
+          Layer.succeed(Binaries, { resolve: () => Effect.succeed({ _tag: "Ready", path, version: "test", source: "env" }), openTerminal: () => Effect.void }),
+          Layer.succeed(SettingsStore, { load: Effect.succeed(defaultSettings), save: () => Effect.void }),
+          MpvSessionLive(join(root, "ipc")).pipe(Layer.provide(MpvConnectionLive(["--ao=null"]))),
+        ]),
+        Layer.provide(NodeServices.layer),
+      );
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const player = yield* Player;
+          yield* player.setCredentials({ url: `http://127.0.0.1:${address.port}`, username: "test", salt: "salt", token: Redacted.make("test") });
+          const items = ["a", "b", "c"].map((key) => ({ key, track: songRow({ id: "same", title: key }) }));
+          yield* player.execute({ _tag: "ApplyQueue", items: items.slice(0, 2), select: { key: "a", play: false, positionSeconds: 0 } });
+          yield* until(player, (state) => state.playback._tag === "Paused");
+          yield* player.execute({ _tag: "Play" });
+          yield* until(player, (state) => state.playback._tag === "Playing" && state.playback.media.item.key === "b");
+          // Preserve the occurrence already playing while dropping the consumed head and adding a new tail.
+          yield* player.execute({ _tag: "ApplyQueue", items: items.slice(1), select: null });
+          const last = yield* until(player, (state) => state.playback._tag === "Ended" || state.playback._tag === "Failed");
+          expect(last.playback).toMatchObject({ _tag: "Ended", media: { item: { key: "c" } } });
+          expect(last.error).toBeNull();
+          yield* player.shutdown;
+        }).pipe(Effect.timeout("10 seconds"), Effect.provide(layer)),
+      );
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 15000);
   it("loads exact duplicate-media occurrences, pauses/seeks, selects in place, edits, advances and closes", async () => {
     const root = await mkdtemp(join(tmpdir(), "muswag-effect-mpv-"));
     try {

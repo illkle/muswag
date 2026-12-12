@@ -400,6 +400,41 @@ describe("Effect player", () => {
       yield* player.shutdown;
     }).pipe(Effect.provide(test.layer));
   });
+  it.effect("keeps the retry limit across passive queue edits, including window refills", () => {
+    const test = fixture();
+    return Effect.gen(function* () {
+      const player = yield* Player;
+      yield* login(player);
+      yield* player.execute(select("a", 0, tracks.slice(0, 2)));
+      test.emit({ type: "end-file", entryId: test.currentId, reason: "error" });
+      yield* until(player, (state) => state.playback._tag === "Recovering");
+      yield* player.execute(barrier);
+      test.emit({ type: "file-loaded" });
+      yield* until(player, (state) => state.playback._tag === "Playing");
+      yield* player.execute(edit());
+      test.emit({ type: "end-file", entryId: test.currentId, reason: "error" });
+      yield* player.execute(barrier);
+      expect(test.generation).toBe(2);
+      expect((yield* player.snapshot).playback).toMatchObject({ _tag: "Failed", reason: "track" });
+      yield* player.shutdown;
+    }).pipe(Effect.provide(test.layer));
+  });
+  it.effect("preserves play and pause intent across binary changes while loading", () => {
+    const test = fixture();
+    return Effect.gen(function* () {
+      const player = yield* Player;
+      yield* login(player);
+      yield* player.execute(select("a", 13));
+      yield* player.execute({ _tag: "SetBinaryPath", path: "/mpv" });
+      yield* player.execute(barrier);
+      expect((yield* player.snapshot).playback).toMatchObject({ _tag: "Loading", targetPaused: false, media: { positionSeconds: 13 } });
+      yield* player.execute({ _tag: "Pause" });
+      yield* player.execute({ _tag: "ClearBinaryPath" });
+      yield* player.execute(barrier);
+      expect((yield* player.snapshot).playback).toMatchObject({ _tag: "Loading", targetPaused: true, media: { positionSeconds: 13 } });
+      yield* player.shutdown;
+    }).pipe(Effect.provide(test.layer));
+  });
   it.effect("a failed track's error goes when another is selected, and stays when a command is only refused", () => {
     const test = fixture();
     return Effect.gen(function* () {

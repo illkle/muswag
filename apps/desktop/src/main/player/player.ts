@@ -1,12 +1,15 @@
 import { Cause, Clock, Context, Deferred, Effect, Exit, Fiber, FiberHandle, Layer, Queue, Redacted, Result, Scope, Stream, SubscriptionRef } from "effect";
-import { clonePlaybackItem, type PlaybackItem } from "@muswag/model";
-import { initialSnapshot, type Media, type MpvInstallMethod, type Playback, type PlayerCommand, type PlayerCredentials, type PlayerSnapshot, type Selection } from "#shared/commands/player";
+import type { PlaybackItem } from "@muswag/model";
+import { initialSnapshot, type MpvInstallMethod, type PlayerCommand, type PlayerCredentials, type PlayerSnapshot, type Selection } from "#shared/commands/player";
 import { playerPositionRow, playerRow, positionAt } from "#shared/state/player";
 import { AppState } from "../app-state";
 import { Binaries } from "./binary/binaries";
-import { BinaryUnavailable, CommandFailed, describeFailure, EngineError, InternalError, InvalidCommand, PlaybackFailed, SettingsFailed, safeCause, safeFailure, type PlayerFailure } from "./errors";
-import { currentMedia, isCurrentEvent, isFiniteNonNegative, isHeldPaused, isSettled, withDuration, withoutError, withPosition, withPositionAt } from "./model";
-import { applyQueue, currentEntry, retainsCurrent, type Correlation } from "./queue";
+import { BinaryUnavailable, CommandFailed, describeFailure, EngineError, InternalError, SettingsFailed, safeCause, safeFailure, type PlayerFailure } from "./errors";
+import { currentMedia, isSettled, withoutError, withPosition } from "./model";
+import { applyQueue } from "./queue";
+import { planQueue, planTransport, resumeSelection, type TransportCommand } from "./transitions/commands";
+import { emptySession, loadTimeout, onSessionEvent, settled, type SessionState } from "./transitions/events";
+import { endsPlayback, failed, reported } from "./transitions/failures";
 import { booleanProperty, command, numberProperty, type MpvCommand } from "./mpv/protocol";
 import { MpvSession, type SessionEvent, type SessionHandle } from "./mpv/session";
 import { defaultSettings, makeSettingsWriter, SettingsStore, type Settings } from "./settings";
@@ -59,17 +62,7 @@ type Message =
 interface Engine {
   readonly session: SessionHandle;
   readonly scope: Scope.Closeable;
-  correlation: Correlation | null;
-  /**
-   * The entry a selection told mpv to start. Until its start-file arrives, what mpv reports about entries
-   * is about the one it is leaving, so it is ignored.
-   */
-  awaiting: number | null;
-  /** Property observations up to this sequence predate a value we set and read back, so they are stale. */
-  propertyFence: number;
-  /** mpv is restarting playback after a seek or load, or paused itself to refill its cache: unpaused, it is silent. */
-  seeking: boolean;
-  pausedForCache: boolean;
+  view: SessionState;
 }
 
 /**
@@ -142,28 +135,17 @@ export const PlayerLive = Layer.effect(
       });
     /** `next` with the current track at `positionSeconds` as of now. */
     const positioned = (next: PlayerSnapshot, positionSeconds: number) => Effect.map(Clock.currentTimeMillis, (now) => withPosition(next, positionSeconds, now));
-    /** The current media, at where it has got to by now: for a state in which it no longer moves on by itself. */
-    const haltedMedia = Effect.map(Clock.currentTimeMillis, (now) => currentMedia(withPositionAt(state, now)));
     /** Ends playback of the current track over `failure`, which becomes the state's error. mpv is closed, so Play starts anew. */
     const failPlayback = Effect.fn("Player.failPlayback")(function* (failure: PlayerFailure | EngineError) {
-      const media = yield* haltedMedia;
-      const error = describeFailure(failure);
+      const next = failed(state, failure, yield* Clock.currentTimeMillis);
       yield* closeEngine();
-      yield* publish({
-        ...state,
-        playback: media ? { _tag: "Failed", media, reason: failure._tag === "PlaybackFailed" ? "track" : "player" } : { _tag: "Idle" },
-        // Playing the track again is what there is to try, unless the failure names something to put right first.
-        error: media && !error.fix ? { ...error, fix: "retry" } : error,
-      });
+      yield* publish(next);
     });
     const updateSettings = (patch: Partial<Settings>) =>
       Effect.suspend(() => {
         settings = { ...settings, ...patch };
         return settingsWriter.schedule(settings);
       });
-    const isBuffering = () => engine !== null && (engine.seeking || engine.pausedForCache);
-    /** The playback state of a loaded track; playing reports whether mpv is actually producing audio. */
-    const settled = (paused: boolean, media: Media): Playback => (paused ? { _tag: "Paused", media } : { _tag: "Playing", media, buffering: isBuffering() });
     /** Keeps the volume or the mute for the sessions to come. Nothing but the player changes them in mpv, so what it was told is what mpv has. */
     const commitAudio = Effect.fn("Player.commitAudio")(function* (patch: Partial<Pick<Settings, "volumePercent" | "muted">>) {
       yield* updateSettings(patch);
@@ -214,7 +196,7 @@ export const PlayerLive = Layer.effect(
         ),
         Effect.forkIn(scope),
       );
-      const opened: Engine = { session, scope, correlation: null, awaiting: null, propertyFence: 0, seeking: false, pausedForCache: false };
+      const opened: Engine = { session, scope, view: emptySession };
       engine = opened;
       yield* session.execute(command("set_property", "volume", settings.volumePercent));
       yield* session.execute(command("set_property", "mute", settings.muted));
@@ -224,7 +206,7 @@ export const PlayerLive = Layer.effect(
     const writeAndConfirm = Effect.fn("Player.writeAndConfirm")(function* <A>(active: Engine, write: MpvCommand<void>, read: MpvCommand<A>): Effect.fn.Return<A, EngineError> {
       yield* active.session.execute(write);
       const value = yield* active.session.execute(read);
-      active.propertyFence = active.session.sequence();
+      active.view = { ...active.view, propertyFence: active.session.sequence() };
       return value;
     });
     /** Where mpv is in the current track. Before playback starts it may not say, and then it is where the state says. */
@@ -238,19 +220,13 @@ export const PlayerLive = Layer.effect(
           ),
         );
       });
-    /** Publishes the loaded track as playing or paused, at where mpv is in it: from there renderers move it on with the clock. */
-    const publishSettled = Effect.fn("Player.publishSettled")(function* (active: Engine, paused: boolean, media: Media, patch: Partial<PlayerSnapshot> = {}) {
+    const publishAtPosition = Effect.fn("Player.publishAtPosition")(function* (active: Engine, next: PlayerSnapshot) {
       const position = yield* readPosition(active);
-      yield* publish(yield* positioned({ ...state, ...patch, playback: settled(paused, media) }, position));
+      yield* publish(yield* positioned(next, position));
     });
 
     // ---- Queue and playback ----
 
-    /** The media of occurrence `key` while mpv has it open, loading or loaded. */
-    const openMedia = (key: string): Media | null => {
-      const media = state.playback._tag === "Loading" || isSettled(state.playback) ? state.playback.media : null;
-      return media?.item.key === key ? media : null;
-    };
     const stop = Effect.fn("Player.stop")(function* () {
       yield* closeEngine();
       items = [];
@@ -258,96 +234,53 @@ export const PlayerLive = Layer.effect(
       // With nothing to play, nothing that went wrong while playing is left to act on.
       yield* publish({ ...state, playback: { _tag: "Idle" }, error: null });
     });
-    /**
-     * Mirrors `next` into mpv, in the session that is running. A selection has mpv start that occurrence,
-     * unless mpv already has it open, in which case playback only moves within it. Without a selection the
-     * current occurrence must be retained and keeps playing; when mpv holds no queue, after a failure
-     * say, `next` is only kept for the selection that starts playback again.
-     */
-    const apply = Effect.fn("Player.apply")(function* (next: readonly PlaybackItem[], selection: Selection | null) {
-      if (!next.length) return yield* stop();
-      const correlation = engine?.correlation ?? null;
-      const item = selection ? next.find((item) => item.key === selection.key) : undefined;
-      if (selection && !item) return yield* new InvalidCommand({ operation: "queue", message: "The selected track is not in the queue." });
-      if (!selection) {
-        const held = currentMedia(state)?.item.key;
-        const retained = correlation ? retainsCurrent(correlation, next) : held === undefined || next.some((item) => item.key === held);
-        if (!retained) return yield* new InvalidCommand({ operation: "queue", message: "Select a track when replacing the current occurrence." });
-        if (!correlation) {
-          items = next;
-          return;
-        }
-      }
+    /** The mailbox owns each entire mirror operation, including the read-back and deadline. */
+    const apply = Effect.fn("Player.apply")(function* (next: readonly PlaybackItem[], selection: Selection | null, explicitSelection = false) {
+      const plan = planQueue(state, engine?.view.correlation ?? null, next, selection, yield* Clock.currentTimeMillis);
+      if (plan.action === "Stop") return yield* stop();
+      if (plan.action === "Reject") return yield* plan.error;
+      if (explicitSelection) retried = false;
       items = next;
-      const current = selection && correlation && currentEntry(correlation)?.key === selection.key && retainsCurrent(correlation, next) ? openMedia(selection.key) : null;
-      const loaded = current !== null && isSettled(state.playback);
-      /**
-       * The selected occurrence as mpv already has it open, loading or loaded; `null` when mpv has to start
-       * it. A load cannot be moved, so one that would start elsewhere is started again.
-       */
-      const opened = loaded || current?.positionSeconds === selection?.positionSeconds ? current : null;
-      if (selection && item && !loaded) {
-        // From here the player holds the selected occurrence, also when it then fails to start it.
+      if (plan.action === "Hold") return;
+      if (plan.action === "Load") {
+        // Hold the selection even when loading it fails.
         applying = true;
-        const media: Media = { item, positionSeconds: selection.positionSeconds, positionAt: yield* Clock.currentTimeMillis, durationSeconds: opened?.durationSeconds ?? null };
-        // An error about the occurrence before is not about this one, and its Retry would not retry anything.
-        const error = currentMedia(state)?.item.key === item.key ? state.error : null;
-        yield* publish({ ...state, error, playback: { _tag: "Loading", media, targetPaused: !selection.play } });
+        yield* publish(plan.snapshot);
       }
+
       const urls = yield* resolveStreamUrls(credentials, next);
       applying = true;
       const active = yield* ensureEngine();
-      // A load starts where the selection asks (see `load`): it is only to be paused or not.
-      if (selection && !loaded) yield* active.session.execute(command("set_property", "pause", !selection.play));
-      active.correlation = yield* applyQueue(active.session, active.correlation, next, opened ? null : selection, urls).pipe(
+      if (plan.action === "Load") yield* active.session.execute(command("set_property", "pause", plan.paused));
+      const start = plan.action === "Load" ? plan.start : null;
+      const correlation = yield* applyQueue(active.session, active.view.correlation, next, start, urls).pipe(
         Effect.timeoutOrElse({ duration: QUEUE_TIMEOUT, orElse: () => Effect.fail(new EngineError({ reason: "timeout", operation: "queue", uncertain: true })) }),
       );
+      active.view = { ...active.view, correlation, awaiting: start ? correlation.currentId : active.view.awaiting };
       applying = false;
-      if (!selection || !item) return;
-      if (!opened) {
-        active.awaiting = active.correlation.currentId;
-        yield* armLoadDeadline;
-      } else if (loaded) {
-        const position = yield* writeAndConfirm(active, command("seek", Math.min(selection.positionSeconds, opened.durationSeconds ?? Infinity), "absolute+exact"), numberProperty("time-pos"));
-        const paused = yield* writeAndConfirm(active, command("set_property", "pause", !selection.play), booleanProperty("pause"));
-        yield* publish(yield* positioned({ ...state, playback: settled(paused, { ...opened, item }) }, position));
+      if (start) yield* armLoadDeadline;
+      if (plan.action === "Seek") {
+        const position = yield* writeAndConfirm(active, command("seek", plan.position, "absolute+exact"), numberProperty("time-pos"));
+        const paused = yield* writeAndConfirm(active, command("set_property", "pause", plan.paused), booleanProperty("pause"));
+        yield* publish(yield* positioned(settled(state, active.view, paused, plan.media), position));
       }
     });
-    const reload = (media: Media, positionSeconds: number, play: boolean) => apply(items, { key: media.item.key, positionSeconds, play });
+    const transport = Effect.fn("Player.transport")(function* (input: TransportCommand) {
+      const plan = planTransport(state, input);
+      if (plan.action === "Reject") return yield* plan.error;
+      if (plan.action === "Ignore") return;
+      if (plan.action === "Reload") return yield* apply(items, plan.selection, true);
 
-    const pause = Effect.fn("Player.pause")(function* (paused: boolean) {
-      const { playback } = state;
-      if (!engine || !currentMedia(state)) return yield* new InvalidCommand({ operation: "pause", message: "Select a playable track first." });
-      // A track that has ended, stopped or failed is one mpv plays nothing of, so there is nothing to pause.
-      // mpv would take the pause all the same, and Play would then resume nothing.
-      if (playback._tag !== "Loading" && !isSettled(playback)) return;
-      const confirmed = yield* writeAndConfirm(engine, command("set_property", "pause", paused), booleanProperty("pause"));
+      const active = engine;
+      if (!active) return yield* new EngineError({ operation: input._tag, reason: "closed", uncertain: true });
+      if (plan.action === "Seek") {
+        const position = yield* writeAndConfirm(active, command("seek", plan.position, "absolute+exact"), numberProperty("time-pos"));
+        return yield* publish(yield* positioned(state, position));
+      }
+      const confirmed = yield* writeAndConfirm(active, command("set_property", "pause", plan.paused), booleanProperty("pause"));
+      const { playback } = plan;
       if (playback._tag === "Loading") yield* publish({ ...state, playback: { ...playback, targetPaused: confirmed } });
-      else yield* publishSettled(engine, confirmed, playback.media);
-    });
-    /**
-     * Play resumes a track mpv holds. One it does not hold is loaded again: an ended track from its
-     * start, a failed one from where it had got to.
-     */
-    const play = Effect.fn("Player.play")(function* () {
-      const { playback } = state;
-      if (playback._tag === "Loading" || isSettled(playback)) return yield* pause(false);
-      const media = currentMedia(state);
-      if (!media) return yield* new InvalidCommand({ operation: "play", message: "Select a track first." });
-      retried = false;
-      yield* reload(media, playback._tag === "Ended" ? 0 : media.positionSeconds, true);
-    });
-    const restart = Effect.fn("Player.restart")(function* () {
-      const media = currentMedia(state);
-      if (!media) return yield* new InvalidCommand({ operation: "restart", message: "Select a track first." });
-      retried = false;
-      yield* reload(media, 0, !isHeldPaused(state.playback));
-    });
-    const seek = Effect.fn("Player.seek")(function* (seconds: number) {
-      const media = currentMedia(state);
-      if (!engine || !media || !isSettled(state.playback)) return yield* new InvalidCommand({ operation: "seek", message: "Wait until the track has loaded." });
-      const position = yield* writeAndConfirm(engine, command("seek", Math.min(seconds, media.durationSeconds ?? Infinity), "absolute+exact"), numberProperty("time-pos"));
-      yield* publish(yield* positioned(state, position));
+      else yield* publishAtPosition(active, settled(state, active.view, confirmed, playback.media));
     });
     const setVolume = Effect.fn("Player.setVolume")(function* (percent: number) {
       if (engine) yield* engine.session.execute(command("set_property", "volume", percent));
@@ -371,42 +304,37 @@ export const PlayerLive = Layer.effect(
       const next = { ...settings, manualPath: path, cachedPath: null };
       yield* settingsWriter.save(next).pipe(Effect.mapError(() => new SettingsFailed({ operation: "path", message: "Unable to save the mpv path." })));
       settings = next;
-      const media = yield* haltedMedia;
-      const play = state.playback._tag === "Playing";
+      const selection = resumeSelection(state, yield* Clock.currentTimeMillis);
       yield* closeEngine();
       yield* refreshBinary();
-      if (media) yield* reload(media, media.positionSeconds, play);
+      if (selection) yield* apply(items, selection);
     });
     const changeCredentials = Effect.fn("Player.changeCredentials")(function* (next: PlayerCredentials | null) {
       if (sameCredentials(credentials, next)) return;
-      const media = yield* haltedMedia;
-      const play = state.playback._tag === "Playing";
+      const selection = resumeSelection(state, yield* Clock.currentTimeMillis);
       credentials = next;
       if (credentials && state.error?.fix === "login") yield* publish(withoutError(state));
       // Stream URLs embed credentials, so a session built with the old ones must not survive.
       yield* closeEngine();
       if (!credentials) yield* stop();
-      else if (media) yield* reload(media, media.positionSeconds, play);
+      else if (selection) yield* apply(items, selection);
     });
 
     const handleCommand = (operation: Operation) =>
       Effect.suspend((): Effect.Effect<void, PlayerFailure | EngineError> => {
         switch (operation._tag) {
           case "ApplyQueue":
-            retried = false;
-            return apply(operation.items, operation.select);
+            return apply(operation.items, operation.select, operation.select !== null);
           case "Stop":
             return stop();
           case "Credentials":
             return changeCredentials(operation.credentials);
           case "Play":
-            return play();
           case "Pause":
-            return pause(true);
           case "Restart":
-            return restart();
+            return transport({ _tag: operation._tag });
           case "Seek":
-            return seek(operation.seconds);
+            return transport(operation);
           case "SetVolume":
             return setVolume(operation.percent);
           case "SetMuted":
@@ -424,73 +352,31 @@ export const PlayerLive = Layer.effect(
 
     // ---- mpv events ----
 
-    const onStartFile = Effect.fn("Player.onStartFile")(function* (active: Engine, correlation: Correlation, entryId: number) {
-      const entry = correlation.entries.find((entry) => entry.entryId === entryId);
-      if (!entry) return;
-      active.correlation = { ...correlation, currentId: entry.entryId };
-      const { playback } = state;
-      /** The load the player asked for, which says where the track should start. */
-      const selected = playback._tag === "Loading" && playback.media.item.key === entry.key ? playback.media : null;
-      // Otherwise mpv advanced by itself: follow it from the start, keeping the play/pause intent.
-      if (currentMedia(state)?.item.key !== entry.key) retried = false;
-      const media: Media = { item: clonePlaybackItem(entry), positionSeconds: selected?.positionSeconds ?? 0, positionAt: yield* Clock.currentTimeMillis, durationSeconds: null };
-      yield* publish({ ...state, playback: { _tag: "Loading", media, targetPaused: isHeldPaused(playback) } });
-      yield* armLoadDeadline;
-    });
-    /** Reports the loaded track as playing or paused. mpv started it where the load asked, and paused or not as it was told. */
-    const onFileLoaded = Effect.fn("Player.onFileLoaded")(function* (active: Engine) {
-      if (state.playback._tag !== "Loading") return;
-      const { media, targetPaused } = state.playback;
-      yield* clearLoadDeadline;
-      // A track that loads is the end of whatever went wrong before it.
-      yield* publishSettled(active, targetPaused, media, { error: null });
-    });
-    const onEndFile = Effect.fn("Player.onEndFile")(function* (correlation: Correlation, entryId: number, reason: string) {
-      const media = yield* haltedMedia;
-      if (reason === "eof") {
-        // Only the last entry ending exhausts the window; otherwise mpv advances by itself.
-        if (media && correlation.entries.at(-1)?.entryId === entryId)
-          yield* publish({ ...state, playback: { _tag: "Ended", media: { ...media, positionSeconds: media.durationSeconds ?? media.positionSeconds } } });
-      } else if (reason === "error") {
-        if (!media || retried) return yield* failPlayback(new PlaybackFailed({ operation: "playback", message: "The track could not be played after retrying." }));
-        retried = true;
-        const play = !isHeldPaused(state.playback);
-        yield* publish({ ...state, playback: { _tag: "Recovering", media } });
-        yield* Effect.logWarning("Reloading failed media", { occurrenceKey: media.item.key });
-        yield* closeEngine();
-        yield* reload(media, media.positionSeconds, play);
-      }
-    });
-    const onPropertyChange = Effect.fn("Player.onPropertyChange")(function* (active: Engine, name: string, data: unknown, fresh: boolean) {
-      const { playback } = state;
-      if (playback._tag === "Idle") return;
-      if (name === "duration" && isFiniteNonNegative(data)) return yield* publish(withDuration(state, data));
-      // mpv also reports the pause it was told, which the state already has.
-      if (name === "pause" && fresh && typeof data === "boolean" && isSettled(playback) && data !== (playback._tag === "Paused")) yield* publishSettled(active, data, playback.media);
-    });
     const handleEvent = Effect.fn("Player.handleEvent")(function* (message: SessionEvent) {
       const active = engine;
-      const correlation = active?.correlation;
-      if (!active || !correlation || message.generation !== active.session.generation) return;
-      const { event } = message;
-      const fresh = message.sequence > active.propertyFence;
-      if (event.type === "start-file") {
-        if (active.awaiting !== null && active.awaiting !== event.entryId) return;
-        active.awaiting = null;
-        return yield* onStartFile(active, correlation, event.entryId);
+      if (!active) return;
+      const step = onSessionEvent({ snapshot: state, session: active.view, retried }, message, yield* Clock.currentTimeMillis);
+      active.view = step.session;
+      retried = step.retried;
+      switch (step.action) {
+        case "None":
+          return;
+        case "Publish":
+          return yield* publish(step.snapshot);
+        case "StartLoad":
+          yield* publish(step.snapshot);
+          return yield* armLoadDeadline;
+        case "ReadPosition":
+          if (step.loaded) yield* clearLoadDeadline;
+          return yield* publishAtPosition(active, step.snapshot);
+        case "Fail":
+          return yield* failPlayback(step.failure);
+        case "Retry":
+          yield* publish(step.snapshot);
+          yield* Effect.logWarning("Reloading failed media", { occurrenceKey: step.selection.key });
+          yield* closeEngine();
+          return yield* apply(items, step.selection);
       }
-      // Whether mpv is stalled belongs to the session, not to the current entry. Nothing writes these, so no observation is stale; unavailable means not stalled.
-      if (event.type === "property" && (event.name === "seeking" || event.name === "paused-for-cache")) {
-        if (event.name === "seeking") active.seeking = event.data === true;
-        else active.pausedForCache = event.data === true;
-        // The position holds while mpv waits, and moves on from where mpv is once it plays again.
-        if (state.playback._tag === "Playing" && state.playback.buffering !== isBuffering()) yield* publishSettled(active, false, state.playback.media);
-        return;
-      }
-      if (active.awaiting !== null || !isCurrentEvent(message, active.session.generation, correlation.currentId)) return;
-      if (event.type === "file-loaded") yield* onFileLoaded(active);
-      else if (event.type === "end-file") yield* onEndFile(correlation, event.entryId, event.reason);
-      else if (event.type === "property") yield* onPropertyChange(active, event.name, event.data, fresh);
     });
     const heldPosition = Effect.fn("Player.heldPosition")(function* () {
       const media = currentMedia(state);
@@ -501,27 +387,12 @@ export const PlayerLive = Layer.effect(
 
     // ---- Failure reporting ----
 
-    /** Whether a failure leaves playback in a state we cannot vouch for, so it must end rather than only be told. */
-    const endsPlayback = (error: PlayerFailure | EngineError, operation: string): boolean => {
-      if (applying || operation === "Credentials" || operation === "SetBinaryPath") return true;
-      switch (error._tag) {
-        case "EngineError":
-          return error.uncertain || operation === "event";
-        case "QueueOutOfSync":
-          return true;
-        default:
-          return false;
-      }
-    };
     /** Makes a failure the state's error, for the user to see. */
     const report = Effect.fn("Player.report")(function* (error: PlayerFailure | EngineError, operation: string) {
       yield* Effect.logWarning("Player operation failed", safeFailure(error));
-      const ends = endsPlayback(error, operation);
+      const ends = endsPlayback(error, operation, applying);
       applying = false;
-      const described = describeFailure(error);
-      // A command that was only refused is told to its caller. It does not take the place of an error
-      // the user can still do something about.
-      yield* ends ? failPlayback(error) : publish({ ...state, error: state.error?.fix && !described.fix ? state.error : described });
+      yield* ends ? failPlayback(error) : publish(reported(state, error));
       if (error._tag === "EngineError" && error.reason === "spawn") {
         // The resolved binary no longer runs: forget it and search again. What the search says is what there is to fix.
         yield* updateSettings({ cachedPath: null });
@@ -567,8 +438,10 @@ export const PlayerLive = Layer.effect(
           );
         case "EngineFailed":
           return engine?.session.generation === message.generation ? report(message.error, "engine") : Effect.void;
-        case "LoadTimeout":
-          return message.token === loadToken && state.playback._tag === "Loading" ? failPlayback(new PlaybackFailed({ operation: "load", message: "The track did not finish loading." })) : Effect.void;
+        case "LoadTimeout": {
+          const failure = loadTimeout(state, loadToken, message.token);
+          return failure ? failPlayback(failure) : Effect.void;
+        }
         case "SettingsWriteFailed":
           return publish({ ...state, error: { message: "Playback preferences could not be saved.", fix: null } });
       }
