@@ -21,6 +21,7 @@ import {
   type PlaylistDetail,
   type AuthSnapshot,
   type PlaylistEntry,
+  PageLimit,
   type PlaylistSummary,
   type PlaylistConflict,
   type PlaylistSyncStatus,
@@ -29,6 +30,7 @@ import {
 } from "@muswag/model";
 import { Schema } from "effect";
 
+import type { QueueItemView } from "../queue-state";
 import { UpdateChannel } from "../state/app-update";
 import { SyncSettings } from "../state/sync-settings";
 import { Theme } from "../theme";
@@ -76,6 +78,8 @@ export const AppCommandArgs = {
   "playlists:moveEntries": Schema.Tuple([Id, Ids, Schema.NullOr(Id)]),
   "playlists:delete": Schema.Tuple([Id]),
   "playlists:sync": Schema.Tuple([]),
+  "queue:ids": Schema.Tuple([Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), PageLimit, Schema.Int, Schema.Literals(["key", "song"])]),
+  "queue:page": Schema.Tuple([Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), PageLimit, Schema.Int]),
   "queue:playSource": Schema.Tuple([QueueSourceRef, Id]),
   "queue:shuffleSource": Schema.Tuple([QueueSourceRef]),
   "queue:setShuffle": Schema.Tuple([Schema.Boolean]),
@@ -147,6 +151,8 @@ export type AppCommandResults = {
   "playlists:moveEntries": void;
   "playlists:delete": void;
   "playlists:sync": PlaylistSyncStatus;
+  "queue:ids": readonly string[];
+  "queue:page": readonly QueueItemView[];
   "queue:playSource": void;
   "queue:shuffleSource": void;
   "queue:setShuffle": void;

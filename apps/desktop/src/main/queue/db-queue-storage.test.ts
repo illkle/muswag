@@ -1,7 +1,7 @@
 import { songRow, type QueueItemRow, type QueueStateRow } from "@muswag/model";
 import { describe, expect, it } from "vitest";
 
-import type { QueueManagerState } from "#shared/queue-state";
+import type { QueueManagerState } from "./state";
 import { DbQueueStorage, type QueueTables } from "./db-queue-storage";
 
 class FakeTables implements QueueTables {
@@ -9,8 +9,17 @@ class FakeTables implements QueueTables {
   state: QueueStateRow | null = null;
   resumePositionSeconds = 0;
   writes: Parameters<QueueTables["write"]>[0][] = [];
+  async ids() {
+    return [];
+  }
+  async page() {
+    return [];
+  }
+  async preview() {
+    return null;
+  }
   async load() {
-    return structuredClone({ state: this.state, items: [...this.items.values()], resumePositionSeconds: this.resumePositionSeconds });
+    return structuredClone({ userQueueTotal: 0, state: this.state, items: [...this.items.values()], resumePositionSeconds: this.resumePositionSeconds });
   }
   async write(change: Parameters<QueueTables["write"]>[0]) {
     this.writes.push(structuredClone(change));
@@ -27,7 +36,15 @@ class FakeTables implements QueueTables {
 }
 
 const item = (key: string, title = key) => ({ key, track: songRow({ id: key, title }) });
-const queued = (...keys: string[]): QueueManagerState => ({ nowPlaying: { ...item("now"), origin: "user" }, userQueue: keys.map((key) => item(key)), source: null });
+const queued = (...keys: string[]): QueueManagerState => ({
+  nowPlaying: { ...item("now"), origin: "user" },
+  userQueue: [],
+  userQueueTotal: 0,
+  source: {
+    ref: { type: "album", albumId: "a" },
+    window: { cursor: { type: "gap", offset: 0 }, previous: [], current: null, next: keys.map((key, offset) => ({ ...item(key), offset })), hasMore: false },
+  },
+});
 
 describe("DbQueueStorage", () => {
   it("writes only the rows that changed, and keeps the resume position unless given one", async () => {
@@ -40,8 +57,8 @@ describe("DbQueueStorage", () => {
     await storage.save(queued("b", "c"), null);
     expect(tables.writes.at(-1)).toEqual({
       upsert: [
-        { key: "b", list: "user", position: 0, track: item("b").track },
-        { key: "c", list: "user", position: 1, track: item("c").track },
+        { key: "b", list: "source", position: 0, track: item("b").track },
+        { key: "c", list: "source", position: 1, track: item("c").track },
       ],
       remove: ["a"],
       state: null,
@@ -70,7 +87,13 @@ describe("DbQueueStorage", () => {
   it("loads what it saved as the queue to restore", async () => {
     const tables = new FakeTables();
     await new DbQueueStorage(tables).save(queued("a"), 30);
-    expect(await new DbQueueStorage(tables).load()).toEqual({ nowPlaying: { ...item("now"), origin: "user" }, userQueue: [item("a")], source: null, resumePositionSeconds: 30 });
+    expect(await new DbQueueStorage(tables).load()).toEqual({
+      nowPlaying: { ...item("now"), origin: "user" },
+      userQueueTotal: 0,
+      userQueue: [],
+      source: { ref: { type: "album", albumId: "a" }, cursor: { type: "gap", offset: 0 } },
+      resumePositionSeconds: 30,
+    });
   });
 
   it("reads the tables again after a write fails", async () => {

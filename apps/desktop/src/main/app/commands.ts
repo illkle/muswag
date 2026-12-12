@@ -1,5 +1,4 @@
 import { Db, SongQueries, AlbumQueries, ArtistQueries, PlaybackSources, PlaylistQueries, SearchQueries, PlaylistCommands, SessionManager } from "@muswag/backend";
-import type { Song } from "@muswag/model";
 import { Cause, Effect, Exit, Schema } from "effect";
 
 import { AppCommandArgs, type AppCommandName, type AppCommandReply, type AppCommandResults } from "#shared/commands/app";
@@ -31,7 +30,6 @@ export const serveAppCommands = (options: {
   readonly player: Pick<PlayerHandle, "execute" | "locate">;
   readonly updates: AppUpdates;
   readonly syncSettings: SyncSettingsStore;
-  readonly songsByIds: (ids: readonly string[]) => Promise<Song[]>;
   readonly search: LibrarySearch["search"];
   /** Draws the windows' native parts in a theme (`window.ts`). */
   readonly setTheme: (theme: Theme) => void;
@@ -42,12 +40,6 @@ export const serveAppCommands = (options: {
     const db = yield* Db;
     const run = Effect.runPromiseWith(yield* Effect.context<never>());
     const { queue, player, updates } = options;
-
-    /** Songs in the order of `ids`, skipping any that are gone. */
-    const songsInOrder = async (ids: readonly string[]): Promise<Song[]> => {
-      const byId = new Map((await options.songsByIds([...new Set(ids)])).map((song) => [song.id, song]));
-      return ids.flatMap((id) => byId.get(id) ?? []);
-    };
 
     // Ending a session must work even when playback cannot be stopped cleanly.
     const clearQueue = Effect.tryPromise(() => queue.clear()).pipe(Effect.catch((cause) => Effect.logWarning("Failed to stop playback and clear the queue", cause)));
@@ -88,12 +80,14 @@ export const serveAppCommands = (options: {
       "playlists:moveEntries": (id, entryIds, beforeEntryId) => session.edit(commands.moveEntries(id, entryIds, beforeEntryId)),
       "playlists:delete": (id) => session.edit(commands.delete(id)),
       "playlists:sync": () => session.use((active) => active.playlists.sync),
+      "queue:ids": (offset, limit, revision, field) => Effect.tryPromise(() => queue.ids(offset, limit, revision, field)),
+      "queue:page": (offset, limit, revision) => Effect.tryPromise(() => queue.page(offset, limit, revision)),
       "queue:playSource": (ref, key) => Effect.promise(() => queue.playSource({ ...ref }, key)),
       "queue:shuffleSource": (ref) => Effect.promise(() => queue.shuffleSource({ ...ref })),
       "queue:setShuffle": (on) => Effect.promise(() => queue.setShuffle(on)),
       "queue:select": (key) => Effect.promise(() => queue.select(key)),
       "queue:play": () => Effect.promise(() => queue.play()),
-      "queue:enqueue": (songIds, beforeKey) => Effect.promise(() => songsInOrder(songIds).then((tracks) => queue.enqueue(tracks, beforeKey))),
+      "queue:enqueue": (songIds, beforeKey) => Effect.promise(() => queue.enqueue(songIds, beforeKey)),
       "queue:moveQueued": (keys, beforeKey) => Effect.promise(() => queue.moveQueued(keys, beforeKey)),
       "queue:removeQueued": (keys) => Effect.promise(() => queue.removeQueued(keys)),
       "queue:next": () => Effect.promise(() => queue.next()),

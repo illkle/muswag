@@ -1,3 +1,4 @@
+import { projectSong } from "@muswag/model";
 import { Schema } from "effect";
 
 import { BinaryState, PlaybackItemSchema, PlayerError, type Playback, type PlayerSnapshot } from "#shared/commands/player";
@@ -59,7 +60,7 @@ export function playerRow(snapshot: PlayerSnapshot): PlayerRow {
   return {
     id: PLAYER,
     status: playerStatus(playback),
-    item: playback._tag === "Idle" ? null : playback.media.item,
+    item: playback._tag === "Idle" ? null : { key: playback.media.item.key, track: projectSong(playback.media.item.track) },
     buffering: playback._tag === "Playing" && playback.buffering,
     volumePercent: snapshot.volumePercent,
     muted: snapshot.muted,

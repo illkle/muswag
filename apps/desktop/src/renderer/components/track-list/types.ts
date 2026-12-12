@@ -28,10 +28,16 @@ export const isTrackItem = (item: TrackListItem): item is TrackItem => item.type
 /**
  * The rows of a list too long to hold, such as the songs page: how many there are, and those it has
  * loaded. The list says which rows it shows so that they load, and draws a row that has not loaded yet
- * as a placeholder. Every row is a track.
+ * as a placeholder. Positions count only tracks, even when the list draws labels between sections.
  */
 export type TrackRows = {
   readonly count: number;
+  /** Headings and notes in display order. 'before' is a track position, or count for a trailing note. */
+  readonly labels?: readonly { before: number; item: Extract<TrackListItem, { type: "heading" | "note" }> }[];
+  /** A change of order invalidates selections by position, even when the length stays the same. */
+  readonly revision?: number;
+  /** A paginated list may retain a way to resolve selected occurrence keys at the time of an action. */
+  selection?(spans: readonly Span[]): TrackSelection;
   /** The track at `position`, or `undefined` while it loads. */
   at(position: number): TrackItem | undefined;
   /** The positions the list draws, from `start` up to `end`. */
@@ -48,4 +54,6 @@ export type TrackSelection = {
   count: number;
   /** The songs of those rows, in list order. A song selected in two rows is here twice. */
   songIds: () => Promise<readonly string[]>;
+  /** The subset of selected rows the list lets the user move or remove. */
+  movable?: { count: number; keys: () => Promise<readonly string[]> };
 };

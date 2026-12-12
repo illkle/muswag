@@ -54,7 +54,14 @@ function start(keys: readonly string[]) {
   const queue = createQueue({
     player: player as PlayerHandle,
     library,
-    tables: { load: async () => ({ state: null, items: [], resumePositionSeconds: 0 }), write: async () => {}, clear: async () => {} },
+    tables: {
+      ids: async () => [],
+      page: async () => [],
+      preview: async () => null,
+      load: async () => ({ state: null, userQueueTotal: 0, items: [], resumePositionSeconds: 0 }),
+      write: async () => {},
+      clear: async () => {},
+    },
   });
   return {
     mpv,

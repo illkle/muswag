@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { BackendLive, LibraryChanges, QueueRepository, PlaybackSources, SessionManager, type CoverOwner, type Db } from "@muswag/backend";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Cause, Effect, Exit, Layer, ManagedRuntime, Scope, Stream } from "effect";
+import { Cause, Effect, Exit, Fiber, Layer, ManagedRuntime, Scope, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
 
 import { syncAfterMs } from "#shared/state/sync-settings";
@@ -71,6 +71,9 @@ const makeApp = (options: AppOptions) =>
           player: options.player,
           library,
           tables: {
+            preview: (edit, total) => run(QueueRepository.preview(edit, total)),
+            ids: (offset, limit, field) => run(QueueRepository.ids(offset, limit, field)),
+            page: (offset, limit) => run(QueueRepository.page(offset, limit)),
             load: () => run(QueueRepository.loadQueue),
             write: (change) => run(QueueRepository.writeQueue(change)),
             clear: () => run(QueueRepository.clearQueue),
@@ -80,20 +83,21 @@ const makeApp = (options: AppOptions) =>
       ),
       (manager) => Effect.sync(() => manager.dispose()),
     );
-    // Renderers see the queue as the manager holds it.
-    options.appState.set("queue", queue.store.state);
+    // Only the projected playback window crosses IPC.
+    options.appState.set("queue", queue.view());
     yield* Effect.acquireRelease(
-      Effect.sync(() => queue.store.subscribe((state) => options.appState.set("queue", state))),
+      Effect.sync(() => queue.store.subscribe(() => options.appState.set("queue", queue.view()))),
       (subscription) => Effect.sync(() => subscription.unsubscribe()),
     );
 
     const syncPlayerCredentials = makePlayerCredentialsSync(session, options.player);
     yield* publishSession(session, options.appState, syncPlayerCredentials);
 
-    // Playback resumes only once the session it streams from is back.
-    yield* session.restore.pipe(
-      Effect.andThen(syncPlayerCredentials),
-      Effect.andThen(Effect.promise(() => queue.restore())),
+    // Reserve the first slot in the queue before serving commands. A fast edit must never
+    // race restoration, even if the player is still accepting the session credentials.
+    const sessionReady = yield* session.restore.pipe(Effect.andThen(syncPlayerCredentials), Effect.forkScoped);
+    const restored = queue.restore(run(Fiber.join(sessionReady)));
+    yield* Effect.promise(() => restored).pipe(
       Effect.catchCause((cause) => Effect.logError("Startup restoration failed", cause)),
       Effect.forkScoped,
     );
@@ -110,7 +114,6 @@ const makeApp = (options: AppOptions) =>
       updates: options.updates,
       syncSettings: options.syncSettings,
       setTheme: options.setTheme,
-      songsByIds: (ids) => run(PlaybackSources.songsByIds(ids)),
       search: search.search,
     });
 

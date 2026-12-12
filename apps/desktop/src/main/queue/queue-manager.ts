@@ -1,8 +1,10 @@
-import type { NowPlaying, PlaybackItem, QueueSourceRef, Song, SourceCursor, SourceWindow } from "@muswag/model";
-import { clonePlaybackItem, createUserPlaybackItem, shuffledSource, unshuffledSource } from "@muswag/model";
+import type { ManualEdit, ManualMutation } from "@muswag/backend";
+import type { NowPlaying, PlaybackItem, QueueSourceRef, SourceCursor, SourceWindow } from "@muswag/model";
+import { clonePlaybackItem, shuffledSource, unshuffledSource } from "@muswag/model";
 import { createStore } from "@tanstack/store";
 
-import { emptyQueueState, nextTarget, previousTarget, queueStateAt, sourceWindowItems, startTarget, type PlayingQueueState, type QueueManagerState } from "#shared/queue-state";
+import { emptyQueueState, nextTarget, previousTarget, queueStateAt, sourceWindowItems, startTarget, type PlayingQueueState, type QueueManagerState } from "./state";
+import { itemView, queueView } from "./view";
 import { SerialQueue } from "./serial-queue";
 import type { QueueStorage } from "./db-queue-storage";
 import type { PlayerRuntimeState, QueuePlayerPort } from "./player-port";
@@ -24,6 +26,12 @@ const UNPLAYABLE_SKIPS = 3;
 const UNPLAYABLE_WITHIN_MS = 20_000;
 
 type Source = NonNullable<QueueManagerState["source"]>;
+type Target = { state: PlayingQueueState; manual?: ManualMutation };
+
+/** Source tracks can follow the manual window only if the entire remainder fits in it. */
+function hasManualTail(state: QueueManagerState) {
+  return state.userQueueTotal > state.userQueue.length;
+}
 
 /**
  * The playback queue. It is on the occurrence the player holds, whatever the player is doing with it:
@@ -44,6 +52,7 @@ export class QueueManager {
   private runtime: PlayerRuntimeState | null = null;
   /** Whether playback is paused. A track that ended or failed does not say, so this is from the last state that did. */
   private paused = false;
+  private endedAt: string | null = null;
   /** How many more unplayable tracks the queue moves past by itself. It is back at the full count when a track plays or the user picks one. */
   private skipsLeft = UNPLAYABLE_SKIPS;
   /** The occurrence that was started and has not played yet, and when. A restored one is not started: it was playing before. */
@@ -57,7 +66,11 @@ export class QueueManager {
   private sourceGeneration = 0;
   private telemetryTimer: ReturnType<typeof setTimeout> | null = null;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
-  private saveChain = Promise.resolve();
+  private revision = 0;
+  private closing: Promise<void> | null = null;
+  /** A player advance cannot be undone if the disk is unavailable. Retry the same prefix deletion
+   * before any later edit. Both consume and clear are idempotent. */
+  private unsaved: { state: QueueManagerState; position: number; manual?: ManualMutation } | null = null;
   private disposed = false;
 
   constructor(options: { player: QueuePlayerPort; sources: QueueSources; storage: QueueStorage; onUnplayable?: (tracks: readonly UnplayableTrack[]) => void }) {
@@ -66,7 +79,7 @@ export class QueueManager {
     this.sources = options.sources;
     this.storage = options.storage;
     this.unsubscribePlayer = this.player.subscribe((state) => {
-      if (this.observe(state)) void this.serial.run(() => this.followPlayer()).catch((cause) => console.error("[queue] playback transition failed", cause));
+      if (!this.closing && this.observe(state)) void this.serial.run(() => this.followPlayer()).catch((cause) => console.error("[queue] playback transition failed", cause));
     });
     this.unsubscribeSources = this.sources.subscribe((affects) => {
       const source = this.store.state.source;
@@ -74,8 +87,29 @@ export class QueueManager {
     });
   }
 
-  restore(): Promise<void> {
+  view() {
+    return queueView(this.store.state, this.revision);
+  }
+
+  page(offset: number, limit: number, revision: number) {
+    return this.readRevision(revision, async () => (await this.storage.page(offset, limit)).map(itemView));
+  }
+
+  ids(offset: number, limit: number, revision: number, field: "key" | "song") {
+    return this.readRevision(revision, () => this.storage.ids(offset, limit, field));
+  }
+
+  private readRevision<T>(revision: number, read: () => Promise<T>) {
     return this.serial.run(async () => {
+      if (revision !== this.revision) throw new Error("The queue changed. Select the tracks again.");
+      await this.flushAdvance();
+      return read();
+    });
+  }
+
+  restore(sessionReady?: Promise<void>): Promise<void> {
+    return this.serial.run(async () => {
+      if (sessionReady) await sessionReady;
       this.observe(await this.player.getState());
       const stored = await this.storage.load();
       if (!stored) return;
@@ -95,6 +129,7 @@ export class QueueManager {
       const restored: QueueManagerState = {
         nowPlaying: stored.nowPlaying ? cloneNowPlaying(stored.nowPlaying) : null,
         userQueue: stored.userQueue.map(clonePlaybackItem),
+        userQueueTotal: stored.userQueueTotal,
         source,
       };
       const nowPlaying = restored.nowPlaying;
@@ -111,6 +146,7 @@ export class QueueManager {
       }
 
       this.publish(restored);
+      await this.storage.save(this.store.state, null);
     });
   }
 
@@ -138,7 +174,7 @@ export class QueueManager {
         if (window?.current?.key !== key) throw new Error(`Source occurrence ${key} is not playable.`);
         this.skipsLeft = UNPLAYABLE_SKIPS;
         this.direction = 1;
-        await this.playQueue({ nowPlaying: { ...clonePlaybackItem(window.current), origin: "source" }, userQueue: this.store.state.userQueue, source: { ref: { ...ref }, window } }, true);
+        await this.playQueue({ ...this.store.state, nowPlaying: { ...clonePlaybackItem(window.current), origin: "source" }, source: { ref: { ...ref }, window } }, true);
       } catch (cause) {
         if (generation === this.sourceGeneration) throw cause;
       }
@@ -187,42 +223,25 @@ export class QueueManager {
     });
   }
 
-  /** Queues `tracks` before the queued occurrence `beforeKey`, or after the last when it is `null` or no longer queued. */
-  enqueue(tracks: readonly Song[], beforeKey: string | null = null): Promise<void> {
-    return this.serial.run(async () => {
-      if (tracks.length === 0) return;
-      const next = placeBefore(this.store.state.userQueue, tracks.map(createUserPlaybackItem), beforeKey);
-      await this.commitQueueEdit({ ...this.store.state, userQueue: next });
-    });
+  enqueue(songIds: readonly string[], before: string | null = null) {
+    return this.editManual({ type: "insert", songIds, before });
   }
 
-  /** Moves the queued occurrences `keys`, in queue order, before the queued occurrence `beforeKey`, or to the end when it is `null`. */
-  moveQueued(keys: readonly string[], beforeKey: string | null): Promise<void> {
-    return this.serial.run(async () => {
-      const moving = new Set(keys);
-      const { userQueue } = this.store.state;
-      const moved = userQueue.filter(({ key }) => moving.has(key));
-      if (moved.length === 0) return;
-      // Dropped onto a row that moves itself, the rows go before the first after it that stays.
-      const from = beforeKey === null ? -1 : userQueue.findIndex(({ key }) => key === beforeKey);
-      const before = from === -1 ? null : (userQueue.slice(from).find(({ key }) => !moving.has(key))?.key ?? null);
-      const next = placeBefore(
-        userQueue.filter(({ key }) => !moving.has(key)),
-        moved,
-        before,
-      );
-      if (next.every((item, index) => item.key === userQueue[index]!.key)) return;
-      await this.commitQueueEdit({ ...this.store.state, userQueue: next });
-    });
+  moveQueued(keys: readonly string[], before: string | null) {
+    return this.editManual({ type: "move", keys, before });
   }
 
-  /** Takes the queued occurrences `keys` out of the queue, all in one edit. */
-  removeQueued(keys: readonly string[]): Promise<void> {
+  removeQueued(keys: readonly string[]) {
+    return this.editManual({ type: "remove", keys });
+  }
+
+  private editManual(edit: ManualEdit) {
     return this.serial.run(async () => {
-      const removing = new Set(keys);
-      const next = this.store.state.userQueue.filter((item) => !removing.has(item.key));
-      if (next.length === this.store.state.userQueue.length) return;
-      await this.commitQueueEdit({ ...this.store.state, userQueue: next });
+      await this.flushAdvance();
+      const state = this.store.state;
+      const plan = await this.storage.preview(edit, state.userQueueTotal);
+      if (!plan) return;
+      await this.commitQueueEdit({ ...state, userQueue: plan.head, userQueueTotal: plan.total }, plan.mutation);
     });
   }
 
@@ -255,11 +274,12 @@ export class QueueManager {
     return this.serial.run(async () => {
       this.cancelTelemetrySave();
       // The queue goes first, so that nothing of it is left here or stored when the player refuses to stop.
-      this.store.setState(() => emptyQueueState());
+      this.unsaved = null;
+      this.publish(emptyQueueState());
       this.unplayable.clear();
       this.onUnplayable?.([]);
       try {
-        await this.clearPersistedState();
+        await this.storage.clear();
       } finally {
         await this.player.stop();
       }
@@ -270,14 +290,18 @@ export class QueueManager {
    * Stores where playback has got to, then stops as `dispose` does. For quitting: it has to run before
    * the player shuts down, which is what can say where playback is.
    */
-  async close(): Promise<void> {
-    if (this.disposed) return;
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
     this.cancelTelemetrySave();
-    try {
-      await this.savePosition();
-    } finally {
-      this.dispose();
-    }
+    this.closing = this.serial.close(async () => {
+      try {
+        await this.flushAdvance();
+        await this.savePosition();
+      } finally {
+        this.dispose();
+      }
+    });
+    return this.closing;
   }
 
   dispose(): void {
@@ -290,9 +314,10 @@ export class QueueManager {
   }
 
   private scheduleSourceRefresh(): void {
-    if (this.refreshTimer || this.disposed) return;
+    if (this.refreshTimer || this.disposed || this.closing) return;
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null;
+      if (this.closing) return;
       void this.serial.run(() => this.refreshSource()).catch((cause) => console.error("[queue] failed to refresh the source", cause));
     }, SOURCE_REFRESH_DELAY_MS);
   }
@@ -303,8 +328,7 @@ export class QueueManager {
     if (!state.source || this.disposed) return;
     const window = await this.readWindow(state, state.source);
     if (sameOccurrences(window, state.source.window)) return;
-    this.publish({ ...state, source: { ref: state.source.ref, window } });
-    await this.mirror();
+    await this.commitQueueEdit({ ...state, source: { ref: state.source.ref, window } });
   }
 
   /**
@@ -319,9 +343,26 @@ export class QueueManager {
 
   /** Has the player play the occurrence `key` of the queue. Its source is read again around it, which moves the window along. */
   private async moveTo(key: string, play = !this.paused): Promise<void> {
-    const held = queueStateAt(this.store.state, key);
-    if (!held) throw new Error(`Occurrence ${key} is not in the queue.`);
-    await this.playQueue(await this.withWindowRead(held), play);
+    const target = await this.target(key);
+    if (!target) throw new Error(`Occurrence ${key} is not in the queue.`);
+    await this.playQueue(target.state, play, target.manual);
+  }
+
+  /** A deep selection and automatic advancement both discard exactly the prefix through that
+   * occurrence. A jump to a later source track passes the entire manual list. */
+  private async target(key: string): Promise<Target | undefined> {
+    await this.flushAdvance();
+    const state = this.store.state;
+    const total = state.userQueueTotal;
+    const held = queueStateAt(state, key);
+    if (total && key !== state.nowPlaying?.key && (!held || held.nowPlaying.origin === "user")) {
+      const plan = await this.storage.preview({ type: "consume", key }, total);
+      if (!plan?.selected) return undefined;
+      return { state: { ...state, nowPlaying: { ...plan.selected, origin: "user" }, userQueue: plan.head, userQueueTotal: plan.total }, manual: plan.mutation };
+    }
+    if (!held) return undefined;
+    const next = await this.withWindowRead(held);
+    return total && !next.userQueueTotal ? { state: next, manual: { type: "clear" } } : { state: next };
   }
 
   /** `state` with the window of its source read again, when that is where the occurrence playing is from. */
@@ -332,7 +373,8 @@ export class QueueManager {
   }
 
   /** Has the player play the occurrence playing in `target`, with the rest of `target` as its queue. `target` is the queue once the player holds that occurrence. */
-  private async playQueue(target: PlayingQueueState, play: boolean): Promise<void> {
+  private async playQueue(target: PlayingQueueState, play: boolean, manual?: ManualMutation): Promise<void> {
+    await this.flushAdvance();
     const key = target.nowPlaying.key;
     try {
       await this.player.applyQueue({ items: composeMpvQueue(target), select: { key, play } });
@@ -341,7 +383,7 @@ export class QueueManager {
       this.observe(await this.player.getState());
       if (this.runtime?.current?.key === key) {
         this.started = { key, at: Date.now() };
-        this.publish(target, this.positionIn(target));
+        await this.advance(target, manual);
       }
     }
   }
@@ -350,6 +392,7 @@ export class QueueManager {
   private observe(runtime: PlayerRuntimeState): boolean {
     if (this.disposed || (this.runtime && runtime.epoch === this.runtime.epoch && runtime.sequence < this.runtime.sequence)) return false;
     this.runtime = structuredClone(runtime);
+    if (runtime.status !== "ended") this.endedAt = null;
     if (runtime.status === "idle" || runtime.status === "loading" || runtime.status === "playing" || runtime.status === "paused") this.paused = runtime.paused;
     return true;
   }
@@ -364,14 +407,24 @@ export class QueueManager {
       const reached = await this.queueAt(current);
       if (!reached) return;
       this.started = { key: current.key, at: Date.now() };
-      this.publish(reached, this.positionIn(reached));
-      await this.mirror();
+      try {
+        await this.advance(reached.state, reached.manual);
+      } finally {
+        // Even a failed position write must not leave the engine without its next tracks.
+        if (this.runtime?.current?.key === current.key && this.runtime.status !== "ended") await this.mirror();
+      }
     }
 
     // The player may have moved on in the meantime; what it says now is what counts.
     const runtime = this.runtime;
     if (!runtime?.current || runtime.current.key !== this.store.state.nowPlaying?.key) return;
-    if (runtime.status === "playing" || runtime.status === "paused") {
+    // Short clips may exhaust mpv's entire window before the refill gets through the mailbox.
+    // Continue only on the edge into Ended. A later enqueue must never restart stopped audio.
+    if (runtime.status === "ended" && this.endedAt !== runtime.current.key) {
+      this.endedAt = runtime.current.key;
+      const next = nextTarget(this.store.state);
+      if (next) await this.moveTo(next.key, true);
+    } else if (runtime.status === "playing" || runtime.status === "paused") {
       this.skipsLeft = UNPLAYABLE_SKIPS;
       this.started = null;
       // From a track that plays, playback goes on forwards, whichever way the user got to it.
@@ -383,10 +436,10 @@ export class QueueManager {
   }
 
   /** The queue with `current`, which the player moved to by itself, playing. `undefined` when it is no occurrence of this queue. */
-  private async queueAt(current: PlaybackItem): Promise<PlayingQueueState | undefined> {
+  private async queueAt(current: PlaybackItem): Promise<Target | undefined> {
     const state = this.store.state;
-    const held = queueStateAt(state, current.key);
-    if (held) return this.withWindowRead(held);
+    const held = await this.target(current.key);
+    if (held) return held;
     if (!state.source) return undefined;
     // A library change took the occurrence out of the window just as mpv started it. It plays on, and
     // is looked for in the source again: where it is now, or else the gap after the cursor, where it was.
@@ -395,7 +448,7 @@ export class QueueManager {
       window: { cursor },
     } = state.source;
     const window = await this.sources.window(ref, { key: current.key, offset: cursor.type === "item" ? cursor.offset + 1 : cursor.offset });
-    return window ? { ...state, nowPlaying: { ...clonePlaybackItem(current), origin: "source" }, source: { ref, window } } : undefined;
+    return window ? { state: { ...state, nowPlaying: { ...clonePlaybackItem(current), origin: "source" }, source: { ref, window } } } : undefined;
   }
 
   /**
@@ -419,19 +472,40 @@ export class QueueManager {
     if (state.nowPlaying) await this.player.applyQueue({ items: composeMpvQueue(state) });
   }
 
-  private async commitQueueEdit(next: QueueManagerState): Promise<void> {
-    await this.mirror(next);
+  private async commitQueueEdit(next: QueueManagerState, manual?: ManualMutation): Promise<void> {
+    await this.flushAdvance();
+    const previous = this.store.state;
+    const changed =
+      !manual ||
+      hasManualTail(previous) !== hasManualTail(next) ||
+      previous.userQueue.length !== next.userQueue.length ||
+      next.userQueue.some((item, index) => item.key !== previous.userQueue[index]?.key);
+    if (changed) await this.mirror(next);
+    try {
+      await this.storage.save(next, null, manual);
+    } catch (cause) {
+      if (changed) await this.mirror(previous);
+      throw cause;
+    }
     this.publish(next);
   }
 
-  /**
-   * Makes `state` current and stores it, which is how renderers see it. `resumePositionSeconds` goes
-   * with a state in which another occurrence plays; `null` keeps the position stored.
-   */
-  private publish(state: QueueManagerState, resumePositionSeconds: number | null = null): void {
-    this.store.setState(() => structuredClone(state));
-    const published = this.store.state;
-    void this.persist(() => this.storage.save(published, resumePositionSeconds));
+  private publish(state: QueueManagerState) {
+    this.revision++;
+    this.store.setState(() => state);
+  }
+
+  private async advance(state: PlayingQueueState, manual?: ManualMutation) {
+    this.publish(state);
+    this.unsaved = { state, position: this.positionIn(state), ...(manual && { manual }) };
+    await this.flushAdvance();
+  }
+
+  private async flushAdvance() {
+    const pending = this.unsaved;
+    if (!pending) return;
+    await this.storage.save(pending.state, pending.position, pending.manual);
+    this.unsaved = null;
   }
 
   /**
@@ -439,10 +513,11 @@ export class QueueManager {
    * says nothing while a track only plays on, so the position is asked of it.
    */
   private scheduleTelemetrySave(): void {
-    if (this.telemetryTimer || this.disposed) return;
+    if (this.telemetryTimer || this.disposed || this.closing) return;
     this.telemetryTimer = setTimeout(() => {
       this.telemetryTimer = null;
-      void this.savePosition()
+      void this.serial
+        .run(() => this.savePosition())
         .catch((cause) => console.error("[queue] failed to save the playback position", cause))
         .finally(() => {
           if (this.runtime?.status === "playing") this.scheduleTelemetrySave();
@@ -455,24 +530,14 @@ export class QueueManager {
     const position = await this.player.position();
     const state = this.store.state;
     if (!position || position.key !== state.nowPlaying?.key) return;
-    await this.persist(() => this.storage.save(state, position.positionSeconds));
+    await this.flushAdvance();
+    await this.storage.save(state, position.positionSeconds);
   }
 
   private cancelTelemetrySave(): void {
     if (!this.telemetryTimer) return;
     clearTimeout(this.telemetryTimer);
     this.telemetryTimer = null;
-  }
-
-  /** Serialises storage writes so a later snapshot can never land before an earlier one. */
-  private persist(operation: () => Promise<void>): Promise<void> {
-    const persisting = this.saveChain.then(operation);
-    this.saveChain = persisting.catch((cause) => console.error("[queue] persistence failed", cause));
-    return persisting;
-  }
-
-  private clearPersistedState(): Promise<void> {
-    return this.persist(() => this.storage.clear());
   }
 
   /**
@@ -491,7 +556,7 @@ export function composeMpvQueue(state: QueueManagerState): PlaybackItem[] {
     ...(source?.current && source.current.key !== state.nowPlaying?.key ? [source.current] : []),
     ...(state.nowPlaying ? [state.nowPlaying] : []),
     ...state.userQueue,
-    ...(source?.next ?? []),
+    ...(hasManualTail(state) ? [] : (source?.next ?? [])),
   ];
   const keys = new Set<string>();
   for (const item of candidates) {
@@ -499,12 +564,6 @@ export function composeMpvQueue(state: QueueManagerState): PlaybackItem[] {
     keys.add(item.key);
   }
   return candidates.map(clonePlaybackItem);
-}
-
-/** `items` with `placed` before the item `beforeKey`, or at the end when it is `null` or not there. */
-function placeBefore(items: readonly PlaybackItem[], placed: readonly PlaybackItem[], beforeKey: string | null): PlaybackItem[] {
-  const at = beforeKey === null ? -1 : items.findIndex(({ key }) => key === beforeKey);
-  return at === -1 ? [...items, ...placed] : [...items.slice(0, at), ...placed, ...items.slice(at)];
 }
 
 const anchorOf = (cursor: SourceCursor): SourceAnchor => ({ key: cursor.type === "item" ? cursor.key : null, offset: cursor.offset });

@@ -30,7 +30,7 @@ describe("QueueRepository queue storage", () => {
       expect([stored.items.map(({ key }) => key).sort(), stored.resumePositionSeconds]).toEqual([["next", "now"], 30.5]);
 
       yield* QueueRepository.clearQueue;
-      expect(yield* QueueRepository.loadQueue).toEqual({ state: null, items: [], resumePositionSeconds: 0 });
+      expect(yield* QueueRepository.loadQueue).toEqual({ state: null, items: [], userQueueTotal: 0, resumePositionSeconds: 0 });
       expect(announced).toEqual([]);
     }).pipe(Effect.provide(layer)),
   );

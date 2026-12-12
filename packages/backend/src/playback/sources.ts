@@ -1,23 +1,12 @@
-import { albums, artists, playlists, songs, type QueueSourceRef, type SourceCursor, type SourceItem, type SourceWindow } from "@muswag/model";
-import { eq, inArray, sql } from "drizzle-orm";
+import { albums, artists, playlists, type QueueSourceRef, type SourceCursor, type SourceItem, type SourceWindow } from "@muswag/model";
+import { eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 
-import { chunks, STATEMENT_IDS } from "../db/upsert.js";
 import { Db } from "../db/database.js";
 import type { SongIdList } from "./shuffle-order.js";
 import { openSource } from "./open-source.js";
 
 export const PlaybackSources = {
-  songsByIds: (ids: ReadonlyArray<string>) =>
-    Db.use((db) =>
-      Effect.forEach(chunks([...new Set(ids)], STATEMENT_IDS), (chunk) =>
-        db
-          .select()
-          .from(songs)
-          .where(inArray(songs.id, [...chunk])),
-      ),
-    ).pipe(Effect.map((pages) => pages.flat())),
-
   /** What the album, artist or playlist `ref` is called; `null` for the library, or for one the library does not have. */
   sourceName: (ref: QueueSourceRef) =>
     Db.use((db): Effect.Effect<string | null, unknown> => {

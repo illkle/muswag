@@ -90,7 +90,7 @@ describe("startApp", () => {
 
     const app = await startApp(options());
     // Renderers see the queue and the session from the start.
-    expect(appState.get("queue")).toEqual({ nowPlaying: null, userQueue: [], source: null });
+    expect(appState.get("queue")).toEqual({ nowPlaying: null, userQueue: [], source: null, revision: 0, userQueueTotal: 0 });
     expect(appState.get("auth")).toBeDefined();
     // No session yet, so there is no cover to give.
     await expect(app.coverPath({ type: "album", id: "1" })).rejects.toMatchObject({ _tag: "NotAuthenticated" });

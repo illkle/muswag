@@ -19,7 +19,7 @@ export type SongDrag = {
    * The rows dragged out of a list that can move its rows, such as the queue or a playlist, by the keys that
    * list moves them by. A drop back in that list moves them rather than adding their songs again.
    */
-  rows?: { list: string; keys: readonly string[] };
+  rows?: { list: string; keys: () => Promise<readonly string[]> };
   /** The playlist dragged as a whole from the sidebar, which goes only into the queue or the page of another playlist. */
   playlistId?: string;
 };

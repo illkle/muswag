@@ -179,13 +179,17 @@ export const playlistAttempts = sqliteTable("playlist_attempts", {
  * occurrence playing when it is in neither. Each carries its own copy of the track, so the queue
  * survives the song leaving the library.
  */
-export const queueItems = sqliteTable("queue_items", {
-  key: text().primaryKey(),
-  list: text({ enum: ["now", "user", "source"] }).notNull(),
-  /** Order within the list: the index in the user queue, or the occurrence's offset in its source. */
-  position: integer().notNull(),
-  track: json<Song>().notNull(),
-});
+export const queueItems = sqliteTable(
+  "queue_items",
+  {
+    key: text().primaryKey(),
+    list: text({ enum: ["now", "user", "source"] }).notNull(),
+    /** Sparse ordering key for manually queued tracks, or the occurrence’s offset in its source. */
+    position: integer().notNull(),
+    track: json<Song>().notNull(),
+  },
+  (table) => [index("queue_items_order").on(table.list, table.position)],
+);
 
 /** The queue's single row (`id` 1): what is playing and the source it plays from. */
 export const queueState = sqliteTable("queue_state", {

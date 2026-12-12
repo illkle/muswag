@@ -65,7 +65,7 @@ it("moves its own rows dropped back on it, and adds songs from elsewhere", () =>
   const onDrop = vi.fn();
   render(<List tracks={[track("a"), track("b")]} drop={{ list: "queue", gapAt: (index, after) => (after ? index + 1 : index), onDrop }} />);
 
-  const own = dragFromElsewhere({ label: "a", songIds: async () => [], rows: { list: "queue", keys: ["a"] } });
+  const own = dragFromElsewhere({ label: "a", songIds: async () => [], rows: { list: "queue", keys: async () => ["a"] } });
   expect(dragOverAt60(own).defaultPrevented).toBe(true);
   expect(own.dropEffect).toBe("move");
 

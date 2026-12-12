@@ -1,4 +1,5 @@
 import { Schema, type Redacted } from "effect";
+import type { QueueItemView } from "../queue-state";
 import type { PlaybackItem } from "@muswag/model";
 
 /**
@@ -76,15 +77,12 @@ export type CommandResult = { readonly ok: true; readonly version: number } | { 
 // ---- State ----
 
 const isPlayableTrack = (track: unknown): boolean => {
-  const { id, title, isDir } = (track ?? {}) as Record<string, unknown>;
-  return typeof id === "string" && id.length > 0 && typeof title === "string" && typeof isDir === "boolean";
+  const { id, title } = (track ?? {}) as Record<string, unknown>;
+  return typeof id === "string" && id.length > 0 && typeof title === "string";
 };
-/**
- * A queue occurrence. Declared rather than structural so the full shared Song payload passes through
- * untouched; only the fields playback relies on are checked.
- */
+/** Renderer-safe track details. Projection happens before publishing. */
 export const PlaybackItemSchema = Schema.declare(
-  (input: unknown): input is PlaybackItem => {
+  (input: unknown): input is QueueItemView => {
     const { key, track } = (input ?? {}) as Record<string, unknown>;
     return typeof key === "string" && key.length > 0 && key.length <= 1024 && isPlayableTrack(track);
   },

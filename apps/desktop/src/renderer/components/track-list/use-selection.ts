@@ -95,9 +95,9 @@ export function useSpanSelection(rows: TrackRows): TrackListSelection {
   // The keyboard keeps to its position.
   const [cursor, setCursor] = useState<number | null>(null);
   const [spanState, setSpanState] = useState<SpanSelection>(EMPTY_SPANS);
-  const [spansFor, setSpansFor] = useState(count);
-  if (spansFor !== count) {
-    setSpansFor(count);
+  const [spansFor, setSpansFor] = useState({ count, revision: rows.revision });
+  if (spansFor.count !== count || spansFor.revision !== rows.revision) {
+    setSpansFor({ count, revision: rows.revision });
     setSpanState(EMPTY_SPANS);
     // A position the keyboard was on may be past the end now, or another song's.
     setCursor(null);
@@ -106,6 +106,7 @@ export function useSpanSelection(rows: TrackRows): TrackListSelection {
   const isSelected = (position: number) => spansHave(spanState.spans, position);
   const current = (): TrackSelection => {
     const { spans } = spanState;
+    if (rows.selection) return rows.selection(spans);
     const held: TrackItem[] = [];
     for (const { start, end } of spans) {
       for (let position = start; position < end; position++) {
@@ -133,6 +134,7 @@ export function useSpanSelection(rows: TrackRows): TrackListSelection {
     current,
     from: (position) => {
       if (isSelected(position)) return current();
+      if (rows.selection) return rows.selection([{ start: position, end: position + 1 }]);
       const item = rows.at(position);
       return item ? alone(item) : { items: [], count: 1, songIds: () => rows.songIds([{ start: position, end: position + 1 }]) };
     },

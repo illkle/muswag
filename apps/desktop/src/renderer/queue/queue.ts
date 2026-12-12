@@ -3,7 +3,8 @@ import { useSelector } from "@tanstack/react-store";
 
 import { appCommand } from "#/data/app-command";
 import { appState } from "#/data/app-state";
-import { emptyQueueState, type QueueManagerState } from "#shared/queue-state";
+import { useQuery } from "@tanstack/react-query";
+import type { QueueView } from "#shared/queue-state";
 
 /** The playback queue lives in main; these send it commands. */
 export const QueueActions = {
@@ -26,12 +27,27 @@ export const QueueActions = {
   previous: () => appCommand("queue:previous"),
 };
 
-const EMPTY = emptyQueueState();
+const EMPTY: QueueView = { nowPlaying: null, source: null, userQueue: [], userQueueTotal: 0, revision: 0 };
+
+export const readQueueIds = (offset: number, limit: number, revision: number, field: "key" | "song") => appCommand("queue:ids", offset, limit, revision, field);
+
+export function useQueuePage(offset: number, limit: number) {
+  const revision = useQueueSelector((queue) => queue.revision);
+  return useQuery({
+    queryKey: ["queue-page", revision, offset, limit],
+    queryFn: () => appCommand("queue:page", offset, limit, revision),
+    enabled: limit > 0,
+    staleTime: Infinity,
+    gcTime: 10000,
+    retry: false,
+    networkMode: "always",
+  });
+}
 
 /** What `select` makes of the queue, as main's queue manager holds it. The component re-renders only when that changes. */
-export const useQueueSelector = <T>(select: (queue: QueueManagerState) => T): T => useSelector(appState.queue, (queue) => select(queue ?? EMPTY));
+export const useQueueSelector = <T>(select: (queue: QueueView) => T): T => useSelector(appState.queue, (queue) => select(queue ?? EMPTY));
 
-export const useQueueManagerState = (): QueueManagerState => useQueueSelector((state) => state);
+export const useQueueManagerState = (): QueueView => useQueueSelector((state) => state);
 
 /** Whether the source playing is shuffled; `null` when no source is playing, which leaves nothing to shuffle. */
 export const useQueueShuffle = (): boolean | null => useQueueSelector(({ source }) => (source ? Boolean(source.ref.shuffle) : null));

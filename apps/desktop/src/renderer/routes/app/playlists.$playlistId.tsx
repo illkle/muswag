@@ -81,7 +81,7 @@ function PlaylistScreen({ playlistId }: { playlistId: string }) {
   const dropAt = (drag: SongDrag, beforeEntryId: string | null) => {
     const placed =
       drag.rows?.list === list
-        ? PlaylistActions.moveEntries(playlistId, drag.rows.keys, beforeEntryId)
+        ? drag.rows.keys().then((keys) => PlaylistActions.moveEntries(playlistId, keys, beforeEntryId))
         : drag.songIds().then((songIds) => PlaylistActions.addSongs(playlistId, songIds, beforeEntryId));
     void placed.catch(failureNotice("The songs could not be put in the playlist."));
   };
@@ -105,7 +105,7 @@ function PlaylistScreen({ playlistId }: { playlistId: string }) {
           }}
           {...(canEdit
             ? {
-                dragOf: (selection: TrackSelection) => ({ ...songDragOf(selection), rows: { list, keys: entryIdsOf(selection) } }),
+                dragOf: (selection: TrackSelection) => ({ ...songDragOf(selection), rows: { list, keys: async () => entryIdsOf(selection) } }),
                 drop: {
                   list,
                   // Not into itself.

@@ -1,6 +1,6 @@
 import type { AuthSnapshot, LibrarySyncStatus, PlaylistSyncStatus } from "@muswag/model";
 
-import type { QueueManagerState } from "#shared/queue-state";
+import type { QueueView } from "#shared/queue-state";
 import type { AppUpdateState } from "./app-update";
 import type { PlayerPositionRow, PlayerRow } from "./player";
 import type { UnplayableTrack } from "./queue";
@@ -24,8 +24,8 @@ export type AppStateValues = {
   readonly appUpdate: AppUpdateState;
   /** The tracks the queue started and the player could not play, until they play or the queue is cleared. */
   readonly unplayable: ReadonlyArray<UnplayableTrack>;
-  /** The playback queue, as main's queue manager holds it. */
-  readonly queue: QueueManagerState;
+  /** The playback queue, with only the upcoming manual window. */
+  readonly queue: QueueView;
 };
 
 export type AppStateName = keyof AppStateValues;

@@ -30,13 +30,14 @@ describe("player commands from a renderer", () => {
 
 describe("the player row renderers read", () => {
   const encode = Schema.encodeUnknownExit(PlayerRow);
-  it("is what main makes of a snapshot, with the full track payload", () => {
+  it("is what main makes of a snapshot, with only renderer fields", () => {
     expect(encode(playerRow(initialSnapshot("epoch")))).toMatchObject({ _tag: "Success", value: { status: "idle", item: null, error: null } });
     const failed = playerRow({
       ...initialSnapshot("epoch"),
       playback: { _tag: "Failed", media: { item: item as never, positionSeconds: 3, positionAt: 0, durationSeconds: null }, reason: "track" },
       error: { message: "The track did not finish loading.", fix: "retry" },
     });
+    expect(failed.item?.track).not.toHaveProperty("isDir");
     expect(encode(failed)).toMatchObject({ _tag: "Success", value: { status: "error", item: { track: { album: "kept" } }, error: { fix: "retry" } } });
     expect(encode({ ...failed, item: { key: "a", track: { id: "" } } })._tag).toBe("Failure");
   });

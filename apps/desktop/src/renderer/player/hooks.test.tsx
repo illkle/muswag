@@ -5,10 +5,10 @@ import { songRow } from "@muswag/model";
 import { createStore } from "@tanstack/react-store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { QueueManagerState } from "#shared/queue-state";
+import type { QueueView } from "#shared/queue-state";
 
 const item = { key: "queued", origin: "user" as const, track: songRow({ id: "song", title: "Song" }) };
-const EMPTY_QUEUE: QueueManagerState = { nowPlaying: null, userQueue: [], source: null };
+const EMPTY_QUEUE: QueueView = { nowPlaying: null, userQueue: [], userQueueTotal: 0, revision: 0, source: null };
 
 /** A store of what main publishes, as `appState` holds it: `undefined` until it has arrived. */
 function fakeState<Value>() {
@@ -24,11 +24,11 @@ const collections = {
 
 // The factories run at the import below, once the stores are there.
 vi.mock("#/data/app-state", () => ({ appState: { player: collections.player, playerPosition: collections.position } }));
-vi.mock("#/queue/queue", () => ({ useQueueSelector: (select: (queue: QueueManagerState) => unknown) => select(mocks.queue) }));
+vi.mock("#/queue/queue", () => ({ useQueueSelector: (select: (queue: QueueView) => unknown) => select(mocks.queue) }));
 
 const { usePlayerCanGoBack, usePlayerCanPlay, usePlayerConnected, usePlayerError, usePlayerPositionSeconds } = await import("#/player/hooks");
 
-const canPlay = (row: { status: string; item: unknown } | undefined, queue: QueueManagerState = EMPTY_QUEUE) => {
+const canPlay = (row: { status: string; item: unknown } | undefined, queue: QueueView = EMPTY_QUEUE) => {
   collections.player.set(row);
   mocks.queue = queue;
   return renderHook(() => usePlayerCanPlay()).result.current;

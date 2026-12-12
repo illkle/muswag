@@ -97,5 +97,14 @@ export const migrations: MigrationMeta[] = [
     "folderMillis": 1797026175000,
     "hash": "07bbbd979164efff263888cbcb4707b8cad409bfaa071002ba7e1f2c44886bb1",
     "name": "20261211215615_playlist_outbox"
+  },
+  {
+    "sql": [
+      "CREATE INDEX `queue_items_order` ON `queue_items` (`list`,`position`);"
+    ],
+    "bps": true,
+    "folderMillis": 1797069609000,
+    "hash": "5715209f1fa5cdf8e4caa7d30470fb3b51310a2e2040b39a2cabf1f16545bfee",
+    "name": "20261212100009_queue_order"
   }
 ];

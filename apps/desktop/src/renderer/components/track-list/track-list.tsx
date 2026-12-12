@@ -1,6 +1,6 @@
 import { useElementScrollRestoration } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useId, useLayoutEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 
 import type { TrackColumn } from "#/components/track-list/columns";
 import { LoadingRow, LoadingRows } from "#/components/track-list/loading-rows";
@@ -153,20 +153,25 @@ export function TrackList({
   const scrollPaddingStart = Math.min(topPadding ?? 0, TOP_HEIGHT);
   const scrollPaddingEnd = bottomPadding ?? 0;
 
-  /** What the list draws at `index`: in a list of `TrackRows` a track, or `undefined` while it loads. */
-  const itemAt = (index: number): TrackListItem | undefined => (rows ? rows.at(index) : items[index]);
-  const count = rows ? rows.count : items.length;
+  // A sparse list can have a few section labels, without needing a row or position for every track.
+  const labels = useMemo(() => rows?.labels?.map(({ before, item }, offset) => ({ before, index: before + offset, item })) ?? [], [rows?.labels]);
+  const labelAt = useCallback((index: number) => labels.find((label) => label.index === index)?.item, [labels]);
+  // Keep the virtualizer's measurement cache across scrolls. A sparse row's key is its position even before it loads.
+  const getItemKey = useCallback((index: number) => (items ? items[index]?.key : labelAt(index)?.key) ?? index, [items, labelAt]);
+  const tracksBefore = (index: number) => labels.reduce((n, label) => (label.index < index ? n - 1 : n), index);
+  const indexOfTrack = (position: number) => labels.reduce((n, label) => (label.before <= position ? n + 1 : n), position);
+  const itemAt = (index: number): TrackListItem | undefined => (rows ? (labelAt(index) ?? rows.at(tracksBefore(index))) : items[index]);
+  const count = rows ? rows.count + labels.length : items.length;
 
   const paddingStart = (topPadding ?? 0) + (showHeader ? HEADER_HEIGHT + HEADER_GAP : 0);
   const rowVirtualizer = useVirtualizer({
     count,
     getScrollElement: () => scrollRef.current,
     estimateSize: (index) => {
-      const item = itemAt(index);
+      const item = rows ? labelAt(index) : items[index];
       return !item || item.type === "track" ? TRACK_HEIGHT : item.type === "heading" ? HEADING_HEIGHT : item.type === "block" ? item.height : NOTE_HEIGHT;
     },
-    // A row of `TrackRows` is its position, whether or not it has loaded.
-    getItemKey: (index) => (rows ? index : (items[index]?.key ?? index)),
+    getItemKey,
     overscan: 10,
     ...(initialOffset === undefined ? {} : { initialOffset }),
     paddingStart,
@@ -182,7 +187,7 @@ export function TrackList({
   const trackCount = rows ? rows.count : tracks.length;
   const trackAt = (position: number): TrackItem | undefined => (rows ? rows.at(position) : tracks[position]);
   /** Where among the tracks the row at `index` is, or -1 for a row that is not a track. */
-  const positionOf = (index: number) => (positions ? positions[index]! : index);
+  const positionOf = (index: number) => (positions ? positions[index]! : labelAt(index) ? -1 : tracksBefore(index));
 
   const gridTemplateColumns = gridTemplateOf(columns);
 
@@ -208,11 +213,11 @@ export function TrackList({
   const headerRows = showHeader ? 1 : 0;
 
   // The rows of `TrackRows` that are drawn, so that those not loaded yet load.
-  const firstDrawn = virtualRows[0]?.index ?? 0;
-  const lastDrawn = virtualRows.at(-1)?.index ?? -1;
+  const firstDrawn = tracksBefore(virtualRows[0]?.index ?? 0);
+  const afterDrawn = tracksBefore((virtualRows.at(-1)?.index ?? -1) + 1);
   useLayoutEffect(() => {
-    if (rows && lastDrawn >= firstDrawn) rows.show(firstDrawn, lastDrawn + 1);
-  }, [rows, firstDrawn, lastDrawn]);
+    if (rows && afterDrawn > firstDrawn) rows.show(firstDrawn, afterDrawn);
+  }, [rows, firstDrawn, afterDrawn]);
 
   /** The first track in view below whatever lies over the top of the list. */
   const firstTrackInView = (): number | null => {
@@ -225,7 +230,7 @@ export function TrackList({
   /** Scrolls the track at `position` into view. The first comes with what is above it, which on a page with a header is that header. */
   const reveal = (position: number) => {
     if (position === 0) rowVirtualizer.scrollToOffset(0);
-    else rowVirtualizer.scrollToIndex(positions ? positions.indexOf(position) : position);
+    else rowVirtualizer.scrollToIndex(positions ? positions.indexOf(position) : indexOfTrack(position));
   };
 
   /** Puts the keyboard on the track at `position`, selecting it as a click would unless `select` is false, and shows it. */
@@ -359,7 +364,7 @@ export function TrackList({
           </div>
         ) : null}
 
-        {rows ? <LoadingRows top={paddingStart} count={count} columns={columns} gridTemplateColumns={gridTemplateColumns} /> : null}
+        {rows && !labels.length ? <LoadingRows top={paddingStart} count={count} columns={columns} gridTemplateColumns={gridTemplateColumns} /> : null}
 
         {virtualRows.map((virtualRow) => {
           const item = itemAt(virtualRow.index);
@@ -372,10 +377,13 @@ export function TrackList({
               key={virtualRow.key}
               style={{ height: `${virtualRow.size}px`, transform: `translateY(${virtualRow.start}px)` }}
               // A row that has loaded covers what `LoadingRows` draws in its place.
-              className={cn("absolute top-0 left-0 flex w-full px-2", rows && item && "bg-background")}
+              className={cn("absolute top-0 left-0 flex w-full px-2", rows && !labels.length && item && "bg-background")}
             >
               {!item ? (
-                <LoadingRow rowIndex={rowIndex} position={position} isSelected={selection.isSelected(position)} />
+                <>
+                  {labels.length > 0 ? <div aria-hidden className="pointer-events-none absolute inset-x-4 inset-y-2 animate-pulse rounded bg-muted" /> : null}
+                  <LoadingRow rowIndex={rowIndex} position={position} isSelected={selection.isSelected(position)} />
+                </>
               ) : item.type === "track" ? (
                 <TrackRow
                   id={isCursor ? cursorRowId : undefined}

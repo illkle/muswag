@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { songRow, type PlaybackItem, type QueueSourceRef, type Song, type SourceCursor, type SourceItem, type SourceWindow } from "@muswag/model";
-import type { QueueManagerState } from "#shared/queue-state";
+import { type ManualPlan, type ManualEdit, QueueRepository } from "@muswag/backend";
+import { TestDatabase, apiSong, seed } from "@muswag/backend/testing";
+import { ManagedRuntime } from "effect";
+import { createUserPlaybackItem, songRow, type PlaybackItem, type QueueSourceRef, type Song, type SourceCursor, type SourceItem, type SourceWindow } from "@muswag/model";
+import type { QueueManagerState } from "./state";
 import type { QueueSources, SourceAnchor } from "./source";
 import { DbQueueStorage, type QueueStorage, type QueueTables, type StoredQueue } from "./db-queue-storage";
 import type { ApplyQueueInput, PlayerRuntimeState, QueuePlayerPort } from "./player-port";
@@ -100,6 +103,31 @@ class MemoryStorage implements QueueStorage {
   /** What `load` returns. */
   stored: StoredQueue | null = null;
   saved: { state: QueueManagerState; resumePositionSeconds: number } | null = null;
+  private get rows() {
+    return this.saved?.state.userQueue ?? this.stored?.userQueue ?? [];
+  }
+  async ids(offset: number, limit: number, field: "song" | "key") {
+    return (await this.page(offset, limit)).map((entry) => (field === "song" ? entry.track.id : entry.key));
+  }
+  async page(offset: number, limit: number) {
+    return this.rows.slice(offset, offset + limit);
+  }
+  async preview(edit: ManualEdit): Promise<ManualPlan | null> {
+    const rows = this.rows;
+    if (edit.type === "consume") {
+      const position = rows.findIndex((row) => row.key === edit.key);
+      if (position < 0) return null;
+      const head = rows.slice(position + 1);
+      return { head, total: head.length, selected: rows[position]!, mutation: { type: "consume", position } };
+    }
+    const keys = new Set(edit.type === "insert" ? [] : edit.keys);
+    const head = rows.filter((row) => !keys.has(row.key));
+    if (edit.type === "remove") return head.length === rows.length ? null : { head, total: head.length, mutation: edit };
+    const moving = edit.type === "insert" ? edit.songIds.map((id) => createUserPlaybackItem(song(id))) : rows.filter((row) => keys.has(row.key));
+    const at = rows.findIndex((row) => row.key === edit.before);
+    head.splice(at < 0 ? head.length : rows.slice(0, at).filter((row) => !keys.has(row.key)).length, 0, ...moving);
+    return { head, total: head.length, mutation: edit.type === "move" ? edit : { type: "insert", before: edit.before, entries: moving.map(({ key, track }) => ({ key, songId: track.id })) } };
+  }
   async load() {
     return this.stored;
   }
@@ -126,10 +154,69 @@ async function flush(): Promise<void> {
 describe("QueueManager", () => {
   afterEach(() => vi.useRealTimers());
 
+  it("continues after mpv exhausts a window, and stays stopped after the actual end", async () => {
+    const player = new FakePlayer();
+    const queue = new QueueManager({ player, storage: new MemoryStorage(), sources: factory });
+    await queue.enqueue(["x", "y", "z"]);
+    await queue.play();
+    const [y, z] = queue.store.state.userQueue;
+    player.report(y!, 1, { status: "ended" });
+    await flush();
+    expect(player.applies.at(-1)?.select).toEqual({ key: z!.key, play: true });
+    player.report(z!, 2, { status: "ended" });
+    await flush();
+    await queue.enqueue(["after"]);
+    player.report(z!, 3, { status: "ended" });
+    await flush();
+    expect(queue.store.state.nowPlaying?.key).toBe(z!.key);
+    queue.dispose();
+  });
+
+  it("orders edits behind startup and drains a pending write even when closing with no current track", async () => {
+    const storage = new MemoryStorage();
+    storage.stored = { nowPlaying: null, source: null, userQueue: [occurrence("saved")], userQueueTotal: 1, resumePositionSeconds: 0 };
+    const queue = new QueueManager({ player: new FakePlayer(), storage, sources: factory });
+    let ready!: () => void;
+    const session = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const restoring = queue.restore(session);
+    const queued = queue.enqueue(["x"]);
+    const closing = queue.close();
+    expect(queue.close()).toBe(closing);
+    await expect(queue.enqueue(["late"])).rejects.toThrow("closing");
+    expect(storage.saved).toBeNull();
+    ready();
+    await Promise.all([restoring, queued, closing]);
+    expect(storage.saved?.state.userQueue.map((item) => item.track.id)).toEqual(["saved", "x"]);
+  });
+
+  it("rolls a rejected edit back in mpv and retries an irreversible playback advance before another edit", async () => {
+    const storage = new MemoryStorage();
+    const player = new FakePlayer();
+    const queue = new QueueManager({ player, storage, sources: factory });
+    await queue.playSource(album, "a");
+    await queue.enqueue(["x", "y"]);
+    const before = queue.view();
+    const save = vi.spyOn(storage, "save");
+    save.mockRejectedValueOnce(new Error("disk full"));
+    await expect(queue.enqueue(["z"])).rejects.toThrow("disk full");
+    expect(queue.view()).toEqual(before);
+    expect(player.applies.at(-1)?.items.map((item) => item.track.id)).toEqual(["a", "x", "y", "c"]);
+    save.mockRejectedValueOnce(new Error("disk full"));
+    await expect(queue.next()).rejects.toThrow("disk full");
+    expect(queue.view().nowPlaying?.track.id).toBe("x");
+    await queue.enqueue(["z"]);
+    expect(storage.saved?.state.nowPlaying?.track.id).toBe("x");
+    expect(storage.saved?.state.userQueue.map((item) => item.track.id)).toEqual(["y", "z"]);
+    queue.dispose();
+  });
+
   it("restores embedded snapshots, source cursor and position, always paused, before publishing", async () => {
     const player = new FakePlayer();
     const storage = new MemoryStorage();
     storage.stored = {
+      userQueueTotal: 1,
       nowPlaying: { key: "a", origin: "source", track: song("embedded-deleted-library-row") },
       userQueue: [{ key: "user:saved", track: song("queued") }],
       source: { ref: { type: "album", albumId: "album" }, cursor: { type: "item", key: "a", offset: 0 } },
@@ -147,7 +234,7 @@ describe("QueueManager", () => {
   it("restores a queue with nothing playing without loading it, and keeps a queue mpv cannot load, for Play to start", async () => {
     const player = new FakePlayer();
     const storage = new MemoryStorage();
-    storage.stored = { nowPlaying: null, userQueue: [{ key: "user:saved", track: song("queued") }], source: null, resumePositionSeconds: 0 };
+    storage.stored = { userQueueTotal: 1, nowPlaying: null, userQueue: [{ key: "user:saved", track: song("queued") }], source: null, resumePositionSeconds: 0 };
     const idle = new QueueManager({ player, sources: factory, storage });
     await idle.restore();
     expect(player.applies).toEqual([]);
@@ -174,7 +261,7 @@ describe("QueueManager", () => {
     await manager.play();
     expect(player.applies).toEqual([]);
 
-    await manager.enqueue([song("x"), song("y")]);
+    await manager.enqueue(["x", "y"]);
     const [x, y] = manager.store.state.userQueue;
     await manager.play();
     expect(player.applies.at(-1)).toMatchObject({ select: { key: x!.key, play: true }, items: [{ key: x!.key }, { key: y!.key }] });
@@ -192,7 +279,7 @@ describe("QueueManager", () => {
     // A selection the player turned down without taking it is not the queue's either.
     player.applyError = new Error("the player is busy");
     await expect(manager.playSource({ type: "album", albumId: "album" }, "a")).rejects.toThrow("the player is busy");
-    expect(manager.store.state).toEqual({ nowPlaying: null, userQueue: [], source: null });
+    expect(manager.store.state).toEqual({ nowPlaying: null, userQueueTotal: 0, userQueue: [], source: null });
     player.applyError = null;
 
     await manager.playSource({ type: "album", albumId: "album" }, "a");
@@ -201,7 +288,7 @@ describe("QueueManager", () => {
     await flush();
     expect(manager.store.state.nowPlaying).toMatchObject({ key: "a", origin: "source" });
 
-    await manager.enqueue([song("b")]);
+    await manager.enqueue(["b"]);
     const user = manager.store.state.userQueue[0]!;
     await manager.next();
     expect(manager.store.state).toMatchObject({ nowPlaying: { key: user.key, origin: "user" }, userQueue: [] });
@@ -224,7 +311,7 @@ describe("QueueManager", () => {
     await manager.playSource(album, "a");
     player.start({ key: "a", track: song("a") }, 1, 30);
     await flush();
-    await manager.enqueue([song("x"), song("y")]);
+    await manager.enqueue(["x", "y"]);
     const [x, y] = manager.store.state.userQueue;
 
     await manager.next();
@@ -262,7 +349,7 @@ describe("QueueManager", () => {
     await manager.playSource({ type: "album", albumId: "album" }, "a");
     player.start({ key: "a", track: song("a") }, 1);
     await flush();
-    await manager.enqueue([song("x")]);
+    await manager.enqueue(["x"]);
     const x = manager.store.state.userQueue[0]!;
 
     await manager.playSource({ type: "album", albumId: "second" }, "p");
@@ -285,7 +372,7 @@ describe("QueueManager", () => {
   it("keeps queued tracks when a source starts, and plays them from the queue", async () => {
     const player = new FakePlayer();
     const manager = new QueueManager({ player, sources: factory, storage: new MemoryStorage() });
-    await manager.enqueue([song("queued")]);
+    await manager.enqueue(["queued"]);
     const queued = manager.store.state.userQueue[0]!;
     await manager.playSource({ type: "album", albumId: "album" }, "a");
     player.start({ key: "a", track: song("a") }, 1);
@@ -302,12 +389,12 @@ describe("QueueManager", () => {
     const manager = new QueueManager({ player, sources: factory, storage: new MemoryStorage() });
     const queued = () => manager.store.state.userQueue.map(({ track }) => track.id);
 
-    await manager.enqueue([song("a"), song("d")]);
+    await manager.enqueue(["a", "d"]);
     const [a, d] = manager.store.state.userQueue;
-    await manager.enqueue([song("b"), song("c")], d!.key);
+    await manager.enqueue(["b", "c"], d!.key);
     expect(queued()).toEqual(["a", "b", "c", "d"]);
     // A key no longer queued puts them last.
-    await manager.enqueue([song("e")], "gone");
+    await manager.enqueue(["e"], "gone");
     expect(queued()).toEqual(["a", "b", "c", "d", "e"]);
 
     const [, b, c, , e] = manager.store.state.userQueue;
@@ -324,7 +411,7 @@ describe("QueueManager", () => {
   it("removes several queued occurrences in one edit", async () => {
     const player = new FakePlayer();
     const manager = new QueueManager({ player, sources: factory, storage: new MemoryStorage() });
-    await manager.enqueue([song("a"), song("b"), song("c"), song("d")]);
+    await manager.enqueue(["a", "b", "c", "d"]);
     await manager.playSource(album, "a");
     const [a, b, c, d] = manager.store.state.userQueue;
     const applies = player.applies.length;
@@ -341,7 +428,7 @@ describe("QueueManager", () => {
   it("gives duplicate user songs unique occurrences and restarts Previous past five seconds", async () => {
     const player = new FakePlayer();
     const manager = new QueueManager({ player, sources: factory, storage: new MemoryStorage() });
-    await manager.enqueue([song("same"), song("same")]);
+    await manager.enqueue(["same", "same"]);
     expect(manager.store.state.userQueue[0]?.key).not.toBe(manager.store.state.userQueue[1]?.key);
 
     await manager.playSource({ type: "album", albumId: "album" }, "c");
@@ -366,7 +453,7 @@ describe("QueueManager", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(storage.saved).toMatchObject({ state: { nowPlaying: { key: "a" } }, resumePositionSeconds: 7 });
 
-    await manager.enqueue([song("queued")]);
+    await manager.enqueue(["queued"]);
     await vi.advanceTimersByTimeAsync(0);
     expect(storage.saved?.state.userQueue.map(({ track }) => track.id)).toEqual(["queued"]);
     expect(storage.saved?.resumePositionSeconds).toBe(7);
@@ -382,7 +469,14 @@ describe("QueueManager", () => {
     vi.useFakeTimers();
     const player = new FakePlayer();
     const writes: Parameters<QueueTables["write"]>[0][] = [];
-    const tables: QueueTables = { load: async () => ({ state: null, items: [], resumePositionSeconds: 0 }), write: async (change) => void writes.push(change), clear: async () => {} };
+    const tables: QueueTables = {
+      ids: async () => [],
+      page: async () => [],
+      preview: async () => null,
+      load: async () => ({ state: null, userQueueTotal: 0, items: [], resumePositionSeconds: 0 }),
+      write: async (change) => void writes.push(change),
+      clear: async () => {},
+    };
     const manager = new QueueManager({ player, sources: factory, storage: new DbQueueStorage(tables) });
     await manager.playSource(album, "a");
     player.start(occurrence("a"), 1);
@@ -403,14 +497,14 @@ describe("QueueManager", () => {
     const player = new FakePlayer();
     const storage = new MemoryStorage();
     const manager = new QueueManager({ player, sources: factory, storage });
-    await manager.enqueue([song("queued-a"), song("queued-b")]);
+    await manager.enqueue(["queued-a", "queued-b"]);
     await manager.playSource({ type: "album", albumId: "album" }, "a");
     player.start({ key: "a", track: song("a") }, 1);
     await flush();
     const before = structuredClone(manager.store.state.userQueue);
     player.applyError = new Error("mpv rejected queue");
 
-    await expect(manager.enqueue([song("queued-c")])).rejects.toThrow("mpv rejected queue");
+    await expect(manager.enqueue(["queued-c"])).rejects.toThrow("mpv rejected queue");
     await expect(manager.removeQueued([before[0]!.key])).rejects.toThrow("mpv rejected queue");
 
     expect(manager.store.state.userQueue).toEqual(before);
@@ -526,13 +620,14 @@ describe("QueueManager", () => {
     }
     const storage = new DelayedStorage();
     const manager = new QueueManager({ player: new FakePlayer(), sources: factory, storage });
-    await manager.enqueue([song("queued")]);
+    const enqueue = manager.enqueue(["queued"]);
     await saveStarted;
 
     const clearing = manager.clear();
     await Promise.resolve();
     expect(storage.clearCalls).toBe(0);
     releaseSave();
+    await enqueue;
     await clearing;
 
     expect(storage.clearCalls).toBe(1);
@@ -641,7 +736,7 @@ describe("QueueManager", () => {
     await manager.playSource(album, "a");
     player.start(occurrence("a"), 1);
     await flush();
-    await manager.enqueue([song("x")]);
+    await manager.enqueue(["x"]);
     const x = manager.store.state.userQueue[0]!;
 
     // mpv went on to the queued track, which failed a second time.
@@ -719,6 +814,7 @@ describe("QueueManager", () => {
     const player = new FakePlayer();
     const storage = new MemoryStorage();
     storage.stored = {
+      userQueueTotal: 0,
       nowPlaying: { key: "a", origin: "source", track: song("a") },
       userQueue: [],
       source: { ref: album, cursor: { type: "item", key: "a", offset: 0 } },
@@ -792,7 +888,7 @@ describe("QueueManager", () => {
     await flush();
     expect(manager.store.state.nowPlaying?.key).toBe("b");
 
-    await manager.enqueue([song("x")]);
+    await manager.enqueue(["x"]);
     player.fail(occurrence("b"), 3);
     await flush();
     expect(selections(player)).toEqual(["a"]);
@@ -878,7 +974,7 @@ describe("QueueManager", () => {
     await manager.playSource(album, "a");
     player.report(occurrence("a"), 1, { status: "paused", paused: true });
     await flush();
-    await manager.enqueue([song("x"), song("y"), song("z")]);
+    await manager.enqueue(["x", "y", "z"]);
     const [, y, z] = manager.store.state.userQueue;
 
     await manager.select(y!.key);
@@ -900,18 +996,18 @@ describe("QueueManager", () => {
     const manager = new QueueManager({ player, sources: factory, storage });
     await manager.playSource(album, "a");
     player.start(occurrence("a"), 1);
-    await manager.enqueue([song("queued")]);
+    await manager.enqueue(["queued"]);
     player.stopError = new Error("the player is busy");
 
     await expect(manager.clear()).rejects.toThrow("the player is busy");
-    expect(manager.store.state).toEqual({ nowPlaying: null, userQueue: [], source: null });
+    expect(manager.store.state).toEqual({ nowPlaying: null, userQueueTotal: 0, userQueue: [], source: null });
     expect(storage.saved).toBeNull();
 
     // The player plays on. It is no longer this queue's, so nothing of it comes back.
     player.start(occurrence("a"), 2, 10);
     player.load(occurrence("c"), 3);
     await flush();
-    expect(manager.store.state).toEqual({ nowPlaying: null, userQueue: [], source: null });
+    expect(manager.store.state).toEqual({ nowPlaying: null, userQueueTotal: 0, userQueue: [], source: null });
     expect(storage.saved).toBeNull();
     manager.dispose();
   });
@@ -981,7 +1077,7 @@ describe("QueueManager", () => {
     it("keeps the user queue before the source, and steps through the shuffled order", async () => {
       const { player, manager } = await start();
       await manager.playSource(album, "b");
-      await manager.enqueue([song("queued")]);
+      await manager.enqueue(["queued"]);
       await manager.setShuffle(true);
       const queued = manager.store.state.userQueue[0]!;
       expect(keys(player.applies.at(-1)!.items)).toEqual(["b", queued.key, "d", "c", "a"]);
@@ -998,7 +1094,7 @@ describe("QueueManager", () => {
     it("with a queued track playing, starts from the track it interrupted", async () => {
       const { manager } = await start();
       await manager.playSource(album, "b");
-      await manager.enqueue([song("queued")]);
+      await manager.enqueue(["queued"]);
       await manager.next();
 
       await manager.setShuffle(true);
@@ -1048,7 +1144,7 @@ describe("QueueManager", () => {
       const { nowPlaying, userQueue, source } = state;
 
       const restoring = await start();
-      restoring.storage.stored = { nowPlaying, userQueue, source: { ref: source!.ref, cursor: source!.window.cursor }, resumePositionSeconds: 0 };
+      restoring.storage.stored = { nowPlaying, userQueue, userQueueTotal: userQueue.length, source: { ref: source!.ref, cursor: source!.window.cursor }, resumePositionSeconds: 0 };
       await restoring.manager.restore();
 
       expect(restoring.manager.store.state.source?.ref).toEqual(source!.ref);
@@ -1057,4 +1153,70 @@ describe("QueueManager", () => {
       restoring.manager.dispose();
     });
   });
+});
+
+describe("durable manual queue", () => {
+  it("bounds playback and restore, retaining the tail through edits, deep selection, and automatic advancement", async () => {
+    const runtime = ManagedRuntime.make(TestDatabase());
+    const tables: QueueTables = {
+      load: () => runtime.runPromise(QueueRepository.loadQueue),
+      write: (change) => runtime.runPromise(QueueRepository.writeQueue(change)),
+      clear: () => runtime.runPromise(QueueRepository.clearQueue),
+      preview: (edit, total) => runtime.runPromise(QueueRepository.preview(edit, total)),
+      ids: (offset, limit, field) => runtime.runPromise(QueueRepository.ids(offset, limit, field)),
+      page: (offset, limit) => runtime.runPromise(QueueRepository.page(offset, limit)),
+    };
+    const player = new FakePlayer();
+    const create = () => new QueueManager({ player, sources: factory, storage: new DbQueueStorage(tables) });
+    let queue = create();
+    try {
+      await runtime.runPromise(seed({ songs: [apiSong("x", "album", { path: "private" }), apiSong("y", "album")] }));
+      await queue.playSource(album, "a");
+      const size = process.env.MUSWAG_LARGE_QUEUE ? 100_000 : 10_000;
+      await queue.enqueue(Array.from({ length: size }, (_, i) => (i % 2 ? "y" : "x")));
+      const view = queue.view();
+      expect(view.userQueueTotal).toBe(size);
+      expect(view.userQueue).toHaveLength(30);
+      expect(view.userQueue[0]?.track).not.toHaveProperty("path");
+      expect(player.applies.at(-1)?.items).toHaveLength(31);
+      const tail = await queue.page(size - 32, 32, view.revision);
+      expect(await queue.ids(size - 32, 32, view.revision, "key")).toEqual(tail.map((row) => row.key));
+      expect(await queue.ids(size - 32, 32, view.revision, "song")).toEqual(tail.map((row) => row.track.id));
+      expect(new Set(tail.map((row) => row.key)).size).toBe(32);
+      expect(tail[0]?.track).not.toHaveProperty("path");
+      const applies = player.applies.length;
+      await queue.moveQueued([tail[30]!.key, tail[25]!.key], tail[2]!.key);
+      expect(player.applies).toHaveLength(applies);
+      await expect(queue.page(0, 20, view.revision)).rejects.toThrow("queue changed");
+      expect((await queue.page(size - 30, 2, queue.view().revision)).map((item) => item.key)).toEqual([tail[25]!.key, tail[30]!.key]);
+      player.playOn(31);
+      await queue.close();
+      queue = create();
+      await queue.restore();
+      expect(queue.view().userQueueTotal).toBe(size);
+      expect(player.applies.at(-1)?.select).toEqual({ key: "a", play: false, positionSeconds: 31 });
+      expect(player.applies.at(-1)?.items).toHaveLength(31);
+      await queue.select(tail[0]!.key);
+      expect(queue.view().userQueueTotal).toBe(31);
+      expect(player.applies.at(-1)?.items.at(-1)?.key).not.toBe("c");
+      await queue.previous();
+      expect(queue.view().userQueueTotal).toBe(31);
+      player.start(queue.store.state.userQueue[0]!, 1);
+      await vi.waitFor(() => expect(player.applies.at(-1)?.items.at(-1)?.key).toBe("c"));
+      expect(queue.view().userQueueTotal).toBe(30);
+      await queue.enqueue(["x"]);
+      expect(player.applies.at(-1)?.items.at(-1)?.key).not.toBe("c");
+      const [last] = await queue.page(30, 1, queue.view().revision);
+      await queue.removeQueued([last!.key]);
+      expect(player.applies.at(-1)?.items.at(-1)?.key).toBe("c");
+      const persisted = await tables.load();
+      expect(persisted.userQueueTotal).toBe(30);
+      expect(persisted.items.filter((row) => row.list === "user").map((row) => row.key)).toEqual(queue.view().userQueue.map((row) => row.key));
+      await queue.select("c");
+      expect((await tables.load()).userQueueTotal).toBe(0);
+    } finally {
+      queue.dispose();
+      await runtime.dispose();
+    }
+  }, 30000);
 });

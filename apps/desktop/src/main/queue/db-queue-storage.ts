@@ -1,84 +1,98 @@
+import type { ManualEdit, ManualPlan, ManualMutation, QueueRepository } from "@muswag/backend";
 import type { NowPlaying, PlaybackItem, QueueItemRow, QueueSourceRef, QueueStateRow, SourceCursor } from "@muswag/model";
+import type { QueueManagerState } from "./state";
+import { queueItemRows, queueStateFromRows, queueStateRow } from "./queue-rows";
 
-import { queueItemRows, queueStateFromRows, queueStateRow, type QueueManagerState } from "#shared/queue-state";
-
-/** What the queue restores from after a restart. Restores always start paused, so play state is not stored. */
 export type StoredQueue = {
   nowPlaying: NowPlaying | null;
   userQueue: readonly PlaybackItem[];
+  userQueueTotal: number;
   source: { ref: QueueSourceRef; cursor: SourceCursor } | null;
   resumePositionSeconds: number;
 };
 
-export interface QueueStorage {
+type ManualQueue = {
+  ids(offset: number, limit: number, field: "key" | "song"): Promise<readonly string[]>;
+  page(offset: number, limit: number): Promise<readonly PlaybackItem[]>;
+  preview(edit: ManualEdit, total: number): Promise<ManualPlan | null>;
+};
+
+export interface QueueStorage extends ManualQueue {
   load(): Promise<StoredQueue | null>;
-  /** Stores `state`. `resumePositionSeconds` replaces where playback resumes after a restart; `null` keeps it. */
-  save(state: QueueManagerState, resumePositionSeconds: number | null): Promise<void>;
+  save(state: QueueManagerState, resumePositionSeconds: number | null, manual?: ManualMutation): Promise<void>;
   clear(): Promise<void>;
 }
 
-/** The queue tables, as the backend reads and writes them. `null` in a change leaves that part as it is. */
-export interface QueueTables {
-  load(): Promise<{ state: QueueStateRow | null; items: readonly QueueItemRow[]; resumePositionSeconds: number }>;
-  write(change: { upsert: readonly QueueItemRow[]; remove: readonly string[]; state: QueueStateRow | null; resumePositionSeconds: number | null }): Promise<unknown>;
+export interface QueueTables extends ManualQueue {
+  load(): Promise<{ state: QueueStateRow | null; items: readonly QueueItemRow[]; userQueueTotal: number; resumePositionSeconds: number }>;
+  write(change: Parameters<typeof QueueRepository.writeQueue>[0]): Promise<unknown>;
   clear(): Promise<unknown>;
 }
 
-/**
- * Stores the queue in the queue tables, for the queue to restore after a restart, and the resume
- * position in a table of its own. Each save writes only what changed since the last one, so saving the
- * position as a track plays writes one row.
- */
+/** Diff only the bounded source and current occurrence. Manual operations are applied in the
+ * same SQLite transaction. A position tick against the last committed snapshot skips both. */
 export class DbQueueStorage implements QueueStorage {
-  /** What the tables hold, as JSON by key, as last read or written; `null` until read. */
-  private items: Map<string, string> | null = null;
+  private snapshot: QueueManagerState | null = null;
+  private items = new Map<string, string>();
   private state: QueueStateRow | null = null;
   private resumePositionSeconds = 0;
+  private loaded = false;
 
   constructor(private readonly tables: QueueTables) {}
 
-  async load(): Promise<StoredQueue | null> {
-    const { state, items, resumePositionSeconds } = await this.read();
-    if (!state) return null;
-    const { nowPlaying, userQueue } = queueStateFromRows(state, items);
-    return { nowPlaying, userQueue, source: state.source ? { ref: state.source.ref, cursor: state.source.cursor } : null, resumePositionSeconds };
+  ids(offset: number, limit: number, field: "key" | "song") {
+    return this.tables.ids(offset, limit, field);
+  }
+  page(offset: number, limit: number) {
+    return this.tables.page(offset, limit);
+  }
+  preview(edit: ManualEdit, total: number) {
+    return this.tables.preview(edit, total);
   }
 
-  async save(queue: QueueManagerState, resumePositionSeconds: number | null): Promise<void> {
-    const items = this.items ?? new Map((await this.read()).items.map((row) => [row.key, JSON.stringify(row)]));
-    const rows = queueItemRows(queue);
-    const keys = new Set(rows.map(({ key }) => key));
-    const upsert = rows.filter((row) => items.get(row.key) !== JSON.stringify(row));
-    const remove = [...items.keys()].filter((key) => !keys.has(key));
-    const state = queueStateRow(queue);
-    const stateChanged = JSON.stringify(state) !== JSON.stringify(this.state);
+  async load(): Promise<StoredQueue | null> {
+    const { state, items, userQueueTotal, resumePositionSeconds } = await this.tables.load();
+    this.snapshot = null;
+    this.items = new Map(items.filter((row) => row.list !== "user").map((row) => [row.key, JSON.stringify(row)]));
+    this.state = state;
+    this.resumePositionSeconds = resumePositionSeconds;
+    this.loaded = true;
+    if (!state) return null;
+    const { nowPlaying, userQueue } = queueStateFromRows(state, items, userQueueTotal);
+    return { nowPlaying, userQueue, userQueueTotal, source: state.source ? { ref: state.source.ref, cursor: state.source.cursor } : null, resumePositionSeconds };
+  }
+
+  async save(queue: QueueManagerState, resumePositionSeconds: number | null, manual?: ManualMutation): Promise<void> {
+    if (!this.loaded) await this.load();
     const position = resumePositionSeconds === this.resumePositionSeconds ? null : resumePositionSeconds;
-    if (upsert.length === 0 && remove.length === 0 && !stateChanged && position === null) return;
     try {
-      await this.tables.write({ upsert, remove, state: stateChanged ? state : null, resumePositionSeconds: position });
+      if (queue === this.snapshot && !manual) {
+        if (position === null) return;
+        await this.tables.write({ upsert: [], remove: [], state: null, resumePositionSeconds: position });
+      } else {
+        const rows = queueItemRows(queue);
+        const next = new Map(rows.map((row) => [row.key, JSON.stringify(row)]));
+        const upsert = rows.filter((row) => this.items.get(row.key) !== next.get(row.key));
+        const remove = [...this.items.keys()].filter((key) => !next.has(key));
+        const state = queueStateRow(queue);
+        const changed = JSON.stringify(state) !== JSON.stringify(this.state);
+        if (manual || upsert.length || remove.length || changed || position !== null)
+          await this.tables.write({ upsert, remove, state: changed ? state : null, resumePositionSeconds: position, ...(manual && { manual }) });
+        this.snapshot = queue;
+        this.items = next;
+        this.state = state;
+      }
+      this.resumePositionSeconds = position ?? this.resumePositionSeconds;
     } catch (cause) {
-      // What was written is unknown; read the tables again before the next save.
-      this.items = null;
+      this.loaded = false;
       throw cause;
     }
-    this.items = new Map(rows.map((row) => [row.key, JSON.stringify(row)]));
-    this.state = state;
-    this.resumePositionSeconds = position ?? this.resumePositionSeconds;
   }
 
   async clear(): Promise<void> {
-    this.items = null;
+    this.snapshot = null;
+    this.loaded = false;
+    this.items.clear();
     await this.tables.clear();
-    this.items = new Map();
-    this.state = null;
-    this.resumePositionSeconds = 0;
-  }
-
-  private async read() {
-    const stored = await this.tables.load();
-    this.items = new Map(stored.items.map((row) => [row.key, JSON.stringify(row)]));
-    this.state = stored.state;
-    this.resumePositionSeconds = stored.resumePositionSeconds;
-    return stored;
   }
 }
