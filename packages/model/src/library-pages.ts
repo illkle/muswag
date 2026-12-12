@@ -1,8 +1,8 @@
 import { Schema } from "effect";
 
 import { Id } from "./contract.js";
-import type { LibraryAlbum, LibraryArtist, LibrarySong } from "./db/library-columns.js";
-import type { Album, PlaylistRow } from "./db/schema.js";
+import type { LibraryAlbum, LibraryArtist, LibrarySong } from "./library-views.js";
+import type { PlaylistDetails, PlaylistEntry } from "./playlists/types.js";
 
 /** Rows in one page of the songs list. */
 export const PageLimit = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1_000 }));
@@ -33,7 +33,7 @@ export const AlbumPageRequest = Schema.Struct({ offset: Offset, limit: PageLimit
 export type AlbumPageRequest = typeof AlbumPageRequest.Type;
 
 /** A page of the albums page, in its order. `total` when it was asked for. */
-export type AlbumPage = { readonly albums: ReadonlyArray<Album>; readonly total: number | null };
+export type AlbumPage = { readonly albums: ReadonlyArray<LibraryAlbum>; readonly total: number | null };
 
 /** An album's page: the album, `null` when the library does not have it, and its songs in `ALBUM_ORDER`. */
 export type AlbumDetail = { readonly album: LibraryAlbum | null; readonly songs: ReadonlyArray<LibrarySong> };
@@ -55,5 +55,12 @@ export type ArtistIndex = { readonly withAlbums: ReadonlyArray<LibraryArtist>; r
 /** An artist's page: its row, `null` for an artist only credited, and its own albums in `ARTIST_ALBUM_ORDER`. */
 export type ArtistDetail = { readonly artist: LibraryArtist | null; readonly albums: ReadonlyArray<LibraryAlbum> };
 
-/** A playlist's page: the playlist as stored, `null` when there is none, and the songs of its entries that the library has, in no particular order. */
-export type PlaylistDetail = { readonly playlist: Omit<PlaylistRow, "base"> | null; readonly songs: ReadonlyArray<LibrarySong> };
+/** Only the visible playlist and its ordered occurrences cross IPC. */
+export type PlaylistView = {
+  readonly id: string;
+  readonly serverId: string | null;
+  readonly local: Readonly<PlaylistDetails & { readonly: boolean; owner?: string; entries: ReadonlyArray<PlaylistEntry> }>;
+};
+
+/** Missing and deleted playlists have a null view. Song rows may be missing and have no ordering guarantee. */
+export type PlaylistDetail = { readonly playlist: PlaylistView | null; readonly songs: ReadonlyArray<LibrarySong> };

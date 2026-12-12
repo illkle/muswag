@@ -2,22 +2,17 @@
 // formats: the round trip until the renderer holds row objects, and the longest stall of main's and of
 // the renderer's event loop meanwhile. Every request reads the rows from SQLite again, as the app would.
 //
+//   pnpm --filter @muswag/model build
 //   pnpm exec electron scripts/ipc-benchmark.mjs <library.db> [sizes] [formats]
 //
 // The library files of `packages/tests`' songs benchmark have enough songs for every size.
+import { LIBRARY_SONG_FIELDS } from "@muswag/model";
 import { app, BrowserWindow, ipcMain, MessageChannelMain, utilityProcess } from "electron";
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
-
-// `MAIN_ONLY_SONG_COLUMNS` of @muswag/model: the columns renderers never get.
-const OMITTED = new Set(
-  "isDir bitRate bookmarkPosition contentType coverArt created genre isVideo originalHeight originalWidth parent path size suffix transcodedContentType transcodedSuffix type bpm comment sortName musicBrainzId genres albumArtists displayAlbumArtist contributors displayComposer moods replayGain explicitStatus".split(
-    " ",
-  ),
-);
 
 const [file, sizesArgument, formatsArgument] = process.argv.slice(2).filter((argument) => !argument.startsWith("-") && argument !== ".");
 if (!file) {
@@ -30,9 +25,7 @@ const CHUNK = 10_000;
 
 // Shared by main and the utility process: the queries for each format.
 const sqlSource = String.raw`
-const columnsOf = (db, omitted) => db.prepare("PRAGMA table_info(songs)").all().map(({ name }) => name).filter((name) => !omitted.has(name));
-const queries = (db, omitted) => {
-  const columns = columnsOf(db, omitted);
+const queries = (db, columns) => {
   const list = columns.map((name) => '"' + name + '"').join(", ");
   const object = "json_object(" + columns.map((name) => "'" + name + "', " + (name === "artists" ? "json(\"artists\")" : '"' + name + '"')).join(", ") + ")";
   const order = " ORDER BY titleSortKey, id";
@@ -43,7 +36,7 @@ const queries = (db, omitted) => {
     // Plain columns, which the driver turns into objects itself.
     plainObjects: (count, after) => {
       const rows = after
-        ? db.prepare("SELECT " + list + " FROM songs WHERE (titleSortKey, id) > (?, ?)" + order + " LIMIT ?").all(after.titleSortKey, after.id, count)
+        ? db.prepare("SELECT " + list + " FROM songs WHERE (titleSortKey, id) > (SELECT titleSortKey, id FROM songs WHERE id = ?)" + order + " LIMIT ?").all(after, count)
         : db.prepare("SELECT " + list + " FROM songs" + order + " LIMIT ?").all(count);
       for (const row of rows) if (typeof row.artists === "string") row.artists = JSON.parse(row.artists);
       return rows;
@@ -63,7 +56,7 @@ const queries = (db, omitted) => {
 const { queries } = new Function(`${sqlSource}; return { queries };`)();
 
 const db = new DatabaseSync(file, { readOnly: true });
-const sql = queries(db, OMITTED);
+const sql = queries(db, LIBRARY_SONG_FIELDS);
 const available = db.prepare(`SELECT count(*) AS count FROM songs`).get().count;
 
 // The longest stall of main's event loop since `resetStall`.
@@ -99,7 +92,7 @@ writeFileSync(
   `import { DatabaseSync } from "node:sqlite";
 ${sqlSource}
 const db = new DatabaseSync(${JSON.stringify(file)}, { readOnly: true });
-const sql = queries(db, new Set(${JSON.stringify([...OMITTED])}));
+const sql = queries(db, ${JSON.stringify(LIBRARY_SONG_FIELDS)});
 process.parentPort.on("message", ({ ports: [port] }) => {
   port.on("message", ({ data: { id, count } }) => port.postMessage({ id, value: sql.json(count) }));
   port.start();
@@ -152,7 +145,8 @@ const load = {
     const rows = [];
     while (rows.length < count) {
       const last = rows.at(-1);
-      const chunk = await ipcRenderer.invoke("plain-objects", Math.min(${CHUNK}, count - rows.length), last && { titleSortKey: last.titleSortKey, id: last.id });
+      const chunk = await ipcRenderer.invoke("plain-objects", Math.min(${CHUNK}, count - rows.length), last?.id);
+      if (!chunk.length) throw new Error("Missing cursor song");
       for (const row of chunk) rows.push(row);
     }
     return rows;

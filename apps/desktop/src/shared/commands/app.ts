@@ -21,7 +21,6 @@ import {
   type PlaylistDetail,
   type AuthSnapshot,
   type PlaylistEntry,
-  type PlaylistRecord,
   type PlaylistSummary,
   type PlaylistConflict,
   type PlaylistSyncStatus,
@@ -140,7 +139,7 @@ export type AppCommandResults = {
   "playlists:conflicts": PlaylistConflict[];
   "playlists:songIds": string[];
   "playlists:get": PlaylistDetail;
-  "playlists:create": PlaylistRecord;
+  "playlists:create": { id: string };
   "playlists:updateDetails": void;
   "playlists:resolve": void;
   "playlists:addEntries": PlaylistEntry[];

@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 
-import { BackendLive, LibraryChanges, LibraryQueries, SessionManager, type CoverOwner, type Db } from "@muswag/backend";
+import { BackendLive, LibraryChanges, QueueRepository, PlaybackSources, SessionManager, type CoverOwner, type Db } from "@muswag/backend";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Cause, Effect, Exit, Layer, ManagedRuntime, Scope, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -61,7 +61,7 @@ const makeApp = (options: AppOptions) =>
     );
 
     const library: SourceDb = {
-      sourceWindow: (ref, at, size, songIds) => run(LibraryQueries.sourceWindow(ref, at, size, songIds)),
+      sourceWindow: (ref, at, size, songIds) => run(PlaybackSources.sourceWindow(ref, at, size, songIds)),
       songIds: () => readSongIds(options.songIdsWorkerPath, options.databasePath),
       subscribe: (listener) => changes.subscribe(listener),
     };
@@ -71,9 +71,9 @@ const makeApp = (options: AppOptions) =>
           player: options.player,
           library,
           tables: {
-            load: () => run(LibraryQueries.loadQueue),
-            write: (change) => run(LibraryQueries.writeQueue(change)),
-            clear: () => run(LibraryQueries.clearQueue),
+            load: () => run(QueueRepository.loadQueue),
+            write: (change) => run(QueueRepository.writeQueue(change)),
+            clear: () => run(QueueRepository.clearQueue),
           },
           onUnplayable: (tracks) => options.appState.set("unplayable", tracks),
         }),
@@ -110,7 +110,7 @@ const makeApp = (options: AppOptions) =>
       updates: options.updates,
       syncSettings: options.syncSettings,
       setTheme: options.setTheme,
-      songsByIds: (ids) => run(LibraryQueries.songsByIds(ids)),
+      songsByIds: (ids) => run(PlaybackSources.songsByIds(ids)),
       search: search.search,
     });
 

@@ -1,4 +1,4 @@
-import type { Album } from "@muswag/model";
+import type { LibraryAlbum as Album } from "@muswag/model";
 
 const releaseMonth = new Intl.DateTimeFormat("en", { month: "long", timeZone: "UTC" });
 

@@ -16,5 +16,48 @@
   },
   "env": {
     "builtin": true
-  }
+  },
+  "overrides": [
+    {
+      "files": ["**/renderer/**/*.{ts,tsx}"],
+      "excludeFiles": ["**/*.test.{ts,tsx}"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@muswag/model",
+                "importNames": [
+                  "Song",
+                  "Album",
+                  "Artist",
+                  "PlaylistRow",
+                  "PlaylistRecord",
+                  "QueueItemRow",
+                  "QueueStateRow",
+                  "PlaybackItem",
+                  "NowPlaying",
+                  "SourceItem",
+                  "SourceWindow",
+                  "albums",
+                  "artists",
+                  "songs",
+                  "playlists",
+                  "playlistOperations",
+                  "playlistAttempts",
+                  "queueItems",
+                  "queueState",
+                  "queueResume",
+                  "syncState",
+                  "credentials"
+                ],
+                "message": "Use renderer-facing library or queue views. Database records stay in main."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
 }

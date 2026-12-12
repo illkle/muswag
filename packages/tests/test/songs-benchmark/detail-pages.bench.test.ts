@@ -1,7 +1,7 @@
 // oxlint-disable vitest/expect-expect -- a benchmark reports what it measures rather than asserting it
 import { performance } from "node:perf_hooks";
 
-import { LibraryQueries } from "@muswag/backend";
+import { SongQueries, AlbumQueries, ArtistQueries } from "@muswag/backend";
 import { describe, it } from "vitest";
 
 import { median, openLibrary, recorder, SIZES, type Library } from "./harness.js";
@@ -32,21 +32,21 @@ describe("detail pages", () => {
     const library = await openLibrary(size);
 
     const albumIds = await sampleAlbums(library);
-    const album = await timed(library, albumIds, (id) => library.run(LibraryQueries.album(id)));
+    const album = await timed(library, albumIds, (id) => library.run(AlbumQueries.album(id)));
     record(size, "album page", album.ms);
     record(size, "  copied per album", album.kb, "KB");
 
     const artists = (await library.query<{ artistId: string }>(`SELECT artistId FROM albums WHERE artistId IS NOT NULL GROUP BY artistId ORDER BY count(*) DESC LIMIT 10`)).map(
       ({ artistId }) => artistId,
     );
-    const discography = await timed(library, artists, (id) => library.run(LibraryQueries.discography(id)));
+    const discography = await timed(library, artists, (id) => library.run(ArtistQueries.discography(id)));
     record(size, "artist's albums and songs (most albums)", discography.ms);
     record(size, "  copied per artist", discography.kb, "KB");
-    record(size, "artist page (most albums)", (await timed(library, artists, (id) => library.run(LibraryQueries.artist(id)))).ms);
+    record(size, "artist page (most albums)", (await timed(library, artists, (id) => library.run(ArtistQueries.artist(id)))).ms);
 
     for (const length of [1_000, 5_000]) {
       const ids = (await library.query<{ id: string }>(`SELECT id FROM songs ORDER BY random() LIMIT ?`, [length])).map(({ id }) => id);
-      record(size, `playlist of ${length} songs`, (await timed(library, [ids, ids, ids], (songIds) => library.run(LibraryQueries.librarySongsByIds(songIds)))).ms);
+      record(size, `playlist of ${length} songs`, (await timed(library, [ids, ids, ids], (songIds) => library.run(SongQueries.librarySongsByIds(songIds)))).ms);
     }
 
     await library.dispose();

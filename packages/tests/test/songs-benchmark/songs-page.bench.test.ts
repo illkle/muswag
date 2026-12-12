@@ -1,7 +1,7 @@
 // oxlint-disable vitest/expect-expect -- a benchmark reports what it measures rather than asserting it
 import { performance } from "node:perf_hooks";
 
-import { LibraryQueries } from "@muswag/backend";
+import { SongQueries } from "@muswag/backend";
 import type { LibrarySort, SongPageRequest } from "@muswag/model";
 import { describe, it } from "vitest";
 
@@ -31,7 +31,7 @@ describe("songs page", () => {
 
   it.each(SIZES)("%i songs", async (size) => {
     const library = await openLibrary(size);
-    const page = (sort: LibrarySort, request: SongPageRequest, withTotal = false) => library.run(LibraryQueries.songPage(sort, request, withTotal));
+    const page = (sort: LibrarySort, request: SongPageRequest, withTotal = false) => library.run(SongQueries.songPage(sort, request, withTotal));
 
     for (const sort of SORTS) {
       record(size, `${sort}: first open (page + count)`, await timed(library, () => page(sort, { offset: 0, limit: PAGE }, true)));
@@ -42,11 +42,11 @@ describe("songs page", () => {
       record(size, `${sort}: page after a page, middle`, await timed(library, () => page(sort, { after: middle!.songs.at(-1)!.id, limit: PAGE })));
       record(size, `${sort}: page after a page, end`, await timed(library, () => page(sort, { after: end!.songs.at(-1)!.id, limit: PAGE })));
       record(size, `${sort}: page before a page, end`, await timed(library, () => page(sort, { before: end!.songs[0]!.id, limit: PAGE })));
-      record(size, `${sort}: jump to typed "m"`, await timed(library, () => library.run(LibraryQueries.songPosition(sort, "m"))));
+      record(size, `${sort}: jump to typed "m"`, await timed(library, () => library.run(SongQueries.songPosition(sort, "m"))));
     }
 
     library.resetStats();
-    record(size, "title: ids of everything selected", await timed(library, () => library.run(LibraryQueries.songIds("title", [{ start: 0, end: size }])), 3));
+    record(size, "title: ids of everything selected", await timed(library, () => library.run(SongQueries.songIds("title", [{ start: 0, end: size }])), 3));
     record(size, "  IPC: bytes", library.stats.bytes / 3 / 1024 / 1024, "MB");
 
     await library.dispose();

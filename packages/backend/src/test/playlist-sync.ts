@@ -14,7 +14,7 @@ import {
 import { Clock, Effect, Layer, ManagedRuntime, Stream } from "effect";
 
 import { SubsonicAPI, type SubsonicApiService } from "../api/subsonic-api.js";
-import { LibraryQueries } from "../library/queries.js";
+import { PlaylistQueries } from "../playlists/queries.js";
 import { DatabaseLive, Db, write } from "../db/database.js";
 import { rowOf, seed, TestDatabase } from "./index.js";
 import { PlaylistCommands, PlaylistEdits } from "../playlists/commands.js";
@@ -148,7 +148,7 @@ export async function createDb(records: PlaylistRecord[] = [], filename?: string
   if (records.length > 0) await run(seed({ playlists: records }));
   return {
     runtime,
-    conflicts: () => run(LibraryQueries.playlistConflicts()),
+    conflicts: () => run(PlaylistQueries.playlistConflicts()),
     resolve: (id: string, revision: number, choice: PlaylistResolution) => run(commands.resolve(id, revision, choice)),
     create: (input: CreatePlaylistInput) => run(commands.create(input)),
     rename: (id: string, name: string) => run(commands.rename(id, name)),

@@ -46,7 +46,7 @@ export async function openLibrary(songCount: number) {
   /** Runs `statement` through `LibraryChanges.write`, so its changes are announced the way the app's are. */
   const exec = (statement: string, params: ReadonlyArray<unknown> = []) => runtime.runPromise(changes.write(sql.unsafe(statement, params)));
   const query = <Row extends object>(statement: string, params: ReadonlyArray<unknown> = []) => runtime.runPromise(sql.unsafe<Row>(statement, params));
-  /** Runs one of main's own reads, such as `LibraryQueries.songPage`, counting it as a request. */
+  /** Runs one of main's own reads, such as `SongQueries.songPage`, counting it as a request. */
   const run = async <A, E>(effect: Effect.Effect<A, E, Layer.Success<ReturnType<typeof DatabaseLive>>>) => {
     stats.requests++;
     const started = performance.now();

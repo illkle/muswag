@@ -6,6 +6,7 @@ export * from "./playlists/types.js";
 export * from "./player-queue.js";
 export * from "./library-order.js";
 export * from "./library-pages.js";
+export * from "./library-views.js";
 export * from "./api/subsonic-api-schema.js";
 export * from "./db/rows.js";
 export * from "./search.js";

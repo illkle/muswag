@@ -50,6 +50,25 @@ describe("LibraryChanges", () => {
     }).pipe(Effect.provide(TestDatabase())),
   );
 
+  it.effect("announces changes to private sort keys that move page boundaries", () =>
+    Effect.gen(function* () {
+      const db = yield* Db;
+      yield* write(db.insert(songs).values(toSongRow(apiSong("song", "album"))));
+      yield* write(db.insert(albums).values(toAlbumRow(apiAlbum("album"))));
+      const writes = yield* announced(
+        Effect.gen(function* () {
+          yield* write(db.update(songs).set({ path: "new.flac" }));
+          yield* write(db.update(songs).set({ titleSortKey: "new" }));
+          yield* write(db.update(songs).set({ albumOrderKey: "new" }));
+          yield* write(db.update(songs).set({ artistOrderKey: "new" }));
+          yield* write(db.update(albums).set({ artistSortKey: "new" }));
+          yield* write(db.update(albums).set({ created: "2017-01-01" }));
+        }),
+      );
+      expect(writes.map(short)).toEqual([["changed songs:song"], ["changed songs:song"], ["changed songs:song"], ["changed albums:album"], ["changed albums:album"]]);
+    }).pipe(Effect.provide(TestDatabase())),
+  );
+
   it.effect("announces a key that changed as the old one deleted and the new one changed", () =>
     Effect.gen(function* () {
       const db = yield* Db;
