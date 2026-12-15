@@ -89,7 +89,8 @@ impl Library {
     }
 }
 fn clear(db: &Connection) -> Result<()> {
-    db.execute_batch("DELETE FROM songs; DELETE FROM albums; DELETE FROM artists; DELETE FROM playlists; DELETE FROM state; DELETE FROM edits;")?;
+    crate::catalog::clear_catalog(db)?;
+    db.execute_batch("DELETE FROM playlists; DELETE FROM state; DELETE FROM edits;")?;
     Ok(())
 }
 fn read_auth(db: &Connection) -> Result<Option<Credentials>> {

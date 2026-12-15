@@ -16,6 +16,11 @@ use std::{
 };
 
 pub type Priority = Arc<AtomicU64>;
+
+pub struct Cached<I> {
+    pub image: I,
+    pub last_seen: std::cell::Cell<u64>,
+}
 pub struct Job {
     pub client: Client,
     pub art: Art,
@@ -103,22 +108,26 @@ fn newest(queue: &mut Vec<Job>) -> Option<Job> {
 pub fn start(dir: PathBuf, events: Sender<Event>) -> Sender<Job> {
     let (disk, reads) = async_channel::unbounded::<Job>();
     let pending = Arc::new(Mutex::new(Vec::<Job>::new()));
-    let (wake, jobs) = async_channel::bounded::<()>(64);
+    // Bound the wake-ups, not the visible set. Each worker drains jobs until
+    // the queue is empty, so a large viewport never has to resubmit a miss.
+    let (wake, jobs) = async_channel::bounded::<()>(6);
     for _ in 0..6 {
         let (jobs, pending, events, dir) =
             (jobs.clone(), pending.clone(), events.clone(), dir.clone());
         thread::spawn(move || {
             while jobs.recv_blocking().is_ok() {
-                let Some(job) = newest(&mut pending.lock().unwrap()) else {
-                    continue;
-                };
-                if job.priority.load(Ordering::Relaxed) == 0 {
-                    let _ = events.try_send(Event::Skipped(job.art));
-                    continue;
-                }
-                let image = job.fetch(&dir).map(bgra);
-                if events.try_send(Event::Image(job.art, image)).is_err() {
-                    break;
+                loop {
+                    let Some(job) = newest(&mut pending.lock().unwrap()) else {
+                        break;
+                    };
+                    if job.priority.load(Ordering::Relaxed) == 0 {
+                        let _ = events.try_send(Event::Skipped(job.art));
+                        continue;
+                    }
+                    let image = job.fetch(&dir).map(bgra);
+                    if events.try_send(Event::Image(job.art, image)).is_err() {
+                        return;
+                    }
                 }
             }
         });
@@ -139,18 +148,18 @@ pub fn start(dir: PathBuf, events: Sender<Event>) -> Sender<Job> {
                 continue;
             }
             let mut queue = pending.lock().unwrap();
-            queue.push(job);
-            if queue.len() > 64 {
-                let oldest = queue
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, j)| j.priority.load(Ordering::Relaxed))
-                    .unwrap()
-                    .0;
-                let _ = events.try_send(Event::Skipped(queue.remove(oldest).art));
-            } else {
-                let _ = wake.try_send(());
+            if queue.len() >= 64 {
+                queue.retain(|pending| {
+                    if pending.priority.load(Ordering::Relaxed) == 0 {
+                        let _ = events.try_send(Event::Skipped(pending.art.clone()));
+                        false
+                    } else {
+                        true
+                    }
+                });
             }
+            queue.push(job);
+            let _ = wake.try_send(());
         }
     });
     disk
@@ -225,13 +234,20 @@ mod tests {
             assert!(Instant::now() < deadline, "downloads never started");
             thread::sleep(Duration::from_millis(5));
         }
+        // Fill more than the old pending limit. All requests are still visible.
+        for i in 6..110 {
+            jobs.try_send(job(&server, &i.to_string())).unwrap();
+        }
         let hit = job(&server, "local");
         save(&RgbaImage::new(96, 96), &hit.file(dir.path(), 96));
         jobs.try_send(hit).unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            if let Ok(Event::Image(art, Some(_))) = rx.try_recv() {
-                assert_eq!(art.id, "local");
+            if let Ok(event) = rx.try_recv() {
+                assert!(
+                    matches!(event,Event::Image(art,Some(_)) if art.id=="local"),
+                    "visible request was evicted"
+                );
                 break;
             }
             assert!(Instant::now() < deadline, "cache blocked on network");

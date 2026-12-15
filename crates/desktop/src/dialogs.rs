@@ -23,6 +23,7 @@ pub struct Form {
     pub public: bool,
     pub unit: usize,
     pub choosing_unit: bool,
+    original: Option<Playlist>,
 }
 pub const SYNC_UNITS: [(&str, u64); 4] =
     [("minute", 1), ("hour", 60), ("day", 1440), ("week", 10080)];
@@ -46,11 +47,11 @@ impl<I> Model<I> {
         }
         true
     }
-    fn current_playlist(&self) -> Option<Playlist> {
+    fn current_playlist(&self) -> Option<&Playlist> {
         let View::Playlist { id, .. } = &self.view else {
             return None;
         };
-        self.entries.iter().find(|p| p.id == *id).cloned()
+        self.entries.iter().find(|p| p.id == *id)
     }
     fn change(&mut self, base: Option<Playlist>, local: Option<Playlist>) {
         if !self.progress.is_empty() {
@@ -63,6 +64,7 @@ impl<I> Model<I> {
             attempted: false,
         }));
         self.dialog = None;
+        self.form = Form::default();
     }
     pub(super) fn dialog_action(&mut self, a: A) {
         use Dialog::*;
@@ -113,23 +115,35 @@ impl<I> Model<I> {
                 };
                 self.dialog = Some(Login);
             }
-            A::Create | A::Edit => {
-                let editing = matches!(a, A::Edit);
-                let current = if editing {
-                    self.current_playlist().unwrap_or_default()
+            A::Create | A::Edit | A::Delete => {
+                let dialog = match a {
+                    A::Create => Create,
+                    A::Edit => Edit,
+                    _ => Delete,
+                };
+                let original = if dialog == Create {
+                    None
                 } else {
-                    Playlist::default()
+                    let Some(current) = self.current_playlist() else {
+                        self.error = "Playlist no longer available".into();
+                        return;
+                    };
+                    Some(current.clone())
                 };
-                self.form = Form {
-                    public: current.public,
-                    fields: vec![("Name", current.name), ("Description", current.comment)],
-                    ..Default::default()
-                };
-                self.dialog = Some(if editing { Edit } else { Create });
-            }
-            A::Delete => {
-                self.form = Form::default();
-                self.dialog = Some(Delete);
+                let mut form = Form::default();
+                if dialog != Delete {
+                    let current = original.as_ref();
+                    form.public = current.is_some_and(|p| p.public);
+                    let name = current.map_or("", |p| p.name.as_str());
+                    let comment = current.map_or("", |p| p.comment.as_str());
+                    form.fields = vec![
+                        ("Name", name.to_owned()),
+                        ("Description", comment.to_owned()),
+                    ];
+                }
+                form.original = original;
+                self.form = form;
+                self.dialog = Some(dialog);
             }
             A::Logout => {
                 self.form = Form::default();
@@ -149,8 +163,8 @@ impl<I> Model<I> {
                         }
                     } else {
                         self.prefs.audio_device = self.form.fields[0].1.trim().to_owned();
+                        self.save_preferences();
                     }
-                    self.save_preferences();
                     self.form = Form::default();
                     self.dialog = None;
                 }
@@ -170,17 +184,20 @@ impl<I> Model<I> {
                         Err(e) => self.error = e.to_string(),
                     }
                 }
+                Some(Edit | Delete)
+                    if self.form.original.is_none()
+                        || self.form.original.as_ref() != self.current_playlist() =>
+                {
+                    self.error =
+                        "This playlist changed. Reopen it to review the latest version.".into();
+                }
                 Some(Create | Edit) => {
                     let f = &self.form.fields;
                     if f[0].1.trim().is_empty() {
                         self.error = "Enter a playlist name".into();
                         return;
                     }
-                    let base = if self.dialog == Some(Edit) {
-                        self.current_playlist()
-                    } else {
-                        None
-                    };
+                    let base = self.form.original.clone();
                     let mut p = base.clone().unwrap_or_else(|| Playlist {
                         id: format!("local-{:032x}", rand::random::<u128>()),
                         ..Default::default()
@@ -190,16 +207,12 @@ impl<I> Model<I> {
                     p.public = self.form.public;
                     self.change(base, Some(p));
                 }
-                Some(Delete) => {
-                    if let Some(p) = self.current_playlist() {
-                        self.change(Some(p), None)
-                    }
-                }
+                Some(Delete) => self.change(self.form.original.clone(), None),
                 Some(Logout) => self.send(Request::Logout),
                 _ => self.dialog = None,
             },
             A::MoveSongs(_) | A::RemoveSongs => {
-                if let Some(base) = self.current_playlist() {
+                if let Some(base) = self.current_playlist().cloned() {
                     let mut local = base.clone();
                     if self.total != local.songs.len() {
                         self.error =

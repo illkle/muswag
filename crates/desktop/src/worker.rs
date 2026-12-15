@@ -36,11 +36,13 @@ pub struct Transport {
 }
 pub enum Event {
     Engine(Option<Result<engine::Engine>>),
+    EnginePath(String),
     SyncedAt(u64),
     Preferences(Preferences),
     Session(String, String),
     Volume(u8, bool),
     Library(Vec<Playlist>, Vec<Item>, Vec<Change>),
+    Playlists(Vec<Playlist>, Vec<Change>),
     Results(String, Vec<Hit>),
     Status(String),
     Page(u64, usize, Box<Page>),
@@ -96,6 +98,17 @@ pub struct Worker {
     pub requests: Sender<Request>,
     join: Option<thread::JoinHandle<()>>,
 }
+#[cfg(test)]
+pub fn test_worker() -> (Worker, Receiver<Request>) {
+    let (requests, rx) = unbounded();
+    (
+        Worker {
+            requests,
+            join: None,
+        },
+        rx,
+    )
+}
 impl Drop for Worker {
     fn drop(&mut self) {
         let _ = self.requests.try_send(Request::Shutdown);
@@ -142,27 +155,7 @@ fn run(events: Sender<Event>, tx: Sender<Request>, work: Receiver<Request>) -> R
     lock.try_lock()
         .context("Muswag is already running with this library")?;
     let images = covers::start(root.join("covers"), events.clone());
-    let mut state = State {
-        db,
-        events,
-        tx,
-        images,
-        client: None,
-        queue: Queue::default(),
-        engine: None,
-        probe: 0,
-        player: None,
-        prefetched: None,
-        playing: false,
-        volume: 70,
-        muted: false,
-        position: 0.,
-        last_save: Instant::now(),
-        session: 0,
-        busy: false,
-        prefs: Preferences::default(),
-        last_sync: 0,
-    };
+    let mut state = State::new(db, events, tx, images);
     state.restore()?;
     state.handle(Request::Discover(None))?;
     let timer = state.tx.downgrade();
@@ -209,6 +202,34 @@ struct State {
     last_sync: u64,
 }
 impl State {
+    fn new(
+        db: Library,
+        events: Sender<Event>,
+        tx: Sender<Request>,
+        images: Sender<covers::Job>,
+    ) -> Self {
+        Self {
+            db,
+            events,
+            tx,
+            images,
+            client: None,
+            queue: Queue::default(),
+            engine: None,
+            probe: 0,
+            player: None,
+            prefetched: None,
+            playing: false,
+            volume: 70,
+            muted: false,
+            position: 0.,
+            last_save: Instant::now(),
+            session: 0,
+            busy: false,
+            prefs: Preferences::default(),
+            last_sync: 0,
+        }
+    }
     fn emit(&self, e: Event) {
         let _ = self.events.try_send(e);
     }
@@ -221,7 +242,11 @@ impl State {
         self.playing = false;
         self.session += 1;
         self.client = self.db.credentials()?.map(Client::new).transpose()?;
-        let prefs: Preferences = self.db.load("preferences")?;
+        let mut prefs: Preferences = self.db.load("preferences")?;
+        if self.client.is_some() && self.engine.is_some() && !prefs.setup_done {
+            prefs.setup_done = true;
+            self.db.save("preferences", &prefs)?;
+        }
         self.last_sync = self.db.load("synced_at")?;
         self.emit(Event::SyncedAt(self.last_sync));
         self.prefs = prefs.clone();
@@ -240,9 +265,7 @@ impl State {
         self.emit(Event::AlbumArt(self.db.album_art()?));
         self.library()?;
         self.transport()?;
-        if self.client.is_some()
-            && (self.last_sync == 0 || self.prefs.interval == 0 || self.sync_due()?)
-        {
+        if self.client.is_some() && (self.last_sync == 0 || self.sync_due()?) {
             self.sync()?
         }
         Ok(())
@@ -261,11 +284,16 @@ impl State {
         ));
         Ok(())
     }
+    fn playlists(&self) -> Result<()> {
+        self.emit(Event::Playlists(self.db.playlists()?, self.db.pending()?));
+        Ok(())
+    }
     fn sync_due(&self) -> Result<bool> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
-        Ok(now.saturating_sub(self.last_sync) / 60 >= self.prefs.interval)
+        Ok(self.prefs.interval > 0
+            && now.saturating_sub(self.last_sync) / 60 >= self.prefs.interval)
     }
     fn sync(&mut self) -> Result<()> {
         if self.busy {
@@ -301,7 +329,7 @@ impl State {
         let id = change.id().to_owned();
         change.attempted = true;
         self.db.stage(&change)?;
-        self.library()?;
+        self.playlists()?;
         self.busy = true;
         self.emit(Event::Status("Saving playlist…".into()));
         let tx = self.tx.clone();
@@ -405,12 +433,25 @@ impl State {
                 } else {
                     self.engine = None;
                 }
-                self.emit(Event::Engine(Some(result)));
-                if let Some(path) = choice {
+                // Persist a successful probe before the window can react to it.
+                let ready = self.client.is_some() && self.engine.is_some();
+                let mut path_changed = false;
+                if choice.is_some() || (ready && !self.prefs.setup_done) {
                     let mut p = self.prefs.clone();
-                    p.mpv_path = path;
-                    self.emit(Event::Preferences(p.clone()));
-                    self.handle(Request::Preferences(p))?;
+                    p.setup_done |= ready;
+                    if let Some(path) = choice {
+                        p.mpv_path = path;
+                    }
+                    self.db.save("preferences", &p)?;
+                    path_changed = p.mpv_path != self.prefs.mpv_path;
+                    self.prefs = p;
+                    if path_changed {
+                        self.emit(Event::EnginePath(self.prefs.mpv_path.clone()));
+                    }
+                }
+                self.emit(Event::Engine(Some(result)));
+                if path_changed {
+                    self.restart_player()?;
                 }
             }
             Request::AlbumSelection(order, ranges, playlist) => {
@@ -418,7 +459,7 @@ impl State {
                 for range in ranges {
                     let albums = self.db.albums(&order, range.start as usize, range.len())?.0;
                     for album in albums {
-                        ids.extend(self.db.album(&album.id)?.1.into_iter().map(|s| s.id));
+                        ids.extend(self.db.album_song_ids(&album.id)?);
                     }
                 }
                 if let Some(id) = playlist {
@@ -428,30 +469,27 @@ impl State {
                 }
             }
             Request::AddAlbum(album, playlist) => {
-                let ids = self.db.album(&album)?.1.into_iter().map(|s| s.id).collect();
+                let ids = self.db.album_song_ids(&album)?;
                 if let Some(id) = playlist {
                     self.append(id, ids)?;
                 } else {
                     self.control(Control::Enqueue(ids))?;
                 }
             }
-            Request::Preferences(p) => {
-                let reset =
-                    self.prefs.audio_device != p.audio_device || self.prefs.mpv_path != p.mpv_path;
+            Request::Preferences(mut p) => {
+                // A theme or layout change may have crossed a probe in flight.
+                // Only discovery writes the validated player path.
+                p.mpv_path.clone_from(&self.prefs.mpv_path);
+                p.setup_done |= self.prefs.setup_done;
+                let reset = self.prefs.audio_device != p.audio_device;
                 self.db.save("preferences", &p)?;
                 self.prefs = p;
-                if reset && self.player.is_some() {
-                    self.session += 1;
-                    self.player = None;
-                    self.prefetched = None;
-                    if self.playing {
-                        self.play()?;
-                        self.prefetch()?
-                    }
+                if reset {
+                    self.restart_player()?;
                 }
             }
             Request::AutoSync => {
-                if self.client.is_some() && self.prefs.interval > 0 && self.sync_due()? {
+                if self.client.is_some() && self.sync_due()? {
                     self.sync()?
                 }
             }
@@ -512,7 +550,7 @@ impl State {
                 self.busy = false;
                 self.emit(Event::Status(String::new()));
                 self.db.resolve(&id, &result?)?;
-                self.library()?;
+                self.playlists()?;
             }
             Request::Discard(id) => self.review(id, false)?,
             Request::Retry(id) => self.review(id, true)?,
@@ -589,7 +627,7 @@ impl State {
                 let songs = self.db.artist(id)?;
                 for (i, s) in songs.iter().enumerate() {
                     if (i == 0 || s.album_id != songs[i - 1].album_id)
-                        && let (Some(a), _) = self.db.album(&s.album_id)?
+                        && let Some(a) = self.db.album_info(&s.album_id)?
                     {
                         let mut item = Item::from(&a);
                         item.release_info = metadata(&a);
@@ -688,6 +726,17 @@ impl State {
         }
         Ok(())
     }
+    fn restart_player(&mut self) -> Result<()> {
+        if self.player.take().is_some() {
+            self.session += 1;
+            self.prefetched = None;
+            if self.playing {
+                self.play()?;
+                self.prefetch()?;
+            }
+        }
+        Ok(())
+    }
     fn play(&mut self) -> Result<()> {
         self.prefetched = None;
         self.playing = false;
@@ -768,6 +817,8 @@ impl State {
                         SongOrder::parse(&sort),
                         std::iter::once(0..u32::MAX).collect(),
                     )?
+                } else if let View::Album { id, .. } = v {
+                    self.db.album_song_ids(&id)?
                 } else {
                     self.page(&v, 0, "")?
                         .rows
@@ -789,8 +840,13 @@ impl State {
                 } else if let Some(p) = &mut self.player {
                     p.pause(self.playing)?;
                     self.playing = !self.playing;
+                    self.emit(Event::Player(Update::Pause(!self.playing)));
+                    return Ok(());
                 } else {
-                    self.play()?
+                    self.play()?;
+                    self.prefetch()?;
+                    self.emit(Event::Player(Update::Pause(false)));
+                    return Ok(());
                 }
             }
             Next => {
@@ -805,14 +861,28 @@ impl State {
                 load = true
             }
             Select(key) => {
-                self.queue.select(key);
+                if self
+                    .queue
+                    .current
+                    .as_ref()
+                    .is_some_and(|item| item.key == key)
+                {
+                    return self.control(Seek(0.));
+                }
+                if !self.queue.select(key) {
+                    return Ok(());
+                }
                 load = true
             }
             Seek(seconds) => {
-                self.position = seconds;
                 if let Some(p) = &mut self.player {
                     p.seek(seconds)?
                 }
+                self.position = seconds;
+                self.db.save("position", &seconds)?;
+                self.last_save = Instant::now();
+                self.emit(Event::Player(Update::Position(seconds)));
+                return Ok(());
             }
             Volume(n, muted) => {
                 self.volume = n;
@@ -850,4 +920,67 @@ fn metadata(a: &Record) -> String {
     .filter(|s| !s.is_empty())
     .collect::<Vec<_>>()
     .join(" • ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn state(dir: &std::path::Path) -> Result<(State, Receiver<Event>)> {
+        let db = Library::open(dir, None)?;
+        let (events, rx) = unbounded();
+        Ok((State::new(db, events, unbounded().0, unbounded().0), rx))
+    }
+    #[test]
+    fn manual_mpv_choice_survives_a_stale_preferences_write_and_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut s, events) = state(dir.path())?;
+        let auth = Credentials::new("http://127.0.0.1:1", "fixture", "fixture")?;
+        s.db.login(&auth)?;
+        let stale = Preferences {
+            interval: 0,
+            ..Default::default()
+        };
+        s.db.save("preferences", &stale)?;
+        // This profile has synced before and automatic refresh is off.
+        s.db.save("synced_at", &1_u64)?;
+        s.restore()?;
+        assert!(!s.busy);
+        while events.try_recv().is_ok() {}
+        let path = dir.path().join("mpv");
+        let choice = path.to_string_lossy().to_string();
+        let engine = engine::Engine {
+            path,
+            version: "0.42.0".into(),
+            source: "Chosen manually",
+        };
+        s.handle(Request::Discovered(0, Some(choice.clone()), Ok(engine)))?;
+        assert!(matches!(events.try_recv(),Ok(Event::EnginePath(p)) if p==choice));
+        assert!(matches!(events.try_recv(), Ok(Event::Engine(Some(Ok(_))))));
+        s.handle(Request::Preferences(Preferences {
+            queue_open: true,
+            ..stale
+        }))?;
+        drop(s);
+        let (mut restored, _) = state(dir.path())?;
+        restored.restore()?;
+        assert!(restored.prefs.setup_done && restored.prefs.queue_open);
+        assert_eq!(restored.prefs.mpv_path, choice);
+        assert!(!restored.busy);
+        Ok(())
+    }
+
+    #[test]
+    fn seeking_updates_only_the_position() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut s, events) = state(dir.path())?;
+        s.queue.start(vec!["track".into()], Some(0));
+        s.control(Control::Seek(7.5))?;
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Event::Player(Update::Position(7.5)))
+        ));
+        assert_eq!(s.db.load::<f64>("position")?, 7.5);
+        assert!(s.db.load::<Option<Queue>>("queue")?.is_none());
+        Ok(())
+    }
 }

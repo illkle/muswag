@@ -1158,7 +1158,9 @@ impl Music {
 impl Render for Music {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         theme::update(self.m.prefs.theme, w.appearance());
-        self.m.begin_frame();
+        self.m.begin_frame(|image| {
+            cx.drop_image(image, None);
+        });
         self.sync_widgets(w, cx);
         let l = self.m.layout(w.viewport_size().width.into());
         let albums = self.m.view == View::Albums;

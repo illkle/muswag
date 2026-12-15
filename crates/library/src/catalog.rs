@@ -117,11 +117,19 @@ fn replace_playlists(db: &Connection, playlists: &[Playlist]) -> Result<()> {
     }
     Ok(())
 }
+// Removing songs one by one would scan credits for every cascading
+// delete. Both callers replace the entire catalog in a transaction.
+pub(crate) fn clear_catalog(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "DELETE FROM credits; DELETE FROM songs; DELETE FROM albums; DELETE FROM artists;",
+    )?;
+    Ok(())
+}
 impl Library {
     /// A failed or partial download must not empty the offline library.
     pub fn replace(&mut self, catalog: &Snapshot) -> Result<()> {
         let tx = self.db.transaction()?;
-        tx.execute_batch("DELETE FROM songs; DELETE FROM albums; DELETE FROM artists;")?;
+        clear_catalog(&tx)?;
         {
             let mut add = tx.prepare("INSERT INTO songs VALUES(?,?,?,?,?,?,?,?,?)")?;
             let mut credit = tx.prepare("INSERT OR IGNORE INTO credits VALUES(?,?)")?;
@@ -151,24 +159,22 @@ impl Library {
                 }
             }
         }
-        for a in &catalog.albums {
-            tx.execute(
-                "INSERT INTO albums VALUES(?,?,?,?,?,?)",
-                params![
+        {
+            let mut album = tx.prepare("INSERT INTO albums VALUES(?,?,?,?,?,?)")?;
+            for a in &catalog.albums {
+                album.execute(params![
                     a.id,
                     serde_json::to_string(a)?,
                     a.artist_id,
                     sort_key(&a.artist),
                     a.release,
                     a.added
-                ],
-            )?;
-        }
-        for a in &catalog.artists {
-            tx.execute(
-                "INSERT OR REPLACE INTO artists VALUES(?,?,?)",
-                params![a.id, serde_json::to_string(a)?, sort_key(&a.title)],
-            )?;
+                ])?;
+            }
+            let mut artist = tx.prepare("INSERT OR REPLACE INTO artists VALUES(?,?,?)")?;
+            for a in &catalog.artists {
+                artist.execute(params![a.id, serde_json::to_string(a)?, sort_key(&a.title)])?;
+            }
         }
         replace_playlists(&tx, &catalog.playlists)?;
         tx.commit()?;
@@ -206,9 +212,20 @@ impl Library {
     pub fn artists(&self) -> Result<Vec<Record>> {
         read(&self.db, "SELECT id,data FROM artists ORDER BY name,id", [])
     }
+    pub fn album_info(&self, id: &str) -> Result<Option<Record>> {
+        Ok(read(&self.db, "SELECT id,data FROM albums WHERE id=?", [id])?.pop())
+    }
+    pub fn album_song_ids(&self, id: &str) -> Result<Vec<String>> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT id FROM songs WHERE album=? ORDER BY disc,track,id")?;
+        Ok(query
+            .query_map([id], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
     pub fn album(&self, id: &str) -> Result<(Option<Record>, Vec<Record>)> {
         Ok((
-            read(&self.db, "SELECT id,data FROM albums WHERE id=?", [id])?.pop(),
+            self.album_info(id)?,
             read(
                 &self.db,
                 "SELECT id,data FROM songs WHERE album=? ORDER BY disc,track,id",
@@ -378,6 +395,7 @@ mod tests {
         let song = Record {
             id: "s".into(),
             title: "Élan".into(),
+            credits: vec!["guest".into()],
             artist: "First".into(),
             ..Default::default()
         };
@@ -390,8 +408,10 @@ mod tests {
         data.songs.push(song);
         assert!(db.replace(&data).is_err());
         assert_eq!(db.search("eln")?.len(), 1);
+        assert_eq!(db.artist("guest")?.len(), 1);
         db.replace(&Snapshot::default())?;
         assert!(db.search("elan")?.is_empty());
+        assert!(db.artist("guest")?.is_empty());
         data.songs.pop();
         db.replace(&data)?;
         assert!(!db.search("elan")?.is_empty());

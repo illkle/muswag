@@ -108,24 +108,48 @@ impl Queue {
             self.current = Some(self.source[self.order[self.cursor - 1]].clone());
         }
     }
-    pub fn select(&mut self, key: u64) {
-        if let Some(i) = self.manual.iter().position(|i| i.key == key) {
-            if let Some(old) = self.current.take() {
-                self.history.push(old)
-            }
-            self.current = self.manual.remove(i);
-        } else if let Some(i) = self.order.iter().position(|&i| self.source[i].key == key) {
-            if let Some(old) = self.current.take() {
-                self.history.push(old)
-            }
-            self.current = Some(self.source[self.order[i]].clone());
-            self.cursor = i + 1;
+    /// Only pending occurrences are selectable. Clicking the current row or
+    /// receiving a stale click after playback advanced must not duplicate it.
+    pub fn select(&mut self, key: u64) -> bool {
+        if self.current.as_ref().is_some_and(|item| item.key == key) {
+            return false;
         }
+        let next = if let Some(i) = self.manual.iter().position(|i| i.key == key) {
+            self.manual.remove(i).unwrap()
+        } else if let Some(offset) = self.order[self.cursor..]
+            .iter()
+            .position(|&i| self.source[i].key == key)
+        {
+            let i = self.cursor + offset;
+            self.cursor = i + 1;
+            self.source[self.order[i]].clone()
+        } else {
+            return false;
+        };
+        if let Some(old) = self.current.replace(next) {
+            self.history.push(old);
+        }
+        true
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selecting_current_or_consumed_rows_cannot_duplicate_history() {
+        let mut queue = Queue::default();
+        queue.start(vec!["A".into(), "B".into(), "C".into()], Some(0));
+        let a = queue.current.as_ref().unwrap().key;
+        assert!(!queue.select(a));
+        queue.previous();
+        queue.advance();
+        assert_eq!(queue.current.as_ref().unwrap().id, "B");
+        assert!(!queue.select(a));
+        let c = queue.upcoming().next().unwrap().key;
+        assert!(queue.select(c));
+        assert_eq!(queue.current.as_ref().unwrap().id, "C");
+        assert!(queue.upcoming().next().is_none());
+    }
     #[test]
     fn manual_duplicates_and_source_survive_restart() {
         let mut q = Queue::default();

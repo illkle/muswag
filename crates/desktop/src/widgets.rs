@@ -160,6 +160,19 @@ impl Music {
     }
 
     pub fn keys(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Ctx) {
+        // IMEs use Enter, Escape, Tab and arrows to operate the candidate menu.
+        if self
+            .ui
+            .fields
+            .iter()
+            .chain(std::iter::once(&self.ui.search))
+            .any(|field| field.focus_handle(cx).is_focused(w) && field.read(cx).is_composing())
+            || self.ui.description.as_ref().is_some_and(|field| {
+                field.focus_handle(cx).is_focused(w) && field.read(cx).is_composing()
+            })
+        {
+            return;
+        }
         let k = &e.keystroke;
         let cmd = k.modifiers.platform || k.modifiers.control;
         let key = match k.key.as_str() {
