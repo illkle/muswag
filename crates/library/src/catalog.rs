@@ -125,6 +125,15 @@ pub(crate) fn clear_catalog(db: &Connection) -> Result<()> {
     )?;
     Ok(())
 }
+/// Positions in the original playlist, including repeated occurrences but
+/// excluding missing songs. Only the visible page needs full track records.
+#[derive(Default)]
+pub struct PlaylistLayout {
+    pub positions: Vec<usize>,
+    pub artwork: Vec<usize>,
+    pub seconds: f64,
+}
+
 impl Library {
     /// A failed or partial download must not empty the offline library.
     pub fn replace(&mut self, catalog: &Snapshot) -> Result<()> {
@@ -178,7 +187,7 @@ impl Library {
         }
         replace_playlists(&tx, &catalog.playlists)?;
         tx.commit()?;
-        self.search_keys = None;
+        self.search_keys = Default::default();
         Ok(())
     }
     pub fn albums(&self, order: &str, offset: usize, limit: usize) -> Result<(Vec<Record>, usize)> {
@@ -236,9 +245,14 @@ impl Library {
     pub fn artist(&self, id: &str) -> Result<Vec<Record>> {
         read(
             &self.db,
-            "SELECT s.id,s.data FROM songs s LEFT JOIN albums a ON a.id=s.album
-        WHERE a.artist=?1 OR s.artist=?1 OR s.id IN(SELECT song FROM credits WHERE artist=?1)
-        ORDER BY a.artist=?1 DESC,a.released DESC,s.album,s.disc,s.track,s.id",
+            "WITH matches(id) AS (
+                SELECT s.id FROM albums a JOIN songs s ON s.album=a.id WHERE a.artist=?1
+                UNION SELECT id FROM songs WHERE artist=?1
+                UNION SELECT song FROM credits WHERE artist=?1
+            )
+            SELECT s.id,s.data FROM matches m JOIN songs s ON s.id=m.id
+            LEFT JOIN albums a ON a.id=s.album
+            ORDER BY a.artist=?1 DESC,a.released DESC,s.album,s.disc,s.track,s.id",
             [id],
         )
     }
@@ -253,6 +267,29 @@ impl Library {
             }
         }
         Ok(out)
+    }
+    pub fn playlist_layout(&self, playlist: &Playlist) -> Result<PlaylistLayout> {
+        let mut layout = PlaylistLayout::default();
+        let mut seen = std::collections::HashSet::new();
+        // The primary key is also unique but would read and parse the full
+        // JSON track for every entry. This covering index includes duration.
+        let mut query = self.db.prepare_cached(
+            "SELECT j.key, s.album, json_extract(s.data,'$.duration')
+             FROM json_each(?) j JOIN songs s INDEXED BY playlist_info ON s.id=j.value ORDER BY j.key",
+        )?;
+        let mut rows = query.query([serde_json::to_string(&playlist.songs)?])?;
+        while let Some(row) = rows.next()? {
+            if seen.len() < 4 {
+                let album = row.get_ref(1)?.as_str()?;
+                if !album.is_empty() && !seen.contains(album) {
+                    seen.insert(album.to_owned());
+                    layout.artwork.push(layout.positions.len());
+                }
+            }
+            layout.positions.push(row.get::<_, u32>(0)? as usize);
+            layout.seconds += row.get::<_, f64>(2)?;
+        }
+        Ok(layout)
     }
     pub fn playlists(&self) -> Result<Vec<Playlist>> {
         let mut items: Vec<Playlist> = values(&self.db, "SELECT data FROM playlists")?;
@@ -282,112 +319,50 @@ impl Library {
         tx.commit()?;
         Ok(())
     }
-    /// Keep folded search keys in memory and hydrate only the rows shown by the picker.
-    pub fn search(&mut self, query: &str) -> Result<Vec<Hit>> {
-        let needle = sort_key(query);
-        if needle.is_empty() {
-            return Ok(vec![]);
-        }
-        if self.search_keys.is_none() {
-            let mut keys = vec![];
-            for (kind, table) in [
-                (Kind::Artist, "artists"),
-                (Kind::Album, "albums"),
-                (Kind::Song, "songs"),
-            ] {
-                for row in self
-                    .db
-                    .prepare(&format!("SELECT id,data FROM {table}"))?
-                    .query_map([], song)?
-                {
-                    let item = row?;
-                    keys.push(SearchKey {
-                        kind,
-                        id: item.id,
-                        title: sort_key(&item.title),
-                        artist: sort_key(&item.artist),
-                    });
-                }
-            }
-            self.search_keys = Some(keys);
-        }
-        let playlists = self.playlists()?;
-        let mut matches = Vec::new();
-        for p in &playlists {
-            let title = sort_key(&p.name);
-            if let Some(score) = rank(&needle, &title, "") {
-                matches.push((score, Kind::Playlist, p.id.as_str()));
-            }
-        }
-        for item in self.search_keys.iter().flatten() {
-            if let Some(score) = rank(&needle, &item.title, &item.artist) {
-                matches.push((score, item.kind, item.id.as_str()));
-            }
-        }
-        matches.sort_by_key(|m| m.0);
-        let mut hits = vec![];
-        for (_, kind, id) in matches.into_iter().take(20) {
-            let table = match kind {
-                Kind::Song => "songs",
-                Kind::Artist => "artists",
-                Kind::Album => "albums",
-                Kind::Playlist => {
-                    if let Some(p) = playlists.iter().find(|p| p.id == id) {
-                        hits.push(Hit {
-                            kind,
-                            record: Record {
-                                id: p.id.clone(),
-                                title: p.name.clone(),
-                                count: p.songs.len(),
-                                ..Default::default()
-                            },
-                        });
-                    }
-                    continue;
-                }
-            };
-            let record = self
-                .db
-                .prepare_cached(&format!("SELECT id,data FROM {table} WHERE id=?"))?
-                .query_row([id], song)?;
-            hits.push(Hit { kind, record });
-        }
-        Ok(hits)
-    }
-}
-pub(crate) struct SearchKey {
-    kind: Kind,
-    id: String,
-    title: String,
-    artist: String,
-}
-fn rank(needle: &str, title: &str, artist: &str) -> Option<(u8, usize)> {
-    let weight = if title == needle {
-        0
-    } else if title.starts_with(needle) {
-        1
-    } else if title.contains(needle) {
-        2
-    } else if artist.contains(needle) {
-        3
-    } else if needle
-        .split_whitespace()
-        .all(|word| title.contains(word) || artist.contains(word))
-    {
-        4
-    } else {
-        let mut chars = title.chars();
-        if !needle.chars().all(|c| chars.any(|a| a == c)) {
-            return None;
-        }
-        5
-    };
-    Some((weight, title.len()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn artist_combines_album_track_and_guest_matches_once_in_release_order() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut db = Library::open(root.path(), None)?;
+        let album = |id: &str, artist: &str, year: &str| Record {
+            id: id.into(),
+            artist_id: artist.into(),
+            release: year.into(),
+            ..Default::default()
+        };
+        let track = |id: &str, album: &str, artist: &str, credits: &[&str]| Record {
+            id: id.into(),
+            album_id: album.into(),
+            artist_id: artist.into(),
+            credits: credits.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        db.replace(&Snapshot {
+            albums: vec![
+                album("a", "hero", "2022"),
+                album("b", "hero", "2024"),
+                album("c", "other", "2026"),
+            ],
+            songs: vec![
+                track("1", "a", "other", &[]),
+                track("2", "b", "hero", &["hero"]),
+                track("3", "c", "other", &["hero"]),
+                track("4", "", "hero", &[]),
+                track("5", "c", "other", &[]),
+            ],
+            ..Default::default()
+        })?;
+        let songs = db.artist("hero")?;
+        assert_eq!(
+            songs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["2", "1", "3", "4"]
+        );
+        Ok(())
+    }
     #[test]
     fn search_tracks_atomic_replacement_and_logout() -> Result<()> {
         let root = tempfile::tempdir()?;

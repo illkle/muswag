@@ -132,36 +132,47 @@ pub fn start(dir: PathBuf, events: Sender<Event>) -> Sender<Job> {
             }
         });
     }
-    thread::spawn(move || {
-        while let Ok(job) = reads.recv_blocking() {
-            if job.priority.load(Ordering::Relaxed) == 0 {
-                let _ = events.try_send(Event::Skipped(job.art));
-                continue;
-            }
-            if let Some(img) = job.cached(&dir) {
-                if events
-                    .try_send(Event::Image(job.art, Some(bgra(img))))
-                    .is_err()
-                {
-                    break;
+    // A full-size PNG decode or thumbnail repair must not stall the other
+    // visible covers. The model coalesces requests for the same cover ID.
+    for _ in 0..2 {
+        let (reads, pending, wake, events, dir) = (
+            reads.clone(),
+            pending.clone(),
+            wake.clone(),
+            events.clone(),
+            dir.clone(),
+        );
+        thread::spawn(move || {
+            while let Ok(job) = reads.recv_blocking() {
+                if job.priority.load(Ordering::Relaxed) == 0 {
+                    let _ = events.try_send(Event::Skipped(job.art));
+                    continue;
                 }
-                continue;
-            }
-            let mut queue = pending.lock().unwrap();
-            if queue.len() >= 64 {
-                queue.retain(|pending| {
-                    if pending.priority.load(Ordering::Relaxed) == 0 {
-                        let _ = events.try_send(Event::Skipped(pending.art.clone()));
-                        false
-                    } else {
-                        true
+                if let Some(img) = job.cached(&dir) {
+                    if events
+                        .try_send(Event::Image(job.art, Some(bgra(img))))
+                        .is_err()
+                    {
+                        break;
                     }
-                });
+                    continue;
+                }
+                let mut queue = pending.lock().unwrap();
+                if queue.len() >= 64 {
+                    queue.retain(|pending| {
+                        if pending.priority.load(Ordering::Relaxed) == 0 {
+                            let _ = events.try_send(Event::Skipped(pending.art.clone()));
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                }
+                queue.push(job);
+                let _ = wake.try_send(());
             }
-            queue.push(job);
-            let _ = wake.try_send(());
-        }
-    });
+        });
+    }
     disk
 }
 

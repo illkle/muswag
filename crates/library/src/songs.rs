@@ -6,8 +6,8 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 const FIELDS: &str = "id,data";
 pub(super) fn song(row: &Row<'_>) -> Result<Record> {
-    let data: String = row.get(1)?;
-    serde_json::from_str(&data)
+    let data = row.get_ref(1)?.as_str()?;
+    serde_json::from_str(data)
         .map_err(|e| Error::FromSqlConversionFailure(1, Type::Text, Box::new(e)))
 }
 
@@ -164,6 +164,9 @@ impl Library {
 
 // Match the desktop's NFKD keys, ECMAScript whitespace and UTF-16 private-use remapping.
 pub(crate) fn sort_key(text: &str) -> String {
+    if text.is_ascii() {
+        return text.trim().to_ascii_lowercase();
+    }
     let folded = text
         .nfkd()
         .filter(|&ch| !is_combining_mark(ch))

@@ -8,19 +8,21 @@ mod worker;
 pub use image::{Frame, RgbaImage};
 pub use search::Search;
 pub use worker::Event;
-use worker::{Request, Worker};
+use worker::{Page, Request, Worker};
 mod dialogs;
 pub use dialogs::{Dialog, Form, SYNC_UNITS};
 use muswag_library::{Change, Playlist, Record, player::Update};
-use std::ops::Range;
 use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap, HashSet},
     time::{Duration, Instant},
 };
+use std::{ops::Range, sync::Arc};
 use worker::Control;
 
 const PAGE: usize = 100;
+// Enough for the top-level views and a few recent details, at most 600 rows.
+const RECENT_VIEWS: usize = 6;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Theme {
@@ -105,23 +107,22 @@ pub fn time(seconds: f64) -> String {
     let t = seconds as u32;
     format!("{}:{:02}", t / 60, t % 60)
 }
-impl From<&Record> for Item {
-    fn from(r: &Record) -> Self {
+impl From<Record> for Item {
+    fn from(r: Record) -> Self {
         Self {
-            id: r.id.clone(),
-            title: r.title.clone(),
-            artist: r.artist.clone(),
-            album: r.album.clone(),
-            album_id: r.album_id.clone(),
-            artist_id: r.artist_id.clone(),
+            id: r.id,
+            title: r.title,
+            artist: r.artist,
+            album: r.album,
+            album_id: r.album_id,
+            artist_id: r.artist_id,
             credits: r
                 .credits
-                .iter()
-                .zip(&r.credit_names)
+                .into_iter()
+                .zip(r.credit_names)
                 .filter(|(_, name)| !name.is_empty())
-                .map(|(id, name)| (id.clone(), name.clone()))
                 .collect(),
-            cover: r.cover.clone(),
+            cover: r.cover,
             time: if r.duration > 0. {
                 time(r.duration)
             } else {
@@ -142,7 +143,7 @@ impl Item {
         }
     }
 
-    fn portrait(r: &Record) -> Self {
+    fn portrait(r: Record) -> Self {
         Self {
             portrait: true,
             ..Self::from(r)
@@ -281,7 +282,7 @@ pub struct Model<I> {
     pub progress: String,
     pub dialog: Option<Dialog>,
     pub form: Form,
-    pub entries: Vec<Playlist>,
+    pub entries: Arc<[Playlist]>,
     pub pending_changes: Vec<Change>,
     pub prefs: Preferences,
     pub engine: Option<Result<muswag_library::engine::Engine, String>>,
@@ -296,6 +297,7 @@ pub struct Model<I> {
     pub generation: u64,
     session: u64,
     pages: HashMap<usize, Vec<Item>>,
+    recent: Vec<(View, Page)>,
     pending: RefCell<HashSet<usize>>,
     pub selected: Selection,
     pub now: Option<Item>,
@@ -320,7 +322,11 @@ pub struct Model<I> {
 impl<I> Model<I> {
     pub fn new() -> (Self, async_channel::Receiver<Event>) {
         let (worker, events) = worker::connect();
-        (Self::with_worker(worker), events)
+        let model = Self::with_worker(worker);
+        // Restore sends the initial library before the worker accepts this request.
+        // Overlap its first query with window creation as well.
+        model.load(0);
+        (model, events)
     }
     fn with_worker(worker: Worker) -> Self {
         Self {
@@ -344,7 +350,7 @@ impl<I> Model<I> {
             progress: String::new(),
             dialog: None,
             form: Form::default(),
-            entries: vec![],
+            entries: Arc::default(),
             pending_changes: vec![],
             prefs: Preferences::default(),
             engine: None,
@@ -359,6 +365,7 @@ impl<I> Model<I> {
             generation: 0,
             session: 0,
             pages: HashMap::new(),
+            recent: Vec::new(),
             pending: RefCell::default(),
             selected: Selection::default(),
             now: None,
@@ -388,12 +395,11 @@ impl<I> Model<I> {
         self.send(Request::Control(c))
     }
     fn load(&self, start: usize) {
-        if self.online && self.pending.borrow_mut().insert(start) {
+        if self.pending.borrow_mut().insert(start) {
             let _ = self.worker.requests.try_send(Request::Page(
                 self.generation,
                 self.view.clone(),
                 start,
-                self.prefs.album_order.clone(),
             ));
         }
     }
@@ -402,7 +408,7 @@ impl<I> Model<I> {
             return None;
         }
         let start = match self.view {
-            View::Albums | View::Songs(_) => i / PAGE * PAGE,
+            View::Albums | View::Songs(_) | View::Playlist { .. } => i / PAGE * PAGE,
             _ => 0,
         };
         if let Some(page) = self.pages.get(&start) {
@@ -522,7 +528,32 @@ impl<I> Model<I> {
         }
     }
     fn open(&mut self, view: View) {
+        // Keep only small first pages. Move their rows instead of cloning tracks
+        // or retaining every page from a long scroll session.
+        if !self.loading
+            && let Some(rows) = self.pages.remove(&0)
+            && rows.len() <= PAGE
+        {
+            self.recent.push((
+                self.view.clone(),
+                Page {
+                    rows,
+                    total: self.total,
+                    releases: self.releases.drain().collect(),
+                    detail: self.detail.take(),
+                    metadata: std::mem::take(&mut self.metadata),
+                    playlist_art: std::mem::take(&mut self.playlist_art),
+                },
+            ));
+        }
+        self.show(view);
+        if self.recent.len() > RECENT_VIEWS {
+            self.recent.remove(0);
+        }
+    }
+    fn show(&mut self, view: View) {
         self.releases.clear();
+        self.playlist_art.clear();
         let view = if view == View::Artists {
             self.artists.first().map(Item::artist_view).unwrap_or(view)
         } else {
@@ -540,14 +571,25 @@ impl<I> Model<I> {
         self.total = 0;
         self.scroll = Some(0);
         self.loading = true;
-        self.load(0)
+        if let Some(i) = self.recent.iter().position(|(v, _)| v == &self.view) {
+            let (_, page) = self.recent.remove(i);
+            self.set_page(0, page);
+        } else {
+            self.load(0)
+        }
     }
     fn update_playlists(
         &mut self,
-        playlists: Vec<Playlist>,
+        playlists: Arc<[Playlist]>,
         edits: Vec<Change>,
         catalog_changed: bool,
     ) {
+        if catalog_changed {
+            self.recent.clear();
+        } else {
+            self.recent
+                .retain(|(v, _)| !matches!(v, View::Playlist { .. }));
+        }
         let mut reload = catalog_changed;
         let mut view = self.view.clone();
         if let View::Playlist { id, name } = &mut view {
@@ -567,8 +609,41 @@ impl<I> Model<I> {
             .collect();
         self.entries = playlists;
         self.pending_changes = edits;
-        if reload {
-            self.open(view);
+        // The initial request is already in flight, with the restored sort order.
+        if reload && !(self.generation == 0 && self.pending.get_mut().contains(&0)) {
+            self.show(view);
+        }
+    }
+    fn set_page(&mut self, start: usize, data: Page) {
+        self.pending.get_mut().remove(&start);
+        if start == 0 {
+            self.releases = data.releases.into_iter().collect();
+            self.playlist_art = data.playlist_art;
+            self.show_credits = !matches!(self.view, View::Album { .. })
+                || data
+                    .detail
+                    .as_ref()
+                    .is_none_or(|a| data.rows.iter().any(|song| song.artist != a.artist));
+            self.detail = data.detail;
+            self.metadata = data.metadata;
+            // Warm the first viewport even when the OS has suspended presentation.
+            for row in data.rows.iter().take(if self.view == View::Albums {
+                8
+            } else if matches!(self.view, View::Songs(_)) {
+                12
+            } else {
+                0
+            }) {
+                self.artwork(row, self.view == View::Albums);
+            }
+        }
+        self.total = data.total;
+        self.loading = false;
+        self.pages.insert(start, data.rows);
+        if self.pages.len() > 30
+            && let Some(&far) = self.pages.keys().max_by_key(|i| i.abs_diff(start))
+        {
+            self.pages.remove(&far);
         }
     }
     pub fn update(&mut self, event: Event, make: impl FnOnce(RgbaImage) -> I) -> Vec<I> {
@@ -605,6 +680,8 @@ impl<I> Model<I> {
             }
             Event::Session(url, user) => {
                 self.session += 1;
+                self.recent.clear();
+                self.pages.clear();
                 for (_, priority) in self.waiting.get_mut().drain() {
                     priority.store(0, std::sync::atomic::Ordering::Relaxed);
                 }
@@ -653,6 +730,11 @@ impl<I> Model<I> {
             Event::Library(playlists, artists, edits) => {
                 self.artists = artists;
                 self.update_playlists(playlists, edits, true);
+                // Let GPUI finish creating the window before the background
+                // reader competes with it for CPU and disk bandwidth.
+                if self.synced_at > 0 && !self.url.is_empty() {
+                    self.send(Request::PrepareSearch);
+                }
             }
             Event::Playlists(playlists, edits) => self.update_playlists(playlists, edits, false),
             Event::Transport(t) => {
@@ -680,36 +762,7 @@ impl<I> Model<I> {
             Event::Status(s) => self.progress = s,
             Event::Results(q, hits) => self.search.set(q, hits),
             Event::Page(g, start, data) if self.generation == g => {
-                self.pending.get_mut().remove(&start);
-                if start == 0 {
-                    self.releases = data.releases.into_iter().collect();
-                    self.playlist_art = data.playlist_art;
-                    self.show_credits = !matches!(self.view, View::Album { .. })
-                        || data
-                            .detail
-                            .as_ref()
-                            .is_none_or(|a| data.rows.iter().any(|song| song.artist != a.artist));
-                    self.detail = data.detail;
-                    self.metadata = data.metadata;
-                    // Warm the first viewport even when the OS has suspended presentation.
-                    for row in data.rows.iter().take(if self.view == View::Albums {
-                        8
-                    } else if matches!(self.view, View::Songs(_)) {
-                        12
-                    } else {
-                        0
-                    }) {
-                        self.artwork(row, self.view == View::Albums);
-                    }
-                }
-                self.total = data.total;
-                self.loading = false;
-                self.pages.insert(start, data.rows);
-                if self.pages.len() > 30
-                    && let Some(&far) = self.pages.keys().max_by_key(|i| i.abs_diff(start))
-                {
-                    self.pages.remove(&far);
-                }
+                self.set_page(start, *data);
             }
             Event::Jump(g, i) if self.find_id == g && i < self.total => {
                 self.selected.select(i, false, false);
@@ -816,7 +869,8 @@ impl<I> Model<I> {
                 if self.prefs.album_order != order {
                     self.prefs.album_order = order.into();
                     self.save_preferences();
-                    self.open(View::Albums)
+                    self.recent.retain(|(v, _)| *v != View::Albums);
+                    self.show(View::Albums)
                 }
             }
             Action::TileSize(size) => {
@@ -887,9 +941,9 @@ impl<I> Model<I> {
                 self.selected.ranges(),
                 playlist,
             ));
-        } else if let View::Songs(sort) = &self.view {
+        } else if matches!(self.view, View::Playlist { .. } | View::Songs(_)) {
             self.send(Request::Selection(
-                sort.clone(),
+                self.view.clone(),
                 self.selected.ranges(),
                 playlist,
             ));
@@ -1011,6 +1065,79 @@ mod tests {
         }
     }
     #[test]
+    fn initial_page_is_requested_once_and_history_does_not_restore_stale_rows() {
+        let (mut m, requests) = model();
+        m.load(0);
+        m.update(Event::Library(Arc::default(), vec![], vec![]), |_| ());
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(Request::Page(0, View::Songs(_), 0))
+        ));
+        assert!(requests.is_empty());
+        let page = |id: &str| {
+            Box::new(Page {
+                rows: vec![Item {
+                    id: id.into(),
+                    ..Default::default()
+                }],
+                total: 1,
+                ..Default::default()
+            })
+        };
+        m.update(Event::Page(0, 0, page("track")), |_| ());
+        m.act(Action::Open(View::Albums));
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(Request::Page(1, View::Albums, 0))
+        ));
+        m.update(Event::Page(1, 0, page("album")), |_| ());
+        m.act(Action::Back);
+        assert_eq!(m.item(0).unwrap().id, "track");
+        m.update(Event::Page(1, 0, page("stale")), |_| ());
+        assert_eq!(m.item(0).unwrap().id, "track");
+        m.act(Action::Forward);
+        assert_eq!(m.item(0).unwrap().id, "album");
+        assert!(requests.is_empty());
+        m.update(Event::Library(Arc::default(), vec![], vec![]), |_| ());
+        assert!(m.item(0).is_none());
+        assert!(m.recent.is_empty());
+        m.act(Action::Back);
+        assert!(m.loading && m.item(0).is_none());
+    }
+
+    #[test]
+    fn playlist_selection_includes_unloaded_pages_and_edits_invalidate_history() {
+        let (mut m, requests) = model();
+        let p = playlist();
+        let v = View::Playlist {
+            id: p.id.clone(),
+            name: p.name.clone(),
+        };
+        m.view = v.clone();
+        m.set_page(
+            0,
+            Page {
+                total: 500,
+                rows: vec![Item::default(); PAGE],
+                ..Default::default()
+            },
+        );
+        assert!(m.item(405).is_none());
+        assert!(matches!(requests.try_recv(), Ok(Request::Page(_, _, 400))));
+        m.selected.select(0, false, false);
+        m.selected.select(499, true, false);
+        m.act(Action::Add);
+        let Request::Selection(view, ranges, None) = requests.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(view, v);
+        assert_eq!(ranges, std::iter::once(0..500).collect::<Vec<_>>());
+        m.act(Action::Open(View::songs()));
+        assert_eq!(m.recent.len(), 1);
+        m.update(Event::Playlists(vec![p].into(), vec![]), |_| ());
+        assert!(m.recent.is_empty());
+    }
+    #[test]
     fn stale_playlist_dialog_cannot_write_after_refresh() {
         for action in [Action::Edit, Action::Delete] {
             for deleted in [false, true] {
@@ -1020,11 +1147,11 @@ mod tests {
                     id: p.id.clone(),
                     name: p.name.clone(),
                 };
-                m.entries = vec![p.clone()];
+                m.entries = vec![p.clone()].into();
                 m.act(action.clone());
                 p.public = true;
                 let rows = if deleted { vec![] } else { vec![p] };
-                m.update(Event::Library(rows, vec![], vec![]), |_| ());
+                m.update(Event::Library(rows.into(), vec![], vec![]), |_| ());
                 m.act(Action::Submit);
                 assert!(m.error.contains("playlist changed"));
                 assert!(
@@ -1040,7 +1167,7 @@ mod tests {
         m.total = 500;
         m.scroll = Some(240);
         m.selected.select(240, false, false);
-        m.update(Event::Playlists(vec![playlist()], vec![]), |_| ());
+        m.update(Event::Playlists(vec![playlist()].into(), vec![]), |_| ());
         assert_eq!(m.total, 500);
         assert_eq!(m.scroll, Some(240));
         assert!(m.selected.rows.contains(&240));

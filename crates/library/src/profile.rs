@@ -22,7 +22,7 @@ impl Library {
         )?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 1, "This library requires a newer Muswag");
+        ensure!(version <= 2, "This library requires a newer Muswag");
         if version == 0 {
             tx.execute_batch(SCHEMA)?;
             if let Some(path) = legacy
@@ -40,12 +40,15 @@ impl Library {
                     save_auth(&tx, &auth)?;
                 }
             }
-            tx.pragma_update(None, "user_version", 1)?;
+        }
+        if version < 2 {
+            tx.execute_batch(include_str!("indexes.sql"))?;
+            tx.pragma_update(None, "user_version", 2)?;
         }
         tx.commit()?;
         Ok(Self {
             db,
-            search_keys: None,
+            search_keys: Default::default(),
         })
     }
     pub fn credentials(&self) -> Result<Option<Credentials>> {
@@ -56,7 +59,7 @@ impl Library {
         let tx = self.db.transaction()?;
         if read_auth(&tx)?.is_some_and(|a| a.url != auth.url || a.username != auth.username) {
             clear(&tx)?;
-            self.search_keys = None;
+            self.search_keys = Default::default();
         }
         save_auth(&tx, auth)?;
         tx.commit()?;
@@ -66,7 +69,7 @@ impl Library {
         let tx = self.db.transaction()?;
         clear(&tx)?;
         tx.execute("DELETE FROM credentials", [])?;
-        self.search_keys = None;
+        self.search_keys = Default::default();
         tx.commit()?;
         Ok(())
     }
@@ -120,6 +123,45 @@ fn save_auth(db: &Connection, a: &Credentials) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn version_one_upgrade_preserves_the_catalog_and_pending_edits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("muswag.db");
+        let db = Connection::open(&path)?;
+        db.execute_batch(SCHEMA)?;
+        db.execute_batch(
+            "PRAGMA user_version=1;
+            INSERT INTO songs VALUES('s','{}','album','artist',1,1,'t','a','b');
+            INSERT INTO edits VALUES('pending','{}');",
+        )?;
+        drop(db);
+        let old = dir.path().join("legacy.db");
+        let legacy = Connection::open(&old)?;
+        legacy.execute_batch(
+            "CREATE TABLE credentials(id,url,username,salt,token);
+            INSERT INTO credentials VALUES(1,'https://example.test','me','salt','token');",
+        )?;
+        let db = Library::open(dir.path(), Some(&old))?;
+        assert!(db.credentials()?.is_none());
+        assert_eq!(
+            db.db
+                .pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))?,
+            2
+        );
+        assert!(
+            db.db
+                .prepare("SELECT 1 FROM edits WHERE id='pending'")?
+                .exists([])?
+        );
+        assert!(
+            db.db
+                .prepare("SELECT 1 FROM songs INDEXED BY song_artist_lookup WHERE artist='artist'")?
+                .exists([])?
+        );
+        drop(db);
+        Library::open(dir.path(), None)?;
+        Ok(())
+    }
     #[test]
     fn imports_only_signed_login_once_even_after_logout() -> Result<()> {
         let dir = tempfile::tempdir()?;

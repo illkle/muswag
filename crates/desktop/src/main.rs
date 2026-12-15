@@ -108,8 +108,12 @@ fn info(it: &Item, active: bool) -> Div {
         .child(label(&it.artist, 12., DIM))
 }
 impl Music {
-    fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (m, rx) = Model::new();
+    fn new(
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        mut m: Model<Arc<RenderImage>>,
+        rx: async_channel::Receiver<Event>,
+    ) -> Self {
         fn icon_image(mut image: RgbaImage) -> Arc<RenderImage> {
             // GPUI's Metal atlas expects BGRA.
             for p in image.pixels_mut() {
@@ -119,6 +123,10 @@ impl Music {
         }
         #[cfg(feature = "snap")]
         snapshot::schedule(w, cx);
+        // Apply already available library data before the very first render.
+        while let Ok(event) = rx.try_recv() {
+            Self::apply_event(&mut m, event, cx);
+        }
         let focus = cx.focus_handle();
         focus.focus(w, cx);
         cx.spawn(async move |this, cx| {
@@ -128,11 +136,7 @@ impl Music {
                         for e in
                             std::iter::once(event).chain(std::iter::from_fn(|| rx.try_recv().ok()))
                         {
-                            for image in
-                                s.m.update(e, |bgra| Arc::new(RenderImage::new([Frame::new(bgra)])))
-                            {
-                                cx.drop_image(image, None);
-                            }
+                            Self::apply_event(&mut s.m, e, cx);
                         }
                         cx.notify()
                     })
@@ -153,6 +157,11 @@ impl Music {
             detail_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(96.)),
             detail_generation: 0,
             hit_scroll: Default::default(),
+        }
+    }
+    fn apply_event(m: &mut Model<Arc<RenderImage>>, event: Event, cx: &mut Ctx) {
+        for image in m.update(event, |bgra| Arc::new(RenderImage::new([Frame::new(bgra)]))) {
+            cx.drop_image(image, None);
         }
     }
     fn icon(&self, i: Icon, c: u32) -> gpui::Img {
@@ -1296,7 +1305,9 @@ impl Render for Music {
 }
 gpui::actions!(muswag, [Quit]);
 fn main() {
-    gpui_platform::application().run(|cx: &mut App| {
+    // Open the profile and restore playback while GPUI starts the platform and window.
+    let (model, events) = Model::new();
+    gpui_platform::application().run(move |cx: &mut App| {
         gpui_kit::init(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([gpui::KeyBinding::new(
@@ -1328,10 +1339,10 @@ fn main() {
                 window_min_size: Some(size(px(900.), px(600.))),
                 ..Default::default()
             },
-            |w, cx| {
+            move |w, cx| {
                 w.set_window_title("muswag");
                 {
-                    let view = cx.new(|cx| Music::new(w, cx));
+                    let view = cx.new(|cx| Music::new(w, cx, model, events));
                     cx.new(|cx| gpui_kit::base::Root::new(view, w, cx))
                 }
             },

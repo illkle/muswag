@@ -25,23 +25,23 @@ impl Search {
         self.hits = hits
             .into_iter()
             .map(|hit| {
-                let r = hit.record;
-                let mut item = Item::from(&r);
-                let name = r.title;
-                let id = r.id;
+                let count = hit.record.count;
+                let mut item = Item::from(hit.record);
+                let name = item.title.clone();
+                let id = item.id.clone();
                 let (kind, target) = match hit.kind {
-                    Kind::Song if !r.album_id.is_empty() => (
+                    Kind::Song if !item.album_id.is_empty() => (
                         "Song",
                         View::Album {
-                            id: r.album_id,
-                            name: r.album,
+                            id: item.album_id.clone(),
+                            name: item.album.clone(),
                         },
                     ),
-                    Kind::Song if !r.artist_id.is_empty() => (
+                    Kind::Song if !item.artist_id.is_empty() => (
                         "Song",
                         View::Artist {
-                            id: r.artist_id,
-                            name: r.artist,
+                            id: item.artist_id.clone(),
+                            name: item.artist.clone(),
                         },
                     ),
                     Kind::Song => ("Song", View::songs()),
@@ -51,7 +51,7 @@ impl Search {
                         ("Artist", View::Artist { id, name })
                     }
                     Kind::Playlist => {
-                        item.artist = format!("{} songs", r.count);
+                        item.artist = format!("{count} songs");
                         ("Playlist", View::Playlist { id, name })
                     }
                 };

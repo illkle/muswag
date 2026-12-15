@@ -7,9 +7,11 @@ use muswag_library::{
     *,
 };
 use std::{
+    collections::HashMap,
     fs,
     ops::Range,
     path::PathBuf,
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -41,8 +43,8 @@ pub enum Event {
     Preferences(Preferences),
     Session(String, String),
     Volume(u8, bool),
-    Library(Vec<Playlist>, Vec<Item>, Vec<Change>),
-    Playlists(Vec<Playlist>, Vec<Change>),
+    Library(Arc<[Playlist]>, Vec<Item>, Vec<Change>),
+    Playlists(Arc<[Playlist]>, Vec<Change>),
     Results(String, Vec<Hit>),
     Status(String),
     Page(u64, usize, Box<Page>),
@@ -76,10 +78,11 @@ pub enum Request {
     Preferences(Preferences),
     AutoSync,
     LoginChecked(Result<Client>),
-    Page(u64, View, usize, String),
+    Page(u64, View, usize),
+    PrepareSearch,
     Search(String),
     Find(u64, String, String),
-    Selection(String, Vec<Range<u32>>, Option<String>),
+    Selection(View, Vec<Range<u32>>, Option<String>),
     Control(Control),
     Login(Credentials),
     Logout,
@@ -200,6 +203,9 @@ struct State {
     busy: bool,
     prefs: Preferences,
     last_sync: u64,
+    playlists: Arc<[Playlist]>,
+    layouts: HashMap<String, PlaylistLayout>,
+    song_count: Option<u32>,
 }
 impl State {
     fn new(
@@ -228,6 +234,9 @@ impl State {
             busy: false,
             prefs: Preferences::default(),
             last_sync: 0,
+            playlists: Arc::default(),
+            layouts: HashMap::new(),
+            song_count: None,
         }
     }
     fn emit(&self, e: Event) {
@@ -275,17 +284,25 @@ impl State {
         self.db.save("position", &self.position)?;
         self.db.save("volume", &(self.volume, self.muted))
     }
-    fn library(&self) -> Result<()> {
-        let artists = self.db.artists()?.iter().map(Item::portrait).collect();
+    fn library(&mut self) -> Result<()> {
+        self.song_count = None;
+        let artists = self.db.artists()?.into_iter().map(Item::portrait).collect();
+        self.refresh_playlists()?;
         self.emit(Event::Library(
-            self.db.playlists()?,
+            self.playlists.clone(),
             artists,
             self.db.pending()?,
         ));
         Ok(())
     }
-    fn playlists(&self) -> Result<()> {
-        self.emit(Event::Playlists(self.db.playlists()?, self.db.pending()?));
+    fn refresh_playlists(&mut self) -> Result<()> {
+        self.playlists = self.db.playlists()?.into();
+        self.layouts.clear();
+        Ok(())
+    }
+    fn playlists(&mut self) -> Result<()> {
+        self.refresh_playlists()?;
+        self.emit(Event::Playlists(self.playlists.clone(), self.db.pending()?));
         Ok(())
     }
     fn sync_due(&self) -> Result<bool> {
@@ -345,10 +362,10 @@ impl State {
     }
     fn append(&mut self, id: String, ids: Vec<String>) -> Result<()> {
         let p = self
-            .db
-            .playlists()?
-            .into_iter()
+            .playlists
+            .iter()
             .find(|p| p.id == id)
+            .cloned()
             .context("Playlist missing")?;
         let mut local = p.clone();
         local.songs.extend(ids);
@@ -567,21 +584,26 @@ impl State {
                     self.emit(Event::Image(a, None))
                 }
             }
+            Request::PrepareSearch => self.db.prepare_search(),
             Request::Search(q) => {
-                let hits = self.db.search(&q)?;
+                let hits = self.db.search_with_playlists(&q, &self.playlists)?;
                 self.emit(Event::Results(q, hits))
             }
             Request::Find(g, sort, text) => self.emit(Event::Jump(
                 g,
                 self.db.song_position(SongOrder::parse(&sort), &text)? as usize,
             )),
-            Request::Page(g, v, start, order) => {
-                let page = self.page(&v, start, &order)?;
-                self.emit(Event::Page(g, start, Box::new(page)))
+            Request::Page(g, v, start) => {
+                let page = self.page(&v, start)?;
+                self.emit(Event::Page(g, start, Box::new(page)));
             }
             Request::Control(c) => self.control(c)?,
-            Request::Selection(sort, ranges, playlist) => {
-                let ids = self.db.song_ids(SongOrder::parse(&sort), ranges)?;
+            Request::Selection(view, ranges, playlist) => {
+                let ids = match view {
+                    View::Songs(sort) => self.db.song_ids(SongOrder::parse(&sort), ranges)?,
+                    View::Playlist { id, .. } => self.playlist_ids(&id, ranges)?,
+                    _ => bail!("Unsupported selection"),
+                };
                 if let Some(id) = playlist {
                     self.append(id, ids)?
                 } else {
@@ -593,7 +615,28 @@ impl State {
         }
         Ok(())
     }
-    fn page(&mut self, v: &View, start: usize, order: &str) -> Result<Page> {
+    fn playlist_layout(&mut self, id: &str) -> Result<Option<(&Playlist, &PlaylistLayout)>> {
+        let Some(p) = self.playlists.iter().find(|p| p.id == id) else {
+            return Ok(None);
+        };
+        if !self.layouts.contains_key(id) {
+            self.layouts
+                .insert(id.to_owned(), self.db.playlist_layout(p)?);
+        }
+        Ok(Some((p, &self.layouts[id])))
+    }
+    fn playlist_ids(&mut self, id: &str, ranges: Vec<Range<u32>>) -> Result<Vec<String>> {
+        let (p, layout) = self.playlist_layout(id)?.context("Playlist missing")?;
+        let mut ids = Vec::new();
+        for r in ranges {
+            let end = (r.end as usize).min(layout.positions.len());
+            if let Some(positions) = layout.positions.get(r.start as usize..end) {
+                ids.extend(positions.iter().map(|&i| p.songs[i].clone()));
+            }
+        }
+        Ok(ids)
+    }
+    fn page(&mut self, v: &View, start: usize) -> Result<Page> {
         let mut page = Page::default();
         let data = match v {
             View::Songs(sort) => {
@@ -603,14 +646,15 @@ impl State {
                         SongOrder::parse(sort),
                         FromSong::Offset(start as u32),
                         PAGE as u32,
-                        true,
+                        self.song_count.is_none(),
                     )?
                     .unwrap();
-                page.total = songs.total.unwrap_or_default() as usize;
+                self.song_count = songs.total.or(self.song_count);
+                page.total = self.song_count.unwrap_or_default() as usize;
                 songs.songs
             }
             View::Albums => {
-                let (albums, total) = self.db.albums(order, start, PAGE)?;
+                let (albums, total) = self.db.albums(&self.prefs.album_order, start, PAGE)?;
                 page.total = total;
                 albums
             }
@@ -619,7 +663,7 @@ impl State {
                 let (album, songs) = self.db.album(id)?;
                 if let Some(a) = album {
                     page.metadata = metadata(&a);
-                    page.detail = Some(Item::from(&a));
+                    page.detail = Some(Item::from(a));
                 }
                 songs
             }
@@ -629,42 +673,39 @@ impl State {
                     if (i == 0 || s.album_id != songs[i - 1].album_id)
                         && let Some(a) = self.db.album_info(&s.album_id)?
                     {
-                        let mut item = Item::from(&a);
-                        item.release_info = metadata(&a);
+                        let release_info = metadata(&a);
+                        let mut item = Item::from(a);
+                        item.release_info = release_info;
                         page.releases.push((i, item));
                     }
                 }
                 songs
             }
             View::Playlist { id, .. } => {
-                let Some(p) = self.db.playlists()?.into_iter().find(|p| p.id == *id) else {
+                let Some((p, layout)) = self.playlist_layout(id)? else {
                     return Ok(page);
                 };
-                let songs = self.db.tracks(&p.songs)?;
-                let mut seen = std::collections::HashSet::new();
-                page.playlist_art = songs
+                page.total = layout.positions.len();
+                if start == 0 {
+                    page.playlist_art = layout.artwork.clone();
+                    page.metadata = p.comment.clone();
+                    page.detail = Some(Item {
+                        title: p.name.clone(),
+                        artist: format!("{} songs • {}", page.total, time(layout.seconds)),
+                        ..Default::default()
+                    });
+                }
+                let positions = layout.positions.get(start..).unwrap_or_default();
+                let ids: Vec<_> = positions
                     .iter()
-                    .enumerate()
-                    .filter(|(_, r)| !r.album_id.is_empty() && seen.insert(&r.album_id))
-                    .map(|(i, _)| i)
-                    .take(4)
+                    .take(PAGE)
+                    .map(|&i| p.songs[i].clone())
                     .collect();
-                page.metadata = p.comment;
-                page.detail = Some(Item {
-                    title: p.name,
-                    artist: format!(
-                        "{} songs • {}",
-                        songs.len(),
-                        time(songs.iter().map(|s| s.duration).sum())
-                    ),
-
-                    ..Default::default()
-                });
-                songs
+                self.db.tracks(ids)?
             }
         };
         page.total = page.total.max(data.len());
-        page.rows = data.iter().map(Item::from).collect();
+        page.rows = data.into_iter().map(Item::from).collect();
         for (index, (start, album)) in page.releases.iter().enumerate() {
             let end = page
                 .releases
@@ -689,7 +730,7 @@ impl State {
                     if rows.peek()?.id != s.id {
                         return None;
                     }
-                    let mut item = Item::from(&rows.next()?);
+                    let mut item = Item::from(rows.next()?);
                     item.key = s.key;
                     Some(item)
                 })
@@ -819,12 +860,10 @@ impl State {
                     )?
                 } else if let View::Album { id, .. } = v {
                     self.db.album_song_ids(&id)?
+                } else if let View::Playlist { id, .. } = v {
+                    self.playlist_ids(&id, std::iter::once(0..u32::MAX).collect())?
                 } else {
-                    self.page(&v, 0, "")?
-                        .rows
-                        .into_iter()
-                        .map(|r| r.id)
-                        .collect()
+                    self.page(&v, 0)?.rows.into_iter().map(|r| r.id).collect()
                 };
                 ensure!(
                     !ids.is_empty() && index.is_none_or(|i| i < ids.len()),
@@ -929,6 +968,84 @@ mod tests {
         let db = Library::open(dir, None)?;
         let (events, rx) = unbounded();
         Ok((State::new(db, events, unbounded().0, unbounded().0), rx))
+    }
+    #[test]
+    fn playlist_pages_keep_full_order_artwork_duration_and_pending_edits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut s, _events) = state(dir.path())?;
+        let songs: Vec<_> = (0..205)
+            .map(|i| Record {
+                id: i.to_string(),
+                album_id: format!("a{}", i / 60),
+                duration: 2.,
+                ..Default::default()
+            })
+            .collect();
+        let mut ids: Vec<_> = songs.iter().map(|r| r.id.clone()).collect();
+        ids.insert(100, "99".into());
+        let mut playlist = Playlist {
+            id: "mix".into(),
+            name: "Mix".into(),
+            songs: ids.clone(),
+            ..Default::default()
+        };
+        playlist.songs.insert(1, "missing".into());
+        s.db.replace(&Snapshot {
+            songs,
+            playlists: vec![playlist.clone()],
+            ..Default::default()
+        })?;
+        s.library()?;
+        let view = View::Playlist {
+            id: "mix".into(),
+            name: "Mix".into(),
+        };
+        let first = s.page(&view, 0)?;
+        assert_eq!(first.total, 206);
+        assert_eq!(first.rows.len(), PAGE);
+        assert_eq!(first.playlist_art, [0, 60, 121, 181]);
+        assert_eq!(first.detail.unwrap().artist, "206 songs • 6:52");
+        assert_eq!(s.page(&view, PAGE)?.rows[0].id, "99");
+        assert_eq!(s.page(&view, 2 * PAGE)?.rows.len(), 6);
+        assert_eq!(
+            s.playlist_ids("mix", vec![99..101, 205..210])?,
+            ["99", "99", "204"]
+        );
+        assert_eq!(
+            s.playlist_ids("mix", std::iter::once(0..u32::MAX).collect())?,
+            ids
+        );
+        let mut local = playlist.clone();
+        local.songs.reverse();
+        s.db.stage(&Change {
+            base: Some(playlist),
+            local: Some(local),
+            attempted: true,
+        })?;
+        s.playlists()?;
+        assert_eq!(s.page(&view, 0)?.rows[0].id, "204");
+        Ok(())
+    }
+
+    #[test]
+    fn song_count_is_shared_between_pages_and_reset_on_refresh() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut s, _events) = state(dir.path())?;
+        let mut data = Snapshot::default();
+        for n in 0..=PAGE {
+            data.songs.push(Record {
+                id: n.to_string(),
+                ..Default::default()
+            });
+        }
+        s.db.replace(&data)?;
+        s.library()?;
+        assert_eq!(s.page(&View::songs(), 0)?.total, PAGE + 1);
+        assert_eq!(s.page(&View::songs(), PAGE)?.total, PAGE + 1);
+        s.db.replace(&Snapshot::default())?;
+        s.library()?;
+        assert_eq!(s.page(&View::songs(), 0)?.total, 0);
+        Ok(())
     }
     #[test]
     fn manual_mpv_choice_survives_a_stale_preferences_write_and_restart() -> Result<()> {

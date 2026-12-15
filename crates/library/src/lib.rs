@@ -5,14 +5,15 @@ pub mod engine;
 pub mod player;
 mod profile;
 mod queue;
+mod search;
 mod songs;
 
 pub use api::{Change, Client, Credentials, Playlist, Snapshot};
-pub use catalog::{Hit, Kind, Record};
+pub use catalog::{Hit, Kind, PlaylistLayout, Record};
 pub use queue::{Occurrence, Queue};
 pub use songs::{FromSong, SongField, SongOrder, SongPage};
 
 pub struct Library {
     db: rusqlite::Connection,
-    search_keys: Option<Vec<catalog::SearchKey>>,
+    search_keys: search::Cache,
 }
