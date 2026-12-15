@@ -1,0 +1,25 @@
+name: Native library
+
+on:
+  pull_request:
+  push:
+    branches: [master, feature/rust-gpui]
+
+permissions:
+  contents: read
+
+jobs:
+  library:
+    name: Rust library on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --locked -p muswag-library
+      - if: runner.os == 'Linux'
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked -p muswag-library --all-targets -- -D warnings
