@@ -1,0 +1,8 @@
+[
+  { "t": 0.45, "type": "tap", "key": "Artists", "hold": 0.05 },
+  { "t": 1.1, "type": "tap", "key": "Songs", "hold": 0.05 },
+  { "t": 1.65, "type": "tap", "key": "Artists", "hold": 0.05 },
+  { "t": 2.25, "type": "tap", "key": "Albums", "hold": 0.05 },
+  { "t": 2.85, "type": "tap", "key": "tile-0", "hold": 0.05 },
+  { "t": 3.35, "type": "tap", "key": "Artists", "hold": 0.05 }
+]

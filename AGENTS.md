@@ -2,7 +2,7 @@
 
 ## Workspace
 
-Use stable Rust. Run `cargo run --locked -p muswag` locally. Keep GPUI in `crates/desktop`. The library crate owns Subsonic, SQLite, queue ordering and mpv IPC. Keep network and database work off the GPUI thread. The desktop has no browser bridge.
+Use stable Rust. Run `cargo run --locked -p muswag` locally. Keep Rune in `crates/desktop`. The library crate owns Subsonic, SQLite, queue ordering and mpv IPC. Keep network and database work off the Rune thread. The desktop has no browser bridge.
 
 For an isolated run, set `MUSWAG_HOME` to a fresh directory. Set `MUSWAG_IMPORT_DB` only when testing first-launch credentials import. Never print tokens, signed stream URLs or passwords. A test profile with a real account can still modify that account's server playlists. Use disposable fixtures for write tests. Set `MUSWAG_AUDIO_DEVICE=null` for silent playback.
 
@@ -17,7 +17,12 @@ cargo test --locked --workspace
 cargo test --locked -p muswag-library --lib player::tests -- --ignored
 ```
 
-The last test requires mpv and uses null audio. On macOS the optional `snap` feature supports scene checks with `MUSWAG_SNAPSHOT` set to an output PNG path and `MUSWAG_SCENE` set to a scene in `crates/desktop/src/snapshot.rs`. Use a disposable profile for these checks.
+The last test requires mpv and uses null audio. Rune debug builds can replay the scripts in `crates/desktop/scenes`. Use a disposable profile synced with a test server. Start with Songs and the queue closed. The detail scene needs `MUSWAG_VIEW=albums`, and the search scenes use a song named Cloud Cursor.
+
+```sh
+cargo build --locked -p muswag
+MUSWAG_HOME=/path/to/disposable/profile MUSWAG_AUDIO_DEVICE=null target/debug/muswag --realtime --script crates/desktop/scenes/navigation.json --at 4.5 --scale 1 --snap /tmp/muswag-rune.png
+```
 
 After changing Subsonic or sync behavior, check Navidrome, gonic and LMS separately. Use a disposable loopback fixture with artwork, a track longer than ten seconds, and a user who can manage playlists. Set `MUSWAG_TEST_URL`, `MUSWAG_TEST_USER` and `MUSWAG_TEST_PASSWORD` for that server. LMS takes an API key. The server test streams via mpv, creates a playlist, updates it and deletes it.
 

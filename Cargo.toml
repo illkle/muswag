@@ -14,3 +14,13 @@ anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
+
+# Rune depends on its forks of the graphics, windowing and text crates.
+# Keep these revisions in sync with crates/desktop/Cargo.toml.
+[patch.crates-io]
+wgpu = { git = "https://github.com/anomalyco/rune", rev = "043b81c03dd188713ac37e26617c2924b6af5e3e" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "043b81c03dd188713ac37e26617c2924b6af5e3e" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "043b81c03dd188713ac37e26617c2924b6af5e3e" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "043b81c03dd188713ac37e26617c2924b6af5e3e" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "043b81c03dd188713ac37e26617c2924b6af5e3e" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "043b81c03dd188713ac37e26617c2924b6af5e3e" }

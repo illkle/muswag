@@ -1,7 +1,8 @@
 use crate::{Action as A, Model, Request, View};
 use muswag_library::{Change, Credentials, Playlist};
+use rune::TextEdit;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Dialog {
     Login,
     Settings,
@@ -13,9 +14,14 @@ pub enum Dialog {
 }
 #[derive(Default)]
 pub struct Form {
-    pub fields: Vec<(&'static str, String)>,
-    pub focus: usize,
-    pub select_all: bool,
+    pub fields: Vec<(&'static str, TextEdit)>,
+}
+impl Form {
+    fn new(fields: impl IntoIterator<Item = (&'static str, TextEdit)>, focus: usize) -> Self {
+        let mut fields: Vec<_> = fields.into_iter().collect();
+        fields[focus].1.focused = true;
+        Self { fields }
+    }
 }
 impl<I> Model<I> {
     fn current_playlist(&self) -> Option<Playlist> {
@@ -44,25 +50,24 @@ impl<I> Model<I> {
                 self.form = Form::default()
             }
             A::PlaybackSettings => {
-                self.form = Form {
-                    fields: vec![
-                        ("Path to mpv", self.prefs.mpv_path.clone()),
-                        ("Audio device", self.prefs.audio_device.clone()),
+                self.form = Form::new(
+                    [
+                        ("Path to mpv", TextEdit::new(&self.prefs.mpv_path)),
+                        ("Audio device", TextEdit::new(&self.prefs.audio_device)),
                     ],
-                    ..Default::default()
-                };
+                    0,
+                );
                 self.dialog = Some(Playback)
             }
             A::SignIn => {
-                self.form = Form {
-                    focus: if self.url.is_empty() { 0 } else { 2 },
-                    fields: vec![
-                        ("Server URL", self.url.clone()),
-                        ("Username", self.username.clone()),
-                        ("Password or API key", String::new()),
+                self.form = Form::new(
+                    [
+                        ("Server URL", TextEdit::new(&self.url)),
+                        ("Username", TextEdit::new(&self.username)),
+                        ("Password or API key", TextEdit::new("").secure()),
                     ],
-                    ..Default::default()
-                };
+                    if self.url.is_empty() { 0 } else { 2 },
+                );
                 self.dialog = Some(Login);
             }
             A::Create | A::Edit => {
@@ -72,10 +77,13 @@ impl<I> Model<I> {
                 } else {
                     Playlist::default()
                 };
-                self.form = Form {
-                    fields: vec![("Name", current.name), ("Description", current.comment)],
-                    ..Default::default()
-                };
+                self.form = Form::new(
+                    [
+                        ("Name", TextEdit::new(current.name)),
+                        ("Description", TextEdit::new(current.comment)),
+                    ],
+                    0,
+                );
                 self.dialog = Some(if editing { Edit } else { Create });
             }
             A::Delete => {
@@ -92,25 +100,21 @@ impl<I> Model<I> {
                     self.form = Form::default()
                 }
             }
-            A::Field(i) => {
-                self.form.focus = i;
-                self.form.select_all = false;
-            }
             A::Submit => match self.dialog {
                 Some(Playback) => {
-                    let path = self.form.fields[0].1.trim();
+                    let path = self.form.fields[0].1.text.trim();
                     if !path.is_empty() && !std::path::Path::new(path).is_file() {
                         self.error = "Choose the path to the mpv executable".into();
                         return;
                     }
                     self.prefs.mpv_path = path.into();
-                    self.prefs.audio_device = self.form.fields[1].1.trim().into();
+                    self.prefs.audio_device = self.form.fields[1].1.text.trim().into();
                     self.save_preferences();
                     self.dialog = None;
                 }
                 Some(Login) => {
                     let f = &self.form.fields;
-                    match Credentials::new(&f[0].1, &f[1].1, &f[2].1) {
+                    match Credentials::new(&f[0].1.text, &f[1].1.text, &f[2].1.text) {
                         Ok(auth) => {
                             self.form.fields[2].1.clear();
                             self.send(Request::Login(auth))
@@ -120,7 +124,7 @@ impl<I> Model<I> {
                 }
                 Some(Create | Edit) => {
                     let f = &self.form.fields;
-                    if f[0].1.trim().is_empty() {
+                    if f[0].1.text.trim().is_empty() {
                         self.error = "Enter a playlist name".into();
                         return;
                     }
@@ -133,8 +137,8 @@ impl<I> Model<I> {
                         id: format!("local-{:032x}", rand::random::<u128>()),
                         ..Default::default()
                     });
-                    p.name = f[0].1.trim().into();
-                    p.comment = f[1].1.clone();
+                    p.name = f[0].1.text.trim().into();
+                    p.comment = f[1].1.text.clone();
                     self.change(base, Some(p));
                 }
                 Some(Delete) => {
@@ -173,44 +177,6 @@ impl<I> Model<I> {
             A::Retry(id) => self.send(Request::Retry(id)),
             _ => (),
         }
-    }
-    pub fn paste(&mut self, text: &str) {
-        if let Some((_, value)) = self.form.fields.get_mut(self.form.focus) {
-            if self.form.select_all {
-                value.clear();
-                self.form.select_all = false;
-            }
-            value.extend(text.chars().filter(|c| !c.is_control()));
-        } else if self.search.focused {
-            self.search.text.push_str(text.trim());
-            self.send(Request::Search(self.search.text.clone()));
-        }
-    }
-    pub(super) fn dialog_key(&mut self, key: &str, shift: bool, cmd: bool) -> bool {
-        let form = &mut self.form;
-        match key {
-            "enter" => self.act(A::Submit),
-            "escape" => self.act(A::Cancel),
-            "tab" if !form.fields.is_empty() => {
-                let n = form.fields.len();
-                form.focus = (form.focus + if shift { n - 1 } else { 1 }) % n;
-                form.select_all = false;
-            }
-            "a" if cmd => form.select_all = true,
-            "backspace" | "delete" => {
-                if let Some((_, s)) = form.fields.get_mut(form.focus) {
-                    if form.select_all {
-                        form.select_all = false;
-                        s.clear();
-                    } else {
-                        s.pop();
-                    }
-                }
-            }
-            _ if !cmd && key.chars().count() == 1 => self.paste(key),
-            _ => return false,
-        }
-        true
     }
 }
 

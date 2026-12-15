@@ -11,7 +11,7 @@ fn main() -> Result<()> {
         .context("Expected a Cargo example under target")?;
     let source = target.join("muswag");
     ensure!(source.is_file(), "Build muswag in this Cargo profile first");
-    let bundle = target.join("muswag.app/Contents");
+    let bundle = target.join("muswag Rune.app/Contents");
     let resources = bundle.join("Resources");
     let bin = bundle.join("MacOS");
     fs::create_dir_all(&resources)?;

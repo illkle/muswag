@@ -1,0 +1,4 @@
+[
+  { "t": 0.45, "type": "tap", "key": "row-3", "hold": 0.05 },
+  { "t": 0.65, "type": "key", "name": "Down", "shift": true }
+]

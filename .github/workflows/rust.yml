@@ -2,7 +2,7 @@ name: Rust desktop
 on:
   pull_request:
   push:
-    branches: [master, feature/rust-gpui]
+    branches: [master, rust-rune]
 permissions:
   contents: read
 
@@ -31,4 +31,4 @@ jobs:
           brew install mpv
           cargo test --locked -p muswag-library --lib player::tests -- --ignored
           cargo run --locked -p muswag --example bundle_macos
-          plutil -lint target/debug/muswag.app/Contents/Info.plist
+          plutil -lint 'target/debug/muswag Rune.app/Contents/Info.plist'

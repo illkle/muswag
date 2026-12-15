@@ -120,9 +120,15 @@ fn paths() -> Result<(PathBuf, Option<PathBuf>)> {
         .context("Cannot locate your application data")?
         .join("muswag");
     if legacy.is_none() {
-        legacy = Some(root.join("library.db"))
+        // Import a signed login once. The two previews never share a writable database.
+        let gpui = root.join("native/muswag.db");
+        legacy = Some(if gpui.try_exists()? {
+            gpui
+        } else {
+            root.join("library.db")
+        });
     }
-    Ok((root.join("native"), legacy))
+    Ok((root.join("rune"), legacy))
 }
 fn run(events: Sender<Event>, tx: Sender<Request>, work: Receiver<Request>) -> Result<()> {
     let (root, legacy) = paths()?;

@@ -4,7 +4,7 @@ mod layout;
 mod search;
 mod worker;
 
-pub use image::{Frame, RgbaImage};
+pub use image::RgbaImage;
 pub use search::Search;
 pub use worker::Event;
 use worker::{Request, Worker};
@@ -180,7 +180,6 @@ pub enum Action {
     Logout,
     Submit,
     Cancel,
-    Field(usize),
     Create,
     Edit,
     Delete,
@@ -455,15 +454,10 @@ impl<I> Model<I> {
         self.loading = true;
         self.load(0)
     }
-    pub fn update(&mut self, event: Event, make: impl FnOnce(RgbaImage) -> I) -> Vec<I> {
-        let mut removed = vec![];
+    pub fn update(&mut self, event: Event, make: impl FnOnce(RgbaImage) -> I) {
         match event {
             Event::Preferences(p) => {
                 self.prefs = p;
-                #[cfg(feature = "snap")]
-                if std::env::var("MUSWAG_QUEUE").as_deref() == Ok("1") {
-                    self.prefs.queue_open = true;
-                }
             }
             Event::Session(url, user) => {
                 self.session += 1;
@@ -483,15 +477,13 @@ impl<I> Model<I> {
                 self.dialog = None;
                 self.form = Form::default();
                 if self.url.is_empty() {
-                    self.act(Action::SignIn)
-                }
-                if self.url.is_empty() {
                     self.view = View::songs();
+                    self.act(Action::SignIn);
                 }
                 self.back.clear();
                 self.forward.clear();
                 self.search = Search::default();
-                removed.extend(self.art.drain().filter_map(|(_, i)| i));
+                self.art.clear();
                 self.art_order.clear();
             }
             Event::Library(playlists, artists, edits) => {
@@ -562,7 +554,7 @@ impl<I> Model<I> {
                 if self.art.len() >= 160
                     && let Some(old) = self.art_order.pop_front()
                 {
-                    removed.extend(self.art.remove(&old).flatten());
+                    self.art.remove(&old);
                 }
                 self.art_order.push_back(key.clone());
                 self.art.insert(key, img.map(make));
@@ -575,7 +567,6 @@ impl<I> Model<I> {
             }
             _ => (),
         }
-        removed
     }
     pub fn status(&self) -> &str {
         if !self.error.is_empty() {
@@ -600,7 +591,9 @@ impl<I> Model<I> {
             return;
         }
         self.error.clear();
-        if !matches!(a, Action::FocusSearch) {
+        if !matches!(a, Action::FocusSearch)
+            && (self.search.focused || !self.search.input.text.is_empty())
+        {
             self.search = Search::default();
         }
         match a {
@@ -731,9 +724,14 @@ impl<I> Model<I> {
             return false;
         }
         if self.dialog.is_some() {
-            return self.dialog_key(key, shift, cmd);
+            match key {
+                "escape" => self.act(Action::Cancel),
+                "enter" if self.form.fields.is_empty() => self.act(Action::Submit),
+                _ => return false,
+            }
+            return true;
         }
-        if self.search.focused && !cmd {
+        if self.search.focused && (!cmd || key == "a") {
             return self.search_key(key);
         }
         if cmd {

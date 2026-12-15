@@ -2,290 +2,263 @@
 mod panel;
 mod theme;
 use theme::rgb;
-#[cfg(feature = "snap")]
-mod snapshot;
-use gpui::{
-    App, Bounds, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, RenderImage,
-    ScrollStrategy, UniformListScrollHandle, Window, WindowBounds, WindowOptions, div, img,
-    prelude::*, px, size, uniform_list,
-};
-use muswag::{Action as A, *};
-use std::sync::Arc;
 
+use muswag::{Action as A, *};
+use rune::{
+    App, AppSpec, Color, Cursor, Cx, El, GrowthSpec, Key, KeyEvent, Phase, Pixels, ScrollSpec, Tx,
+    col, el, row, text, tok::TextStyle,
+};
+#[derive(Clone)]
+enum DropTarget {
+    Queue,
+    Playlist(String),
+}
 struct Music {
-    icons: Icons<Arc<RenderImage>>,
-    m: Model<Arc<RenderImage>>,
-    focus: FocusHandle,
-    scroll: UniformListScrollHandle,
-    disc_scroll: gpui::ScrollHandle,
-    hit_scroll: gpui::ScrollHandle,
-}
-fn line() -> Div {
-    div().flex().flex_row().items_center()
-}
-fn stack() -> Div {
-    div().flex().flex_col().min_w_0()
-}
-fn label(t: impl Into<String>, size: f32, color: u32) -> Div {
-    div()
-        .text_size(px(size))
-        .line_height(px(if size == 12. { 16. } else { size + 6. }))
-        .text_color(rgb(color))
-        .truncate()
-        .child(t.into())
-}
-struct Drag {
-    start: usize,
-    generation: u64,
-}
-impl Render for Drag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        label("＋  Add to queue", 14., BG)
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .bg(rgb(ACCENT))
-    }
-}
-use Icon::*;
-type Ctx<'a> = Context<'a, Music>;
-fn click(cx: &Ctx, id: impl Into<gpui::ElementId>, a: A) -> gpui::Stateful<Div> {
-    line()
-        .id(id)
-        .cursor_pointer()
-        .flex_shrink_0()
-        .rounded(px(7.))
-        .hover(|d| d.opacity(0.82))
-        .on_click(cx.listener(move |s, _, _, cx| {
-            cx.stop_propagation();
-            s.m.act(a.clone());
-            cx.notify()
-        }))
-}
-fn info(it: &Item, active: bool) -> Div {
-    stack()
-        .min_w_0()
-        .flex_1()
-        .child(label(&it.title, 14., if active { ACCENT } else { INK }))
-        .child(label(&it.artist, 12., DIM))
+    icons: Icons<Pixels>,
+    m: Model<Pixels>,
+    dragging: bool,
 }
 impl Music {
-    fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (m, rx) = Model::new();
-        fn make(mut image: RgbaImage) -> Arc<RenderImage> {
-            // GPUI's Metal atlas expects BGRA.
-            for p in image.pixels_mut() {
-                p.0.swap(0, 2);
-            }
-            Arc::new(RenderImage::new([Frame::new(image)]))
+    fn new(handle: rune::AppHandle<Self>) -> Self {
+        let (m, events) = Model::new();
+        fn make(pic: RgbaImage) -> Pixels {
+            Pixels::from_rgba(pic.width(), pic.height(), pic.into_raw())
         }
-        #[cfg(feature = "snap")]
-        snapshot::schedule(w, cx);
-        let focus = cx.focus_handle();
-        focus.focus(w, cx);
-        cx.spawn(async move |this, cx| {
-            while let Ok(event) = rx.recv().await {
-                if this
-                    .update(cx, |s, cx| {
-                        for e in
-                            std::iter::once(event).chain(std::iter::from_fn(|| rx.try_recv().ok()))
-                        {
-                            for image in s.m.update(e, make) {
-                                cx.drop_image(image, None);
-                            }
-                        }
-                        cx.notify()
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        std::thread::spawn(move || {
+            while let Ok(event) = events.recv_blocking() {
+                let batch: Vec<_> = std::iter::once(event)
+                    .chain(std::iter::from_fn(|| events.try_recv().ok()))
+                    .collect();
+                handle.update(move |s, tx| {
+                    tx.instant();
+                    for event in batch {
+                        s.m.update(event, make);
+                    }
+                    s.scroll(tx);
+                });
             }
-        })
-        .detach();
+        });
         Self {
             m,
             icons: Icons::new(make),
-            focus,
-            scroll: UniformListScrollHandle::new(),
-            disc_scroll: Default::default(),
-            hit_scroll: Default::default(),
+            dragging: false,
         }
     }
-    fn icon(&self, i: Icon, c: u32) -> gpui::Img {
-        img(self.icons.get(i, theme::color(c)))
-            .size(px(16.))
-            .flex_shrink_0()
+    fn scroll(&mut self, tx: &mut Tx) {
+        if let Some(i) = self.m.scroll.take() {
+            if i == 0 {
+                tx.scroll_to_instant("viewport", 0., 0.)
+            } else {
+                tx.scroll_center_unless_visible_in_instant("viewport", format!("row-{i}"))
+            }
+        }
     }
-    fn art(&self, it: &Item, n: f32) -> Div {
-        let d = line()
-            .size(px(n))
-            .flex_shrink_0()
-            .rounded(px(if it.portrait { n / 2. } else { 4. }))
-            .overflow_hidden()
-            .bg(rgb(SELECT))
-            .justify_center();
+    fn act(&mut self, a: A, tx: &mut Tx) {
+        tx.instant();
+        let search = matches!(a, A::FocusSearch | A::ClearSearch);
+        if !search && self.m.search.focused {
+            tx.blur();
+        }
+        self.m.act(a);
+        if search {
+            tx.focus("search", false);
+        }
+        self.scroll(tx)
+    }
+    fn key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        // Keep keyboard navigation as immediate as pointer navigation. Animating
+        // a replaced virtual list can leave Rune with stale layout nodes.
+        tx.instant();
+        let cmd = e.mods.cmd || matches!(e.key, Key::Command(_));
+        if matches!(e.key, Key::Command('q')) {
+            tx.quit();
+            return true;
+        }
+        let mut buf = [0; 4];
+        let key: &str = match &e.key {
+            Key::Text(s) => s.as_str(),
+            Key::Command(c) => c.encode_utf8(&mut buf),
+            Key::Delete => "delete",
+            Key::Up => "up",
+            Key::Down => "down",
+            Key::Enter => "enter",
+            Key::Escape => "escape",
+            Key::Home => "home",
+            Key::End => "end",
+            Key::PageDown => "pagedown",
+            Key::PageUp => "pageup",
+            Key::Backspace => "backspace",
+            _ => return false,
+        };
+        if self.m.dialog.is_none() && cmd && key == "f" {
+            self.act(A::FocusSearch, tx);
+            return true;
+        }
+        let was_searching = self.m.search.focused;
+        let handled = self.m.key(key, e.mods.shift, cmd);
+        if was_searching && !self.m.search.focused {
+            tx.blur();
+        }
+        if let Some(i) = self.m.search.cursor {
+            tx.scroll_into_view(format!("hit-{i}"))
+        }
+        self.scroll(tx);
+        handled
+    }
+    fn icon(&self, i: Icon, c: u32) -> El {
+        el().size(16., 16.)
+            .pixels_fit(&self.icons.get(i, theme::color(c)), rune::SurfaceFit::Fill)
+    }
+    fn art(&self, it: &Item, n: f32) -> El {
+        let d = el()
+            .size(n, n)
+            .radius(if it.portrait { n / 2. } else { 4. })
+            .fill(rgb(SELECT))
+            .center();
         if let Some(pic) = self.m.artwork(it, n > 60.) {
-            d.child(
-                img(pic.clone())
-                    .size_full()
-                    .rounded(px(if it.portrait { n / 2. } else { 4. }))
-                    .object_fit(gpui::ObjectFit::Cover),
-            )
+            d.pixels_fit(pic, rune::SurfaceFit::Fill)
         } else {
-            d.border_1()
-                .border_color(rgb(0x3c3c3c))
-                .child(label(it.initial(), 18., DIM).font_weight(FontWeight::SEMIBOLD))
+            d.border(1., rgb(0x3c3c3c))
+                .child(weight(it.initial(), 18., DIM, 600.))
         }
     }
-    fn sidebar(&self, cx: &Ctx) -> Div {
+    fn sidebar(&self) -> El {
         let m = &self.m;
-        let mut history = line().h(px(42.)).pt(px(6.)).justify_end().child(
-            div()
-                .flex_1()
-                .h_full()
-                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                    window.start_window_move()
-                }),
-        );
+        let mut history = line()
+            .h(42.)
+            .pt(6.)
+            .justify_end()
+            .child(el().grow(1.).h_full().window_drag());
         for (i, disabled, a) in [
             (CaretLeftFill, m.back.is_empty(), A::Back),
             (CaretRightFill, m.forward.is_empty(), A::Forward),
         ] {
             history = history.child(
-                click(cx, ("history", i as usize), a)
-                    .size(px(32.))
-                    .justify_center()
+                click(format!("history-{i:?}"), a)
+                    .size(32., 32.)
+                    .center()
                     .child(self.icon(i, if disabled { QUIET } else { INK })),
             );
         }
-        let mut links = stack().gap(px(4.)).pt(px(8.));
-        for (i, name, on, a) in m.nav_items() {
+        let mut links = col().gap(4.).pt(8.);
+        let link = |key: String, i, name: &str, on, a| {
             let c = if on { INK } else { NAV_INK };
-            links = links.child(
-                click(cx, name, a)
-                    .px(px(8.))
-                    .h(px(32.))
-                    .gap(px(8.))
-                    .when(on, |d| d.bg(rgb(PANEL)))
-                    .child(self.icon(i, c))
-                    .child(label(name, 14., c).font_weight(FontWeight::MEDIUM)),
-            );
+            let d = click(key, a)
+                .px(8.)
+                .h(32.)
+                .gap(8.)
+                .child(self.icon(i, c))
+                .child(weight(name, 14., c, 440.).shrink());
+            if on { d.fill(rgb(PANEL)) } else { d }
+        };
+        for (i, name, on, a) in m.nav_items() {
+            links = links.child(link(name.into(), i, name, on, a))
         }
         let head = line()
-            .mt(px(16.))
-            .h(px(32.))
-            .pl(px(8.))
-            .gap(px(2.))
+            .h(32.)
+            .pl(8.)
+            .gap(2.)
+            .child(weight("Playlists", 12., QUIET, 500.).grow(1.))
             .child(
-                label("Playlists", 12., QUIET)
-                    .font_weight(FontWeight::MEDIUM)
-                    .flex_1(),
-            )
-            .child(
-                click(cx, "refresh", A::ReloadPlaylists)
-                    .size(px(32.))
-                    .justify_center()
+                click("refresh", A::ReloadPlaylists)
+                    .size(32., 32.)
+                    .center()
                     .child(self.icon(ArrowsClockwise, INK)),
             )
             .child(
-                click(cx, "create", A::Create)
-                    .size(px(32.))
-                    .justify_center()
+                click("create", A::Create)
+                    .size(32., 32.)
+                    .center()
                     .child(self.icon(Plus, INK)),
             );
-        let mut playlists = stack()
-            .id("playlists")
-            .flex_1()
-            .overflow_y_scroll()
-            .gap(px(4.))
-            .pt(px(4.));
-        for (j, (id, name)) in m.playlists.iter().enumerate() {
+        let mut playlists = col()
+            .key("playlists")
+            .grow(1.)
+            .min_h(0.)
+            .scroll(ScrollSpec::default())
+            .gap(4.)
+            .pt(4.);
+        for (id, name) in &m.playlists {
             let on = matches!(&m.view,View::Playlist{id:k,..} if k==id);
-            let c = if on { INK } else { NAV_INK };
             playlists = playlists.child(
-                click(
-                    cx,
-                    ("playlist", j),
+                link(
+                    format!("playlist-{id}"),
+                    if on { PlaylistFill } else { Playlist },
+                    name,
+                    on,
                     A::Open(View::Playlist {
                         id: id.clone(),
                         name: name.clone(),
                     }),
                 )
-                .px(px(8.))
-                .h(px(32.))
-                .gap(px(8.))
-                .when(on, |d| d.bg(rgb(PANEL)))
-                .drag_over::<Drag>(|v, _, _, _| v.bg(rgb(SELECT)))
-                .on_drop(cx.listener({
-                    let id = id.clone();
-                    move |s, d: &Drag, _, cx| {
-                        if s.m.generation == d.generation {
-                            if !s.m.selected.rows.contains(&d.start) {
-                                s.m.act(A::Select(d.start, false, false))
-                            }
-                            s.m.act(A::Append(id.clone()));
-                            cx.notify()
-                        }
-                    }
-                }))
-                .child(self.icon(if on { PlaylistFill } else { Playlist }, c))
-                .child(label(name, 14., c).font_weight(FontWeight::MEDIUM)),
-            );
-        }
-        let footer = click(cx, "server", A::Settings)
-            .px(px(8.))
-            .gap(px(10.))
-            .h(px(56.))
-            .child(self.icon(HardDrives, NAV_INK))
-            .child(
-                label(&m.server, 14., NAV_INK)
-                    .flex_1()
-                    .font_weight(FontWeight::MEDIUM),
+                .data(DropTarget::Playlist(id.clone())),
             )
+        }
+        let footer = click("server", A::Settings)
+            .px(8.)
+            .gap(10.)
+            .h(56.)
+            .child(self.icon(HardDrives, NAV_INK))
+            .child(weight(&m.server, 14., NAV_INK, 500.).grow(1.).shrink())
             .child(self.icon(CaretUpDown, NAV_INK));
-        stack()
-            .w(px(NAV))
-            .flex_shrink_0()
-            .px(px(8.))
-            .bg(rgb(SIDE))
-            .border_r_1()
-            .border_color(rgb(0x1e1e1e))
+        let mut sidebar = col()
+            .w(NAV)
+            .pl(8.)
+            .pr(9.)
+            .fill(rgb(SIDE))
             .child(history)
             .child(links)
+            .child(el().h(16.))
             .child(head)
-            .child(playlists)
-            .when(!m.progress.is_empty(), |d| {
-                d.child(label(&m.progress, 12., DIM).px_2())
-            })
-            .when(
-                !m.pending_changes.is_empty() && m.progress.is_empty(),
-                |d| {
-                    d.child(click(cx, "pending", A::Settings).child(label(
-                        "Review playlist edits",
-                        13.,
-                        ACCENT,
-                    )))
-                },
-            )
-            .child(footer)
+            .child(playlists);
+        if !m.progress.is_empty() {
+            sidebar = sidebar.child(label(&m.progress, 12., DIM).px(8.))
+        } else if !m.pending_changes.is_empty() {
+            sidebar = sidebar.child(click("pending", A::Settings).child(label(
+                "Review playlist edits",
+                13.,
+                ACCENT,
+            )))
+        }
+        sidebar.child(footer).child(
+            el().absolute(NAV - 1., 0.)
+                .w(1.)
+                .h_full()
+                .fill(rgb(0x1e1e1e)),
+        )
     }
-    fn top(&self, cx: &Ctx, l: Layout) -> Div {
+    fn top(&self, l: Layout) -> El {
         let m = &self.m;
-        let searching = m.search.focused;
-        let search = click(cx, "search", A::FocusSearch)
-            .w(px(l.search))
-            .h(px(34.))
-            .gap(px(8.))
-            .px(px(12.))
-            .rounded(px(11.))
-            .bg(rgb(PANEL))
-            .border_1()
-            .border_color(rgb(BORDER))
+        let input = rune::text_input(&m.search.input, TextStyle::new(14., 400.))
+            .key("search")
+            .label("Search")
+            .placeholder("Search", rgb(DIM))
+            .color(rgb(INK))
+            .single_line()
+            .h(24.)
+            .py(3.)
+            .grow(1.)
+            .min_w(0.)
+            .on_edit(|s: &mut Self| &mut s.m.search.input)
+            .on_input_change(|s: &mut Self, tx: &mut Tx| {
+                tx.instant();
+                s.m.search_changed()
+            })
+            .on_focus_change(|s: &mut Self, focused, tx| {
+                tx.instant();
+                s.m.search.focused = focused;
+            });
+        let search = line()
+            .size(l.search, 34.)
+            .gap(8.)
+            .px(13.)
+            .radius(11.)
+            .fill(rgb(PANEL))
+            .border(1., rgb(if m.search.focused { TRACK } else { BORDER }))
             .child(self.icon(MagnifyingGlass, DIM))
-            .child(label(m.search(), 14., if searching { INK } else { DIM }).flex_1())
-            .when(m.search.text.is_empty(), |d| {
-                d.child(label(
+            .child(input)
+            .child(if m.search.input.text.is_empty() {
+                label(
                     if cfg!(target_os = "macos") {
                         "⌘F"
                     } else {
@@ -293,252 +266,238 @@ impl Music {
                     },
                     12.,
                     DIM,
-                ))
-            })
-            .when(!m.search.text.is_empty(), |d| {
-                d.child(click(cx, "clear", A::ClearSearch).child(self.icon(X, DIM)))
+                )
+            } else {
+                click("clear", A::ClearSearch).child(self.icon(X, DIM))
             });
-        let mut top = line()
-            .h(px(42.))
-            .pt(px(2.))
-            .relative()
-            .flex_shrink_0()
-            .justify_center()
-            .child(search);
+        let mut top = line().h(42.).pt(2.).justify_center().child(search);
         if m.view == View::Albums {
             let (order, icon) = m.album_control();
             top = top.child(
                 line()
-                    .absolute()
-                    .left(px(11.))
-                    .top(px(5.))
-                    .rounded(px(11.))
-                    .bg(rgb(PANEL))
-                    .border_1()
-                    .border_color(rgb(BORDER))
+                    .absolute(11., 5.)
+                    .h(34.)
+                    .radius(11.)
+                    .fill(rgb(PANEL))
+                    .border(1., rgb(BORDER))
                     .child(
-                        click(cx, "order", A::AlbumOrder(false))
-                            .px(px(10.))
-                            .gap(px(6.))
-                            .h(px(32.))
+                        click("order", A::AlbumOrder(false))
+                            .px(11.)
+                            .gap(6.)
+                            .h(32.)
                             .child(self.icon(SlidersHorizontal, DIM))
-                            .child(label(order, 14., DIM).font_weight(FontWeight::MEDIUM)),
+                            .child(weight(order, 14., DIM, 500.)),
                     )
+                    .child(el().size(1., 32.).fill(rgb(TRACK)))
                     .child(
-                        click(cx, "reverse", A::AlbumOrder(true))
-                            .size(px(32.))
-                            .border_l_1()
-                            .border_color(rgb(TRACK))
-                            .justify_center()
+                        click("reverse", A::AlbumOrder(true))
+                            .size(32., 32.)
+                            .center()
                             .child(self.icon(icon, DIM)),
                     ),
             );
         }
         top
     }
-    fn results(&self, cx: &Ctx, l: Layout) -> Div {
+    fn results(&self, l: Layout) -> El {
         let search = &self.m.search;
-        let mut list = stack()
-            .id("results")
-            .track_scroll(&self.hit_scroll)
-            .overflow_y_scroll()
-            .flex_1();
+        let mut list = col().key("matches").grow(1.).scroll(ScrollSpec::default());
         for (i, (item, view)) in search.hits.iter().enumerate() {
-            list = list.child(
-                click(cx, ("hit", i), A::Open(view.clone()))
-                    .h(px(ROW))
-                    .px(px(8.))
-                    .gap(px(10.))
-                    .when(search.cursor == Some(i), |d| d.bg(rgb(SELECT)))
-                    .child(self.art(item, 40.))
-                    .child(info(item, false)),
-            );
+            let hit = click(format!("hit-{i}"), A::Open(view.clone()))
+                .preserve_focus_on_press(true)
+                .h(ROW)
+                .px(8.)
+                .gap(10.)
+                .child(self.art(item, 40.))
+                .child(info(item, false).w(l.search - 76.));
+            list = list.child(if search.cursor == Some(i) {
+                hit.fill(rgb(SELECT))
+            } else {
+                hit
+            });
         }
         if search.hits.is_empty() {
-            list = list.child(label("No results", 14., DIM).p_2())
+            list = list.child(label("No results", 14., DIM).padding(8.))
         }
-        stack()
-            .absolute()
-            .left(px((l.main - l.search) / 2.))
-            .top(px(41.))
-            .w(px(l.search))
-            .h(px(search.height()))
-            .rounded(px(11.))
-            .bg(rgb(PANEL))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .p(px(4.))
-            .shadow_lg()
-            .occlude()
+        col()
+            .key("results")
+            .absolute((l.main - l.search) / 2., 41.)
+            .size(l.search, search.height())
+            .radius(11.)
+            .fill(rgb(PANEL))
+            .border(1., rgb(BORDER))
+            .padding(5.)
             .child(list)
     }
-    fn hero_art(&self, it: &Item) -> Div {
+    fn hero_art(&self, it: &Item) -> El {
         if matches!(self.m.view, View::Playlist { .. }) && self.m.total >= 4 {
-            let mut grid = stack()
-                .size(px(200.))
-                .flex_shrink_0()
-                .overflow_hidden()
-                .rounded(px(4.));
+            let mut grid = col().size(200., 200.);
             for i in [0, 2] {
-                grid = grid.child(
-                    line().children(
-                        (i..i + 2)
-                            .filter_map(|j| self.m.item(j))
-                            .map(|song| self.art(song, 100.)),
-                    ),
-                )
+                let mut pair = row();
+                for j in i..i + 2 {
+                    if let Some(song) = self.m.item(j) {
+                        pair = pair.child(self.art(song, 100.))
+                    }
+                }
+                grid = grid.child(pair)
             }
             grid
         } else {
             self.art(it, 200.)
         }
     }
-    fn artist_view(&self, l: Layout, cx: &Ctx) -> Div {
+    fn artist_view(&self, l: Layout) -> El {
         let m = &self.m;
-        let mut split = div().flex().flex_1().min_h_0();
+        let mut split = row().key("artist-split").grow(1.).min_h(0.);
         if l.main >= 600. {
-            let index = uniform_list(
-                "artist-index",
-                m.artists.len() + 2,
-                cx.processor(|s, r: std::ops::Range<usize>, _, cx| {
-                    r.map(|i| {
-                        let row = div().h(px(44.));
+            let index = col()
+                .key("artist-index")
+                .growth(GrowthSpec::default())
+                .virtual_rows(
+                    m.artists.len() + 2,
+                    44.,
+                    |_: &Self, i| format!("artist-{i}").into(),
+                    |s, i| {
+                        let key = format!("artist-{i}");
                         let Some(artist) = s.m.artists.get(i) else {
-                            return row;
+                            return el().key(key).h(44.);
                         };
                         let view = artist.artist_view();
                         let active = s.m.view == view;
-                        row.child(
-                            click(cx, ("artist", i), A::Open(view))
-                                .size_full()
-                                .gap(px(12.))
-                                .px(px(8.))
-                                .when(active, |d| d.bg(rgb(SELECT)))
-                                .child(s.art(artist, 32.))
-                                .child(label(&artist.title, 14., INK)),
-                        )
-                    })
-                    .collect()
-                }),
-            )
-            .size_full();
-            split = split.child(
-                stack()
-                    .w(px(NAV))
-                    .px(px(8.))
-                    .pr(px(18.))
-                    .border_r_1()
-                    .border_color(rgb(0x1e1e1e))
-                    .child(index),
-            );
+                        let entry = click(key, A::Open(view))
+                            .w_full()
+                            .h(44.)
+                            .gap(12.)
+                            .px(8.)
+                            .child(s.art(artist, 32.))
+                            .child(label(&artist.title, 14., INK).shrink());
+                        if active {
+                            entry.fill(rgb(SELECT))
+                        } else {
+                            entry
+                        }
+                    },
+                );
+            split = split
+                .child(
+                    col()
+                        .key("artist-list")
+                        .w(NAV - 1.)
+                        .pl(8.)
+                        .pr(18.)
+                        .scroll(ScrollSpec::default())
+                        .child(index),
+                )
+                .child(el().w(1.).fill(rgb(0x1e1e1e)));
         }
-        let mut tracks = stack()
-            .id("discography")
-            .flex_1()
-            .overflow_y_scroll()
-            .track_scroll(&self.disc_scroll);
+        let mut tracks = col()
+            .key("viewport")
+            .grow(1.)
+            .min_h(0.)
+            .scroll(ScrollSpec::default())
+            .scroll_margin(PLAYER);
         for i in 0..m.total {
             if let Some(album) = m.releases.get(&i) {
-                let play = click(cx, ("release", i), A::Activate(i))
-                    .w(px(72.))
-                    .h(px(32.))
-                    .justify_center()
-                    .gap(px(6.))
-                    .bg(rgb(PRIMARY))
+                let play = click(format!("release-{i}"), A::Activate(i))
+                    .size(72., 32.)
+                    .center()
+                    .gap(6.)
+                    .fill(rgb(PRIMARY))
                     .child(self.icon(PlayFill, PANEL))
                     .child(label("Play", 14., PANEL));
                 tracks = tracks.child(
                     line()
-                        .h(px(144.))
-                        .flex_shrink_0()
-                        .pl(px(8.))
-                        .pb(px(8.))
-                        .gap(px(16.))
+                        .key(format!("release-heading-{i}"))
+                        .h(144.)
+                        .pl(8.)
+                        .pb(8.)
+                        .gap(16.)
                         .child(self.art(album, 128.))
                         .child(
-                            stack()
-                                .flex_1()
-                                .h(px(128.))
+                            col()
+                                .grow(1.)
+                                .min_w(0.)
+                                .h(128.)
                                 .justify_end()
-                                .gap(px(8.))
-                                .child(label(&album.title, 20., INK).font_weight(FontWeight::BOLD))
+                                .gap(8.)
+                                .child(weight(&album.title, 20., INK, 650.))
                                 .child(label(&album.artist, 14., DIM))
                                 .child(play),
                         ),
                 );
             }
-            tracks = tracks.child(self.track(i, l, cx).flex_shrink_0())
+            tracks = tracks.child(self.track(i, l))
         }
         if m.total == 0 {
-            tracks = tracks.child(label(m.status(), 14., DIM))
+            tracks = tracks.child(label(m.status(), 14., DIM).key("status"))
         }
-        tracks = tracks.child(div().h(px(PLAYER)).flex_shrink_0());
+        tracks = tracks.child(el().key("end-padding").h(PLAYER));
         split.child(
-            stack()
-                .flex_1()
-                .pl(px(8.))
-                .pr(px(18.))
-                .child(self.heading(cx, l))
+            col()
+                .key("discography")
+                .grow(1.)
+                .min_w(0.)
+                .pl(8.)
+                .pr(18.)
+                .child(self.heading(l))
                 .child(tracks),
         )
     }
-    fn heading(&self, cx: &Ctx, l: Layout) -> Div {
+    fn heading(&self, l: Layout) -> El {
         let m = &self.m;
-        let mut bar = stack().flex_shrink_0();
+        let mut bar = col().key(if m.detail.is_some() {
+            "hero"
+        } else {
+            "table-head"
+        });
         if let Some(it) = &m.detail {
             let buttons = line()
-                .mt(px(12.))
-                .h(px(40.))
-                .gap(px(5.))
+                .h(40.)
+                .gap(5.)
                 .child(
-                    click(cx, "play-album", A::Activate(0))
-                        .bg(rgb(PRIMARY))
-                        .h_full()
-                        .w(px(128.))
-                        .justify_center()
-                        .gap(px(8.))
+                    click("play-album", A::Activate(0))
+                        .fill(rgb(PRIMARY))
+                        .size(128., 40.)
+                        .center()
+                        .gap(8.)
                         .child(self.icon(PlayFill, PANEL))
-                        .child(label("Play", 16., PANEL).font_weight(FontWeight::MEDIUM)),
+                        .child(weight("Play", 16., PANEL, 500.)),
                 )
                 .child(
-                    click(cx, "shuffle", A::ShuffleSource)
-                        .bg(rgb(SELECT))
-                        .h_full()
-                        .w(px(126.))
-                        .justify_center()
-                        .gap(px(8.))
+                    click("shuffle", A::ShuffleSource)
+                        .fill(rgb(SELECT))
+                        .size(126., 40.)
+                        .center()
+                        .gap(8.)
                         .child(self.icon(Shuffle, INK))
-                        .child(label("Shuffle", 16., INK).font_weight(FontWeight::MEDIUM)),
+                        .child(weight("Shuffle", 16., INK, 500.)),
                 );
-            let buttons = buttons.when(matches!(m.view, View::Playlist { .. }), |d| {
-                d.child(
-                    click(cx, "edit", A::Edit)
-                        .px_2()
-                        .child(label("Edit", 14., INK)),
-                )
-                .child(
-                    click(cx, "delete", A::Delete)
-                        .px_2()
-                        .child(label("Delete", 14., DIM)),
-                )
-            });
+            let buttons = if matches!(m.view, View::Playlist { .. }) {
+                buttons
+                    .child(click("edit", A::Edit).px(8.).child(label("Edit", 14., INK)))
+                    .child(
+                        click("delete", A::Delete)
+                            .px(8.)
+                            .child(label("Delete", 14., DIM)),
+                    )
+            } else {
+                buttons
+            };
             bar = bar.child(
                 line()
-                    .h(px(228.))
-                    .pl(px(8.))
-                    .pb(px(4.))
-                    .gap(px(20.))
+                    .h(228.)
+                    .pl(8.)
+                    .pb(4.)
+                    .gap(20.)
                     .child(self.hero_art(it))
                     .child(
-                        stack()
-                            .flex_1()
-                            .h(px(200.))
+                        col()
+                            .grow(1.)
+                            .min_w(0.)
+                            .h(200.)
                             .justify_end()
-                            .child(
-                                label(&it.title, 36., INK)
-                                    .font_weight(FontWeight::BOLD)
-                                    .mb(px(6.)),
-                            )
+                            .child(weight(&it.title, 36., INK, 700.))
+                            .child(el().h(6.))
                             .child(label(
                                 &it.artist,
                                 if matches!(m.view, View::Playlist { .. }) {
@@ -548,7 +507,8 @@ impl Music {
                                 },
                                 DIM,
                             ))
-                            .child(label(&m.metadata, 14., DIM).mt(px(6.)))
+                            .child(label(&m.metadata, 14., DIM).pt(6.))
+                            .child(el().h(12.))
                             .child(buttons),
                     ),
             );
@@ -556,40 +516,36 @@ impl Music {
             m.view,
             View::Songs(_) | View::Playlist { .. } | View::Artist { .. }
         ) {
-            let mut buttons = line().h(px(40.)).pl(px(9.)).pb(px(8.)).gap(px(12.)).child(
-                click(cx, "shuffle", A::ShuffleSource)
-                    .w(px(90.))
-                    .h(px(30.))
-                    .justify_center()
-                    .gap(px(6.))
-                    .bg(rgb(SELECT))
+            let mut buttons = line().h(40.).pl(9.).pb(8.).gap(12.).child(
+                click("shuffle", A::ShuffleSource)
+                    .size(90., 30.)
+                    .center()
+                    .gap(6.)
+                    .fill(rgb(SELECT))
                     .child(self.icon(Shuffle, INK))
-                    .child(label("Shuffle", 14., INK).font_weight(FontWeight::MEDIUM)),
+                    .child(weight("Shuffle", 14., INK, 500.)),
             );
             if matches!(m.view, View::Artist { .. }) {
                 return bar.child(buttons);
             }
             if !matches!(m.view, View::Songs(_)) {
-                buttons =
-                    buttons.child(label(m.view.name(), 16., INK).font_weight(FontWeight::SEMIBOLD))
+                buttons = buttons.child(weight(m.view.name(), 16., INK, 600.))
             }
             bar = bar.child(buttons)
         }
         if matches!(m.view, View::Playlist { .. }) && !m.selected.rows.is_empty() {
             bar = bar.child(
                 line()
-                    .gap_3()
-                    .pl_2()
-                    .h(px(32.))
-                    .child(
-                        click(cx, "move-up", A::MoveSongs(true)).child(label("Move up", 13., DIM)),
-                    )
-                    .child(click(cx, "move-down", A::MoveSongs(false)).child(label(
+                    .gap(12.)
+                    .pl(8.)
+                    .h(32.)
+                    .child(click("move-up", A::MoveSongs(true)).child(label("Move up", 13., DIM)))
+                    .child(click("move-down", A::MoveSongs(false)).child(label(
                         "Move down",
                         13.,
                         DIM,
                     )))
-                    .child(click(cx, "remove-selected", A::RemoveSongs).child(label(
+                    .child(click("remove-selected", A::RemoveSongs).child(label(
                         "Remove selected",
                         13.,
                         DIM,
@@ -598,67 +554,66 @@ impl Music {
         }
         let sort = |field: &'static str, t: &'static str| {
             let active = m.sort_icon(field).is_some();
-            click(cx, field, A::Sort(field)).child(label(t, 12., if active { INK } else { DIM }))
+            click(field, A::Sort(field)).child(label(t, 12., if active { INK } else { DIM }))
         };
         let mut headers = line()
-            .gap(px(12.))
-            .px(px(8.))
-            .h(px(32.))
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            .child(label("#", 12., DIM).w(px(32.)));
+            .gap(12.)
+            .px(8.)
+            .h(31.)
+            .child(label("#", 12., DIM).w(32.));
         if matches!(m.view, View::Album { .. }) {
             headers = headers
-                .child(label("Title", 12., DIM).w(px(l.title)))
-                .child(label("Artist", 12., DIM).w(px(l.album)));
+                .child(label("Title", 12., DIM).w(l.title))
+                .child(label("Artist", 12., DIM).w(l.album));
         } else {
             let mut title = line()
-                .w(px(l.title))
-                .gap(px(8.))
+                .w(l.title)
                 .child(sort("title", "Title"))
-                .when(matches!(m.view, View::Songs(_)), |d| {
-                    d.child(sort("artist", "Artist"))
-                });
-            let mut album = line().w(px(l.album)).child(sort("album", "Album"));
+                .child(el().w(8.));
+            if matches!(m.view, View::Songs(_)) {
+                title = title.child(sort("artist", "Artist"))
+            }
+            let mut album = line().w(l.album).child(sort("album", "Album"));
             if let Some(i) = m.sort_icon("title").or(m.sort_icon("artist")) {
-                title = title.child(self.icon(i, INK).ml(px(-8.)))
+                title = title.child(self.icon(i, INK))
             }
             if let Some(i) = m.sort_icon("album") {
                 album = album.child(self.icon(i, INK))
             }
-            headers = headers.child(div().w(px(40.))).child(title).child(album);
+            headers = headers.child(el().w(40.)).child(title).child(album);
         }
-        bar.child(headers.child(label("Time", 12., DIM).w(px(48.)).text_right()))
-            .pb(px(4.))
+        bar.child(headers.child(right("Time", 48.)))
+            .child(el().h(1.).fill(rgb(BORDER)))
+            .pb(4.)
     }
-    fn credit_link(&self, it: &Item, i: usize, cx: &Ctx) -> gpui::Stateful<Div> {
-        label(&it.artist, 14., DIM)
-            .id(("artist-link", i))
-            .when(!it.artist_id.is_empty(), |d| {
-                let artist = View::Artist {
-                    id: it.artist_id.clone(),
-                    name: it.artist.clone(),
-                };
-                d.cursor_pointer()
-                    .hover(|v| v.underline())
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        cx.stop_propagation();
-                        s.m.act(A::Open(artist.clone()));
-                        cx.notify()
-                    }))
-            })
+    fn link(&self, i: usize, name: &str, id: &str, artist: bool, width: f32) -> El {
+        let text = label(name, 14., DIM).w(width);
+        if id.is_empty() {
+            return text;
+        }
+        let view = if artist {
+            View::Artist {
+                id: id.into(),
+                name: name.into(),
+            }
+        } else {
+            View::Album {
+                id: id.into(),
+                name: name.into(),
+            }
+        };
+        text.key(format!("credit-{i}"))
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut Self, tx: &mut Tx| s.act(A::Open(view.clone()), tx))
     }
-    fn track(&self, i: usize, l: Layout, cx: &Ctx) -> Div {
-        let outer = div().h(px(ROW)).p(px(2.)).w_full();
+    fn track(&self, i: usize, l: Layout) -> El {
+        let outer = col().key(format!("row-{i}")).w_full().h(ROW).padding(2.);
         let Some(it) = self.m.item(i) else {
             return outer;
         };
         let selected = self.m.selected.rows.contains(&i);
         let playing = self.m.now.as_ref().is_some_and(|n| n.id == it.id);
-        let drag = Drag {
-            start: i,
-            generation: self.m.generation,
-        };
+        let gen_id = self.m.generation;
         let detail = matches!(self.m.view, View::Album { .. } | View::Artist { .. });
         let number = if detail {
             it.track.unwrap_or(i + 1)
@@ -666,135 +621,145 @@ impl Music {
             i + 1
         };
         let mut song = line()
-            .id(("song", i))
-            .size_full()
-            .px(px(6.))
-            .gap(px(12.))
-            .rounded(px(8.))
-            .when(selected, |d| d.bg(rgb(SELECT)))
-            .when(!selected, |d| d.hover(|d| d.bg(rgb(HOVER))))
-            .child(label(number.to_string(), 12., DIM).w(px(32.)));
+            .w_full()
+            .h(44.)
+            .px(6.)
+            .gap(12.)
+            .radius(8.)
+            .child(label(number.to_string(), 12., DIM).w(32.));
         if detail {
             song = song
-                .child(label(&it.title, 14., if playing { ACCENT } else { INK }).w(px(l.title)))
-                .child(self.credit_link(it, i, cx).w(px(l.album)))
+                .child(label(&it.title, 14., if playing { ACCENT } else { INK }).w(l.title))
+                .child(self.link(i, &it.artist, &it.artist_id, true, l.album))
         } else {
             song = song
                 .child(self.art(it, 40.))
-                .child(info(it, playing))
-                .child(
-                    label(&it.album, 14., DIM)
-                        .w(px(l.album))
-                        .flex_shrink_0()
-                        .id(("album-link", i))
-                        .when(!it.album_id.is_empty(), |d| {
-                            d.cursor_pointer()
-                                .hover(|v| v.underline())
-                                .on_click(cx.listener({
-                                    let album = View::Album {
-                                        id: it.album_id.clone(),
-                                        name: it.album.clone(),
-                                    };
-                                    move |s, _, _, cx| {
-                                        cx.stop_propagation();
-                                        s.m.act(A::Open(album.clone()));
-                                        cx.notify()
-                                    }
-                                }))
-                        }),
-                )
+                .child(info(it, playing).w(l.title))
+                .child(self.link(i, &it.album, &it.album_id, false, l.album))
         }
         if self.m.view != View::Artists {
-            song = song.child(
-                label(&it.time, 12., DIM)
-                    .w(px(48.))
-                    .flex_shrink_0()
-                    .text_right(),
-            )
+            song = song.child(right(&it.time, 48.))
         }
-        outer.child(
-            song.on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
-                let mods = e.modifiers();
-                s.m.act(if e.click_count() == 2 {
-                    A::Activate(i)
-                } else {
-                    A::Select(i, mods.shift, mods.platform || mods.control)
-                });
-                cx.notify()
-            }))
-            .on_drag(drag, |drag, _, _, cx| cx.new(|_| Drag { ..*drag })),
-        )
+        outer
+            .child(if selected {
+                song.fill(rgb(SELECT))
+            } else {
+                song.hover_fill(rgb(HOVER))
+            })
+            .on_drag(move |s: &mut Self, d, tx| {
+                if d.cancelled() || gen_id != s.m.generation {
+                    s.dragging = false;
+                    return;
+                }
+                match d.phase {
+                    Phase::Down => s.dragging = false,
+                    Phase::Move => s.dragging |= d.dx.hypot(d.dy) > 5.,
+                    Phase::Up if s.dragging || d.dx.hypot(d.dy) > 5. => {
+                        s.dragging = false;
+                        let [x, y] = d.window_point();
+                        tx.element_at(x, y, move |s: &mut Self, hit, tx| {
+                            if s.m.generation != gen_id {
+                                return;
+                            }
+                            let Some(target) = hit.as_ref().and_then(|h| h.data::<DropTarget>())
+                            else {
+                                return;
+                            };
+                            if !s.m.selected.rows.contains(&i) {
+                                s.m.act(A::Select(i, false, false))
+                            }
+                            s.act(
+                                match target {
+                                    DropTarget::Queue => A::Add,
+                                    DropTarget::Playlist(id) => A::Append(id.clone()),
+                                },
+                                tx,
+                            );
+                        });
+                    }
+                    Phase::Up => {
+                        let mods = tx.mods();
+                        s.act(
+                            if d.clicks == 2 {
+                                A::Activate(i)
+                            } else {
+                                A::Select(i, mods.shift, mods.cmd || mods.ctrl)
+                            },
+                            tx,
+                        )
+                    }
+                }
+            })
     }
-    fn tile(&self, i: usize, n: f32, cx: &Ctx) -> Div {
-        let d = div().w(px(n)).h(px(n + 44.)).p(px(2.));
+    fn tile(&self, i: usize, n: f32) -> El {
+        let d = col().key(format!("tile-{i}")).size(n, n + 44.).padding(2.);
         let Some(it) = self.m.item(i) else { return d };
         d.child(
-            click(cx, ("tile", i), A::Activate(i))
-                .flex_col()
-                .items_start()
-                .size_full()
-                .p(px(6.))
-                .rounded(px(10.))
+            col()
+                .w_full()
+                .h_full()
+                .padding(6.)
+                .radius(10.)
+                .hover_fill(rgb(HOVER))
+                .cursor(Cursor::Pointer)
                 .child(self.art(it, n - 16.))
-                .child(
-                    label(&it.title, 14., INK)
-                        .w_full()
-                        .mt(px(8.))
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .child(label(it.caption(), 12., DIM).w_full()),
+                .child(el().h(8.))
+                .child(weight(&it.title, 14., INK, 500.).w_full())
+                .child(label(it.caption(), 12., DIM).w_full())
+                .on_press(move |s: &mut Self, tx: &mut Tx| s.act(A::Activate(i), tx)),
         )
     }
-    fn queue_row(&self, mut index: usize, cx: &Ctx) -> Div {
-        let outer = div().h(px(48.)).w_full();
+    fn queue_row(&self, index: usize) -> El {
+        let mut at = index;
+        let outer = col().key(format!("queue-row-{index}")).h(ROW).w_full();
         for (section, (name, items)) in self.m.queue_sections().into_iter().enumerate() {
             if items.is_empty() {
                 continue;
             }
-            if index > items.len() {
-                index -= items.len() + 1;
+            if at > items.len() {
+                at -= items.len() + 1;
                 continue;
             }
-            if index == 0 {
-                return outer.child(
-                    line()
-                        .h_full()
-                        .child(
-                            label(name, 14., INK)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .flex_1(),
-                        )
-                        .when(section == 1, |d| {
-                            d.child(
-                                click(cx, "clear-queue", A::ClearQueue)
-                                    .child(label("Clear", 13., DIM)),
-                            )
-                        }),
-                );
+            if at == 0 {
+                let mut header = line().h(ROW).child(weight(name, 14., INK, 600.).grow(1.));
+                if section == 1 {
+                    header = header
+                        .child(click("clear-queue", A::ClearQueue).child(label("Clear", 13., DIM)))
+                }
+                return outer.child(header);
             }
-            let j = index - 1;
+            let j = at - 1;
             let it = &items[j];
-            let mut row = click(cx, ("q", it.key as usize), A::Queue(it.key))
-                .size_full()
-                .gap(px(10.))
-                .pr(px(6.))
-                .child(self.art(it, 40.))
-                .child(info(it, section == 0));
+            let mut row = line()
+                .h(ROW)
+                .gap(10.)
+                .pr(6.)
+                .radius(7.)
+                .hover_fill(rgb(HOVER))
+                .child(
+                    click(format!("q-{}", it.key), A::Queue(it.key))
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(10.)
+                        .child(self.art(it, 40.))
+                        .child(info(it, section == 0).grow(1.).shrink()),
+                );
             if section == 1 {
                 if j > 0 {
                     row = row.child(
-                        click(cx, ("up", j), A::MoveBefore(it.key, items[j - 1].key))
+                        click(format!("up-{j}"), A::MoveBefore(it.key, items[j - 1].key))
                             .child(self.icon(ArrowUp, DIM)),
                     )
                 }
                 if j + 1 < items.len() {
                     row = row.child(
-                        click(cx, ("down", j), A::MoveBefore(items[j + 1].key, it.key))
+                        click(format!("down-{j}"), A::MoveBefore(items[j + 1].key, it.key))
                             .child(self.icon(ArrowDown, DIM)),
                     )
                 }
-                row =
-                    row.child(click(cx, ("remove", j), A::Remove(it.key)).child(self.icon(X, DIM)));
+                row = row.child(
+                    click(format!("remove-{j}"), A::Remove(it.key)).child(self.icon(X, DIM)),
+                );
             } else {
                 row = row.child(label(&it.time, 12., DIM))
             }
@@ -802,7 +767,7 @@ impl Music {
         }
         outer
     }
-    fn queue(&self, cx: &Ctx) -> gpui::Stateful<Div> {
+    fn queue(&self) -> El {
         let count = self
             .m
             .queue_sections()
@@ -811,306 +776,249 @@ impl Music {
             .map(|(_, items)| items.len() + 1)
             .sum::<usize>();
         let body = if count == 0 {
-            label("Queue is empty", 14., DIM).pt(px(12.))
+            label("Queue is empty", 14., DIM).pt(12.)
         } else {
-            div().size_full().child(
-                uniform_list(
-                    "queue-scroll",
-                    count,
-                    cx.processor(|s, r: std::ops::Range<usize>, _, cx| {
-                        r.map(|i| s.queue_row(i, cx)).collect()
-                    }),
+            col()
+                .key("queue-scroll")
+                .grow(1.)
+                .min_h(0.)
+                .scroll(ScrollSpec::default())
+                .child(
+                    col()
+                        .key("queue-items")
+                        .growth(GrowthSpec::default())
+                        .virtual_rows(
+                            count,
+                            ROW,
+                            |_: &Self, i| format!("queue-row-{i}").into(),
+                            |s, i| s.queue_row(i),
+                        ),
                 )
-                .size_full(),
-            )
         };
-        stack()
-            .id("queue")
-            .w(px(QUEUE))
-            .flex_shrink_0()
-            .bg(rgb(SIDE))
-            .border_l_1()
-            .border_color(rgb(0x1e1e1e))
-            .px(px(16.))
-            .pt(px(44.))
+        col()
+            .key("queue")
+            .data(DropTarget::Queue)
+            .w(QUEUE)
+            .pl(17.)
+            .pr(16.)
+            .pt(44.)
+            .fill(rgb(if self.dragging { SELECT } else { SIDE }))
             .child(body)
-            .drag_over::<Drag>(|v, _, _, _| v.bg(rgb(SELECT)))
-            .on_drop(cx.listener(|s, d: &Drag, _, cx| {
-                if s.m.generation == d.generation {
-                    if !s.m.selected.rows.contains(&d.start) {
-                        s.m.act(A::Select(d.start, false, false))
-                    }
-                    s.m.act(A::Add);
-                    cx.notify()
-                }
-            }))
+            .child(el().absolute(0., 0.).w(1.).h_full().fill(rgb(0x1e1e1e)))
     }
-    fn slider(&self, cx: &Ctx, volume: bool) -> gpui::Stateful<Div> {
+    fn slider(&self, volume: bool) -> El {
         let m = &self.m;
         let progress = if volume {
             if m.muted { 0. } else { m.volume }
         } else {
             (m.pos / m.duration.max(1.)).clamp(0., 1.) as f32
         };
-        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
-        let observed = bounds.clone();
-        line()
-            .id(if volume { "volume" } else { "seek" })
-            .relative()
-            .h(px(16.))
-            .cursor_pointer()
-            .when(volume, |d| d.w(px(112.)))
-            .when(!volume, |d| d.flex_1())
+        let d = col()
+            .key(if volume { "volume" } else { "seek" })
+            .h(16.)
+            .justify_center()
+            .cursor(Cursor::Pointer)
             .child(
-                gpui::canvas(move |b, _, _| observed.set(b), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
+                row()
+                    .h(4.)
+                    .radius(2.)
+                    .fill(rgb(TRACK))
+                    .child(el().h_full().radius(2.).w_frac(progress).fill(rgb(INK))),
             )
-            .child(
-                div()
-                    .w_full()
-                    .h(px(4.))
-                    .rounded(px(2.))
-                    .bg(rgb(TRACK))
-                    .child(
-                        div()
-                            .h_full()
-                            .rounded(px(2.))
-                            .w(gpui::relative(progress))
-                            .bg(rgb(INK)),
-                    ),
-            )
-            .on_click(cx.listener(move |s, e: &ClickEvent, _, _| {
-                let b = bounds.get();
-                let f = ((e.position().x - b.origin.x) / b.size.width) as f64;
-                s.m.act(if volume { A::Volume(f) } else { A::Seek(f) })
-            }))
+            .on_press(move |s: &mut Self, tx: &mut Tx| {
+                if let Some(p) = tx.press_point() {
+                    let f = (p.x / p.w) as f64;
+                    s.m.act(if volume { A::Volume(f) } else { A::Seek(f) })
+                }
+            });
+        if volume { d.w(112.) } else { d.grow(1.) }
     }
-    fn player(&self, cx: &Ctx, l: Layout) -> Div {
+    fn player(&self, l: Layout, h: f32) -> El {
         let m = &self.m;
-        let mut current = line().flex_1().min_w_0().gap(px(10.));
+        let side = (l.main - 48. - 192.) / 2.;
+        let mut current = line().w(side).gap(10.);
         if let Some(it) = &m.now {
-            current = current.child(self.art(it, 40.)).child(info(it, false))
+            current = current
+                .child(self.art(it, 40.))
+                .child(info(it, false).grow(1.).shrink())
         } else {
-            current =
-                current
-                    .child(self.icon(MusicNotes, DIM))
-                    .child(label("Nothing playing", 14., DIM))
+            current = current
+                .child(self.icon(MusicNotes, DIM))
+                .child(label("Nothing playing", 14., DIM).shrink())
         }
-        let mut controls = line().pr(px(40.)).gap(px(8.)).flex_shrink_0();
+        let mut controls = line().gap(8.);
         for (j, (icon, c, a)) in m.transport().into_iter().enumerate() {
-            controls = controls.child(
-                click(cx, ("control", j), a)
-                    .size(px(32.))
-                    .justify_center()
-                    .when(j == 2, |d| d.bg(rgb(PRIMARY)).rounded_full())
-                    .child(self.icon(icon, c)),
-            )
+            let button = click(format!("control-{j}"), a)
+                .size(32., 32.)
+                .center()
+                .child(self.icon(icon, c));
+            controls = controls.child(if j == 2 {
+                button.fill(rgb(PRIMARY)).radius(16.)
+            } else {
+                button
+            })
         }
-        let mut volume = line().flex_1().min_w_0().gap(px(5.)).justify_end().child(
-            click(cx, "mute", A::Mute)
-                .size(px(30.))
-                .justify_center()
+        let mut volume = line().w(side + 40.).gap(5.).justify_end().child(
+            click("mute", A::Mute)
+                .size(30., 30.)
+                .center()
                 .child(self.icon(m.volume_icon(), INK)),
         );
         if l.main >= 580. {
-            volume = volume.child(self.slider(cx, true))
+            volume = volume.child(self.slider(true))
         }
-        volume = volume.child(
-            click(cx, "toggle", A::ShowQueue)
-                .size(px(30.))
-                .justify_center()
-                .when(m.prefs.queue_open, |d| d.bg(rgb(SELECT)))
-                .child(self.icon(if m.prefs.queue_open { QueueFill } else { Queue }, INK)),
-        );
-        stack()
-            .absolute()
-            .left(px(15.))
-            .right(px(15.))
-            .bottom(px(5.))
-            .h(px(78.))
-            .rounded(px(11.))
-            .bg(rgb(PANEL))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .p(px(8.))
-            .gap(px(4.))
-            .occlude()
+        let toggle = click("toggle", A::ShowQueue)
+            .size(30., 30.)
+            .center()
+            .child(self.icon(if m.prefs.queue_open { QueueFill } else { Queue }, INK));
+        volume = volume.child(if m.prefs.queue_open {
+            toggle.fill(rgb(SELECT))
+        } else {
+            toggle
+        });
+        col()
+            .key("player")
+            .absolute(15., h - 83.)
+            .size(l.main - 30., 78.)
+            .radius(11.)
+            .fill(rgb(PANEL))
+            .border(1., rgb(BORDER))
+            .padding(9.)
+            .gap(4.)
+            .child(line().h(40.).child(current).child(controls).child(volume))
             .child(
                 line()
-                    .h(px(40.))
-                    .child(current)
-                    .child(controls)
-                    .child(volume),
-            )
-            .child(
-                line()
-                    .gap(px(8.))
-                    .child(label(time(m.pos), 12., DIM).w(px(36.)))
-                    .child(self.slider(cx, false))
-                    .child(label(time(m.duration), 12., DIM).w(px(36.)).text_right()),
+                    .gap(8.)
+                    .child(label(time(m.pos), 12., DIM).w(36.))
+                    .child(self.slider(false))
+                    .child(right(time(m.duration), 36.)),
             )
     }
-}
-impl Render for Music {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        theme::update(self.m.prefs.theme, w.appearance());
-        let l = self.m.layout(w.viewport_size().width.into());
-        let albums = self.m.view == View::Albums;
-        let cols = if albums { l.cols } else { 1 };
-        if self.m.total > 0
-            && let Some(i) = self.m.scroll.take()
-        {
-            if matches!(self.m.view, View::Artist { .. }) {
-                let headers = self.m.releases.keys().filter(|&&start| start < i).count();
-                self.disc_scroll.scroll_to_item(i + headers);
-            }
-            // Reserve two rows below the cursor for the floating player.
-            let pad = if albums { 0 } else { 2 };
-            self.scroll
-                .scroll_to_item_with_offset(i / cols + pad, ScrollStrategy::Nearest, pad)
-        }
+    fn view(&self, cx: &mut Cx<Self>) -> El {
+        theme::update(self.m.prefs.theme, cx.system_dark());
+        let (width, h) = cx.window_size();
         let m = &self.m;
-        let mut library = stack().relative().flex_1().child(self.top(cx, l));
+        let l = m.layout(width);
+        let albums = m.view == View::Albums;
+        let mut library = col().key("library").w(l.main).child(self.top(l));
         let content = if matches!(m.view, View::Artist { .. }) {
-            self.artist_view(l, cx)
+            self.artist_view(l)
         } else {
-            let mut content =
-                stack()
-                    .flex_1()
-                    .min_h_0()
-                    .pl(px(8.))
-                    .pr(px(if albums { 24. } else { 18. }));
+            let mut content = col()
+                .key(format!("content-{}", m.generation))
+                .grow(1.)
+                .min_h(0.)
+                .pl(8.)
+                .pr(if albums { 24. } else { 18. });
             if !albums && m.view != View::Artists {
-                content = content.child(self.heading(cx, l))
+                content = content.child(self.heading(l))
             }
             if m.total > 0 {
-                let count = m.total.div_ceil(cols);
-                let height = if albums { l.tile + 44. } else { ROW };
-                let list = uniform_list(
-                    if albums { "albums" } else { "songs" },
-                    count + if albums { 1 } else { 2 },
-                    cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
-                        range
-                            .map(|i| {
-                                if i >= count {
-                                    div().h(px(height))
-                                } else if albums {
-                                    line().h(px(height)).children(
-                                        (i * cols..((i + 1) * cols).min(s.m.total))
-                                            .map(|j| s.tile(j, l.tile, cx)),
-                                    )
-                                } else {
-                                    s.track(i, l, cx)
-                                }
-                            })
-                            .collect()
-                    }),
+                let list = col().key("items").w_full().growth(GrowthSpec::default());
+                let body = if albums {
+                    list.virtual_grid(
+                        m.total + l.cols,
+                        (l.tile, l.tile + 44.),
+                        |_: &Self, i| format!("tile-{i}").into(),
+                        move |s, i| s.tile(i, l.tile),
+                    )
+                } else {
+                    list.virtual_rows(
+                        m.total + 2,
+                        ROW,
+                        |_: &Self, i| format!("row-{i}").into(),
+                        move |s, i| s.track(i, l),
+                    )
+                }
+                .virtual_rows_version(m.generation);
+                content = content.child(
+                    col()
+                        .key("viewport")
+                        .grow(1.)
+                        .min_h(0.)
+                        .scroll(ScrollSpec::default())
+                        .scroll_margin(PLAYER)
+                        .child(body),
                 )
-                .track_scroll(&self.scroll)
-                .size_full()
-                .flex_1();
-                content = content.child(list)
             } else {
-                content = content.child(label(m.status(), 14., DIM).p_2())
+                content = content.child(label(m.status(), 14., DIM).key("status").padding(8.))
             }
             content
         };
-        library = library.child(content).child(self.player(cx, l));
+        library = library.child(content).child(self.player(l, h));
         if m.search.visible() {
-            library = library.child(self.results(cx, l))
+            library = library.child(self.results(l))
         }
         if !m.error.is_empty() && m.total > 0 {
             library = library.child(
                 label(&m.error, 14., INK)
-                    .absolute()
-                    .bottom(px(90.))
-                    .left(px(16.))
-                    .p_2()
-                    .bg(rgb(SELECT))
-                    .rounded_md(),
+                    .absolute(16., h - 128.)
+                    .padding(8.)
+                    .fill(rgb(SELECT))
+                    .radius(6.),
             )
         }
-        div()
-            .flex()
-            .size_full()
-            .bg(rgb(BG))
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {
-                let k = &e.keystroke;
-                let key = match k.key.as_str() {
-                    "space" => " ",
-                    key if key.chars().count() == 1 => k.key_char.as_deref().unwrap_or(key),
-                    other => other,
-                };
-                if (k.modifiers.platform || k.modifiers.control)
-                    && key == "v"
-                    && (s.m.dialog.is_some() || s.m.search.focused)
-                {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|v| v.text()) {
-                        s.m.paste(&text);
-                        cx.notify()
-                    }
-                    cx.stop_propagation();
-                    return;
-                }
-                if s.m.key(
-                    key,
-                    k.modifiers.shift,
-                    k.modifiers.platform || k.modifiers.control,
-                ) {
-                    if let Some(i) = s.m.search.cursor {
-                        s.hit_scroll.scroll_to_item(i)
-                    }
-                    cx.stop_propagation();
-                    cx.notify()
-                }
-            }))
-            .child(self.sidebar(cx))
-            .child(library)
-            .when(m.prefs.queue_open, |d| d.child(self.queue(cx)))
-            .when_some(m.dialog, |d, dialog| d.child(self.panel(dialog, cx)))
+        let app = row()
+            .key("root")
+            .w_full()
+            .h_full()
+            .fill(rgb(BG))
+            .child(self.sidebar())
+            .child(library);
+        let app = if m.prefs.queue_open {
+            app.child(self.queue())
+        } else {
+            app
+        };
+        if let Some(dialog) = m.dialog {
+            app.child(self.panel(dialog))
+        } else {
+            app
+        }
     }
 }
-gpui::actions!(muswag, [Quit]);
+use Icon::*;
+fn line() -> El {
+    row().items_center()
+}
+fn weight(t: impl Into<String>, size: f32, c: u32, weight: f32) -> El {
+    let mut font = TextStyle::new(size, weight);
+    font.line_height = if size == 12. { 16. } else { size + 6. };
+    text(t.into()).font(font).color(rgb(c)).truncate()
+}
+fn label(t: impl Into<String>, size: f32, c: u32) -> El {
+    weight(t, size, c, 400.)
+}
+fn right(t: impl Into<String>, w: f32) -> El {
+    line().w(w).justify_end().child(label(t, 12., DIM))
+}
+fn info(it: &Item, active: bool) -> El {
+    col()
+        .min_w(0.)
+        .child(label(&it.title, 14., if active { ACCENT } else { INK }))
+        .child(label(&it.artist, 12., DIM))
+}
+fn click(key: impl Into<String>, a: A) -> El {
+    line()
+        .key(key.into())
+        .role("button")
+        .radius(7.)
+        .cursor(Cursor::Pointer)
+        .hover_fill(rgb(HOVER))
+        .on_press(move |s: &mut Music, tx: &mut Tx| s.act(a.clone(), tx))
+}
 fn main() {
-    gpui_platform::application().run(|cx: &mut App| {
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.bind_keys([gpui::KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-q"
-            } else {
-                "ctrl-q"
-            },
-            Quit,
-            None,
-        )]);
-        cx.set_menus([
-            gpui::Menu::new("muswag").items([gpui::MenuItem::action("Quit muswag", Quit)])
-        ]);
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        cx.open_window(
-            WindowOptions {
-                #[cfg(target_os = "macos")]
-                titlebar: Some(gpui::TitlebarOptions {
-                    appears_transparent: true,
-                    traffic_light_position: Some(gpui::point(px(14.), px(14.))),
-                    ..Default::default()
-                }),
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(WIDTH), px(HEIGHT)),
-                    cx,
-                ))),
-                window_min_size: Some(size(px(900.), px(600.))),
-                ..Default::default()
-            },
-            |w, cx| {
-                w.set_window_title("muswag");
-                cx.new(|cx| Music::new(w, cx))
-            },
+    let app = App::new(AppSpec {
+        min_size: Some((900., 600.)),
+        ..AppSpec::new(
+            "Muswag · Rune",
+            (WIDTH, HEIGHT),
+            || unreachable!(),
+            Music::view,
         )
-        .detach_and_log_err(cx);
-        cx.activate(true)
     });
+    let handle = app.handle();
+    app.init(move || Music::new(handle))
+        .on_key_capture(Music::key)
+        .run();
 }

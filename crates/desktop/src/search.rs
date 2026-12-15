@@ -4,20 +4,20 @@ use muswag_library::{Hit, Kind};
 #[derive(Default)]
 pub struct Search {
     pub focused: bool,
-    pub text: String,
+    pub input: rune::TextEdit,
     pub hits: Vec<(Item, View)>,
     pub cursor: Option<usize>,
     ready: bool,
 }
 impl Search {
     pub fn visible(&self) -> bool {
-        self.focused && !self.text.is_empty() && self.ready
+        self.focused && !self.input.text.is_empty() && self.ready
     }
     pub fn height(&self) -> f32 {
         (self.hits.len().max(1) as f32 * crate::ROW).min(360.) + 10.
     }
     pub fn set(&mut self, query: String, hits: Vec<Hit>) {
-        if query != self.text || !self.focused {
+        if query != self.input.text || !self.focused {
             return;
         }
         self.ready = true;
@@ -66,11 +66,14 @@ impl Search {
     }
 }
 impl<I> Model<I> {
-    pub fn search(&self) -> String {
-        if self.search.focused {
-            format!("{}│", self.search.text)
-        } else {
-            "Search".into()
+    pub fn search_changed(&mut self) {
+        let s = &mut self.search;
+        s.focused = true;
+        s.cursor = None;
+        s.ready = false;
+        s.hits.clear();
+        if !s.input.text.is_empty() {
+            self.send(Request::Search(self.search.input.text.clone()))
         }
     }
     pub(crate) fn search_key(&mut self, key: &str) -> bool {
@@ -89,23 +92,6 @@ impl<I> Model<I> {
                 if let Some((_, target)) = search.hits.get(search.cursor.unwrap_or(0)) {
                     let target = target.clone();
                     self.act(Action::Open(target))
-                }
-            }
-            _ if key == "backspace" || key.chars().count() == 1 => {
-                if key == "backspace" {
-                    search.text.pop();
-                } else {
-                    search.text.push_str(key)
-                }
-                if search.text.is_empty() {
-                    search.hits.clear();
-                    search.ready = false;
-                    search.cursor = None
-                } else {
-                    let _ = self
-                        .worker
-                        .requests
-                        .try_send(Request::Search(search.text.clone()));
                 }
             }
             _ => return false,

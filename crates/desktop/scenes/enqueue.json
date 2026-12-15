@@ -1,0 +1,6 @@
+[
+  { "t": 0.40, "type": "tap", "key": "toggle", "hold": 0.05 },
+  { "t": 0.65, "type": "tap", "key": "row-3", "hold": 0.05 },
+  { "t": 0.85, "type": "key", "name": "Down", "shift": true },
+  { "t": 1.10, "type": "drag", "x": 400, "y": 273, "dx": 630, "dy": -130, "dur": 0.3 }
+]

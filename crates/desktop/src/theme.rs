@@ -1,13 +1,10 @@
-//! Translate the semantic colors used by the single GPUI window and its icon atlas.
+//! Translate the semantic colors used by the single Rune window and its icon atlas.
 use muswag::*;
 use std::cell::Cell;
 thread_local! {static LIGHT:Cell<bool>=const{Cell::new(false)};}
-pub fn update(theme: Theme, appearance: gpui::WindowAppearance) {
+pub fn update(theme: Theme, system_dark: bool) {
     let light = match theme {
-        Theme::System => matches!(
-            appearance,
-            gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
-        ),
+        Theme::System => !system_dark,
         Theme::Light => true,
         Theme::Dark => false,
     };
@@ -35,6 +32,6 @@ pub fn color(c: u32) -> u32 {
         other => other,
     }
 }
-pub fn rgb(c: u32) -> gpui::Rgba {
-    gpui::rgb(color(c))
+pub fn rgb(c: u32) -> rune::Color {
+    rune::Color::srgb(color(c))
 }

@@ -6,8 +6,6 @@ publish.workspace = true
 
 [dependencies]
 muswag-library = { path = "../library" }
-gpui = "=0.3.0"
-gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 async-channel = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 anyhow.workspace = true
@@ -15,6 +13,4 @@ dirs = "6"
 md5 = "0.8"
 rand = "0.9"
 serde.workspace = true
-
-[features]
-snap = ["gpui/test-support", "gpui_platform/test-support"]
+rune = { git = "https://github.com/anomalyco/rune", rev = "043b81c03dd188713ac37e26617c2924b6af5e3e" }

@@ -1,6 +1,6 @@
-# muswag
+# muswag for Rune
 
-A native Rust music player for Subsonic servers. GPUI draws the desktop, SQLite stores the local library and mpv plays the original streams. No JavaScript runtime or development server is needed.
+A native Rust music player for Subsonic servers. [Rune](https://github.com/anomalyco/rune) draws the desktop, SQLite stores the local library and mpv plays the original streams. No JavaScript runtime or development server is needed.
 
 ## Run
 
@@ -15,16 +15,16 @@ On macOS, create a local preview app after building the release executable.
 ```sh
 cargo build --locked --release -p muswag
 cargo run --locked --release -p muswag --example bundle_macos
-open target/release/muswag.app
+open 'target/release/muswag Rune.app'
 ```
 
-The preview has a separate bundle identifier. Keep the signed app installed until native releases and updates are available.
+The Rune preview has its own bundle identifier and can run alongside the GPUI preview. Keep the signed app installed until native releases and updates are available.
 
 ## First launch
 
-The native profile lives in the `muswag/native` directory under the OS configuration directory. On first launch only, muswag looks for a signed login in the previous installation's `muswag/library.db`. It reads the server URL, username, salt and token, then fetches the library and playlists from the server. If no login is available, enter the server URL, username and password. LMS uses an API key in the password field.
+The Rune profile lives in `muswag/rune` under the OS configuration directory. On first launch, Rune looks for a signed login in the GPUI profile at `muswag/native/muswag.db`. If that file does not exist, it checks the Electron profile at `muswag/library.db`. A signed-out GPUI profile stays signed out. Rune copies only the server URL, username, salt and token, then fetches the library and playlists from the server. If no login is available, enter the server URL, username and password. LMS uses an API key in the password field.
 
-Finish syncing pending edits in the old app before switching. Local playlist edits, queue, playback position, preferences and artwork from the old installation stay there. Signing out of the native app clears its saved session and library. It will never automatically reimport the login into that profile.
+Finish syncing pending edits in the old app before switching. Local playlist edits, queue, playback position, preferences and artwork from the old installation stay there. Signing out of Rune clears its saved session and library. It will never automatically reimport the login into that profile.
 
 For an isolated development profile, set `MUSWAG_HOME` to a new directory. This disables automatic login import unless `MUSWAG_IMPORT_DB` also points to a source database. A separate local profile still uses the real server. Playlist edits affect that account.
 
@@ -38,6 +38,6 @@ For an isolated development profile, set `MUSWAG_HOME` to a new directory. This 
 
 ## Preview limits
 
-Sync refreshes the full catalog and publishes it in one transaction. Local browsing works while offline. Streaming requires the server. Search uses accent-insensitive matching and ordered character matching. Playlist conflicts use explicit review and a single pending edit per playlist. The preview has basic text fields and a smaller set of menus and drag interactions. Signed installers, stable and nightly updates, and desktop verification on Windows and Linux remain open.
+Sync refreshes the full catalog and publishes it in one transaction. Local browsing works while offline. Streaming requires the server. Search uses accent-insensitive matching and ordered character matching. Playlist conflicts use explicit review and a single pending edit per playlist. The preview uses Rune text fields and has a smaller set of menus and drag interactions than the Electron app. Signed installers, stable and nightly updates, and desktop verification on Windows and Linux remain open.
 
 See [the development notes](AGENTS.md) for tests and release requirements.
