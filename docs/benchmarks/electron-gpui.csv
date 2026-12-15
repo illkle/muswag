@@ -1,0 +1,619 @@
+App,Commit,Song count,Scenario,Trial,Round,Measurement,Value,Units
+GPUI,d71893e,10000,Warm launch to Songs,1,,Start to populated view,182.168,ms
+GPUI,d71893e,10000,Navigation,1,1,Album grid,2.458,ms
+GPUI,d71893e,10000,Navigation,1,1,Album detail,11.155,ms
+GPUI,d71893e,10000,Navigation,1,1,Back to grid,9.587,ms
+GPUI,d71893e,10000,Navigation,1,1,"Artist, 40 tracks",18.427,ms
+GPUI,d71893e,10000,Navigation,1,1,"Playlist, 100 tracks",16.706,ms
+GPUI,d71893e,10000,Navigation,1,1,"Playlist, 5000 tracks",14.643,ms
+GPUI,d71893e,10000,Navigation,1,1,Songs,7.304,ms
+GPUI,d71893e,10000,Navigation,1,1,First query,10.878,ms
+GPUI,d71893e,10000,Navigation,1,2,Album grid,6.552,ms
+GPUI,d71893e,10000,Navigation,1,2,Album detail,5.479,ms
+GPUI,d71893e,10000,Navigation,1,2,Back to grid,5.351,ms
+GPUI,d71893e,10000,Navigation,1,2,"Artist, 40 tracks",9.806,ms
+GPUI,d71893e,10000,Navigation,1,2,"Playlist, 100 tracks",12.975,ms
+GPUI,d71893e,10000,Navigation,1,2,"Playlist, 5000 tracks",6.89,ms
+GPUI,d71893e,10000,Navigation,1,2,Songs,6.949,ms
+GPUI,d71893e,10000,Navigation,1,2,Identical query,7.651,ms
+GPUI,d71893e,10000,Navigation,1,3,Album grid,5.652,ms
+GPUI,d71893e,10000,Navigation,1,3,Album detail,3.814,ms
+GPUI,d71893e,10000,Navigation,1,3,Back to grid,6.109,ms
+GPUI,d71893e,10000,Navigation,1,3,"Artist, 40 tracks",4.393,ms
+GPUI,d71893e,10000,Navigation,1,3,"Playlist, 100 tracks",4.089,ms
+GPUI,d71893e,10000,Navigation,1,3,"Playlist, 5000 tracks",6.839,ms
+GPUI,d71893e,10000,Navigation,1,3,Songs,5.718,ms
+GPUI,d71893e,10000,Navigation,1,3,Changed query,6.032,ms
+GPUI,d71893e,10000,Navigation,1,1,First 8 cached album covers,2.989,ms
+Electron,c77bbf7,10000,Warm launch to Songs,1,,Start to populated view,583.367,ms
+Electron,c77bbf7,10000,Navigation,1,1,Album grid,13.7,ms
+Electron,c77bbf7,10000,Navigation,1,1,First 8 cached album covers,38.6,ms
+Electron,c77bbf7,10000,Navigation,1,1,Album detail,10.9,ms
+Electron,c77bbf7,10000,Navigation,1,1,Back to grid,10.4,ms
+Electron,c77bbf7,10000,Navigation,1,1,"Artist, 40 tracks",27.1,ms
+Electron,c77bbf7,10000,Navigation,1,1,"Playlist, 100 tracks",14.1,ms
+Electron,c77bbf7,10000,Navigation,1,1,"Playlist, 5000 tracks",60.8,ms
+Electron,c77bbf7,10000,Navigation,1,1,Songs,12.5,ms
+Electron,c77bbf7,10000,Navigation,1,1,First query,35.9,ms
+Electron,c77bbf7,10000,Navigation,1,2,Album grid,10.0,ms
+Electron,c77bbf7,10000,Navigation,1,2,Album detail,4.9,ms
+Electron,c77bbf7,10000,Navigation,1,2,Back to grid,11.0,ms
+Electron,c77bbf7,10000,Navigation,1,2,"Artist, 40 tracks",9.1,ms
+Electron,c77bbf7,10000,Navigation,1,2,"Playlist, 100 tracks",12.2,ms
+Electron,c77bbf7,10000,Navigation,1,2,"Playlist, 5000 tracks",13.4,ms
+Electron,c77bbf7,10000,Navigation,1,2,Songs,14.3,ms
+Electron,c77bbf7,10000,Navigation,1,2,Identical query,7.9,ms
+Electron,c77bbf7,10000,Navigation,1,3,Album grid,8.0,ms
+Electron,c77bbf7,10000,Navigation,1,3,Album detail,4.6,ms
+Electron,c77bbf7,10000,Navigation,1,3,Back to grid,10.4,ms
+Electron,c77bbf7,10000,Navigation,1,3,"Artist, 40 tracks",8.6,ms
+Electron,c77bbf7,10000,Navigation,1,3,"Playlist, 100 tracks",10.6,ms
+Electron,c77bbf7,10000,Navigation,1,3,"Playlist, 5000 tracks",10.8,ms
+Electron,c77bbf7,10000,Navigation,1,3,Songs,11.3,ms
+Electron,c77bbf7,10000,Navigation,1,3,Changed query,30.5,ms
+Electron,c77bbf7,100000,Warm launch to Songs,1,,Start to populated view,618.199,ms
+Electron,c77bbf7,100000,Navigation,1,1,Album grid,18.2,ms
+Electron,c77bbf7,100000,Navigation,1,1,First 8 cached album covers,34.9,ms
+Electron,c77bbf7,100000,Navigation,1,1,Album detail,11.4,ms
+Electron,c77bbf7,100000,Navigation,1,1,Back to grid,16.3,ms
+Electron,c77bbf7,100000,Navigation,1,1,"Artist, 40 tracks",92.9,ms
+Electron,c77bbf7,100000,Navigation,1,1,"Playlist, 100 tracks",14.5,ms
+Electron,c77bbf7,100000,Navigation,1,1,"Playlist, 5000 tracks",64.2,ms
+Electron,c77bbf7,100000,Navigation,1,1,Songs,18.0,ms
+Electron,c77bbf7,100000,Navigation,1,1,First query,174.0,ms
+Electron,c77bbf7,100000,Navigation,1,2,Album grid,14.5,ms
+Electron,c77bbf7,100000,Navigation,1,2,Album detail,4.8,ms
+Electron,c77bbf7,100000,Navigation,1,2,Back to grid,17.0,ms
+Electron,c77bbf7,100000,Navigation,1,2,"Artist, 40 tracks",9.4,ms
+Electron,c77bbf7,100000,Navigation,1,2,"Playlist, 100 tracks",11.7,ms
+Electron,c77bbf7,100000,Navigation,1,2,"Playlist, 5000 tracks",13.7,ms
+Electron,c77bbf7,100000,Navigation,1,2,Songs,21.9,ms
+Electron,c77bbf7,100000,Navigation,1,2,Identical query,7.7,ms
+Electron,c77bbf7,100000,Navigation,1,3,Album grid,13.1,ms
+Electron,c77bbf7,100000,Navigation,1,3,Album detail,4.3,ms
+Electron,c77bbf7,100000,Navigation,1,3,Back to grid,14.8,ms
+Electron,c77bbf7,100000,Navigation,1,3,"Artist, 40 tracks",8.3,ms
+Electron,c77bbf7,100000,Navigation,1,3,"Playlist, 100 tracks",10.3,ms
+Electron,c77bbf7,100000,Navigation,1,3,"Playlist, 5000 tracks",10.8,ms
+Electron,c77bbf7,100000,Navigation,1,3,Songs,16.7,ms
+Electron,c77bbf7,100000,Navigation,1,3,Changed query,163.0,ms
+GPUI,d71893e,100000,Warm launch to Songs,1,,Start to populated view,175.702,ms
+GPUI,d71893e,100000,Navigation,1,1,Album grid,2.278,ms
+GPUI,d71893e,100000,Navigation,1,1,Album detail,6.023,ms
+GPUI,d71893e,100000,Navigation,1,1,Back to grid,3.12,ms
+GPUI,d71893e,100000,Navigation,1,1,"Artist, 40 tracks",15.169,ms
+GPUI,d71893e,100000,Navigation,1,1,"Playlist, 100 tracks",17.743,ms
+GPUI,d71893e,100000,Navigation,1,1,"Playlist, 5000 tracks",37.896,ms
+GPUI,d71893e,100000,Navigation,1,1,Songs,8.326,ms
+GPUI,d71893e,100000,Navigation,1,1,First query,12.788,ms
+GPUI,d71893e,100000,Navigation,1,2,Album grid,5.706,ms
+GPUI,d71893e,100000,Navigation,1,2,Album detail,2.983,ms
+GPUI,d71893e,100000,Navigation,1,2,Back to grid,2.338,ms
+GPUI,d71893e,100000,Navigation,1,2,"Artist, 40 tracks",6.266,ms
+GPUI,d71893e,100000,Navigation,1,2,"Playlist, 100 tracks",10.593,ms
+GPUI,d71893e,100000,Navigation,1,2,"Playlist, 5000 tracks",8.411,ms
+GPUI,d71893e,100000,Navigation,1,2,Songs,5.047,ms
+GPUI,d71893e,100000,Navigation,1,2,Identical query,3.581,ms
+GPUI,d71893e,100000,Navigation,1,3,Album grid,1.248,ms
+GPUI,d71893e,100000,Navigation,1,3,Album detail,1.825,ms
+GPUI,d71893e,100000,Navigation,1,3,Back to grid,3.408,ms
+GPUI,d71893e,100000,Navigation,1,3,"Artist, 40 tracks",9.823,ms
+GPUI,d71893e,100000,Navigation,1,3,"Playlist, 100 tracks",5.314,ms
+GPUI,d71893e,100000,Navigation,1,3,"Playlist, 5000 tracks",6.997,ms
+GPUI,d71893e,100000,Navigation,1,3,Songs,6.672,ms
+GPUI,d71893e,100000,Navigation,1,3,Changed query,19.35,ms
+GPUI,d71893e,100000,Navigation,1,1,First 8 cached album covers,2.404,ms
+Electron,c77bbf7,10000,Warm launch to Songs,2,,Start to populated view,587.312,ms
+Electron,c77bbf7,10000,Navigation,2,1,Album grid,16.0,ms
+Electron,c77bbf7,10000,Navigation,2,1,First 8 cached album covers,37.2,ms
+Electron,c77bbf7,10000,Navigation,2,1,Album detail,10.7,ms
+Electron,c77bbf7,10000,Navigation,2,1,Back to grid,11.3,ms
+Electron,c77bbf7,10000,Navigation,2,1,"Artist, 40 tracks",26.3,ms
+Electron,c77bbf7,10000,Navigation,2,1,"Playlist, 100 tracks",14.8,ms
+Electron,c77bbf7,10000,Navigation,2,1,"Playlist, 5000 tracks",60.1,ms
+Electron,c77bbf7,10000,Navigation,2,1,Songs,12.2,ms
+Electron,c77bbf7,10000,Navigation,2,1,First query,36.7,ms
+Electron,c77bbf7,10000,Navigation,2,2,Album grid,9.7,ms
+Electron,c77bbf7,10000,Navigation,2,2,Album detail,5.0,ms
+Electron,c77bbf7,10000,Navigation,2,2,Back to grid,11.2,ms
+Electron,c77bbf7,10000,Navigation,2,2,"Artist, 40 tracks",8.8,ms
+Electron,c77bbf7,10000,Navigation,2,2,"Playlist, 100 tracks",12.5,ms
+Electron,c77bbf7,10000,Navigation,2,2,"Playlist, 5000 tracks",12.3,ms
+Electron,c77bbf7,10000,Navigation,2,2,Songs,13.6,ms
+Electron,c77bbf7,10000,Navigation,2,2,Identical query,8.1,ms
+Electron,c77bbf7,10000,Navigation,2,3,Album grid,9.5,ms
+Electron,c77bbf7,10000,Navigation,2,3,Album detail,4.5,ms
+Electron,c77bbf7,10000,Navigation,2,3,Back to grid,12.0,ms
+Electron,c77bbf7,10000,Navigation,2,3,"Artist, 40 tracks",9.1,ms
+Electron,c77bbf7,10000,Navigation,2,3,"Playlist, 100 tracks",11.2,ms
+Electron,c77bbf7,10000,Navigation,2,3,"Playlist, 5000 tracks",11.6,ms
+Electron,c77bbf7,10000,Navigation,2,3,Songs,11.7,ms
+Electron,c77bbf7,10000,Navigation,2,3,Changed query,32.0,ms
+GPUI,d71893e,10000,Warm launch to Songs,2,,Start to populated view,187.158,ms
+GPUI,d71893e,10000,Navigation,2,1,Album grid,2.411,ms
+GPUI,d71893e,10000,Navigation,2,1,Album detail,11.077,ms
+GPUI,d71893e,10000,Navigation,2,1,Back to grid,9.074,ms
+GPUI,d71893e,10000,Navigation,2,1,"Artist, 40 tracks",23.786,ms
+GPUI,d71893e,10000,Navigation,2,1,"Playlist, 100 tracks",10.405,ms
+GPUI,d71893e,10000,Navigation,2,1,"Playlist, 5000 tracks",13.651,ms
+GPUI,d71893e,10000,Navigation,2,1,Songs,8.772,ms
+GPUI,d71893e,10000,Navigation,2,1,First query,10.201,ms
+GPUI,d71893e,10000,Navigation,2,2,Album grid,4.059,ms
+GPUI,d71893e,10000,Navigation,2,2,Album detail,5.743,ms
+GPUI,d71893e,10000,Navigation,2,2,Back to grid,5.482,ms
+GPUI,d71893e,10000,Navigation,2,2,"Artist, 40 tracks",9.08,ms
+GPUI,d71893e,10000,Navigation,2,2,"Playlist, 100 tracks",11.334,ms
+GPUI,d71893e,10000,Navigation,2,2,"Playlist, 5000 tracks",6.572,ms
+GPUI,d71893e,10000,Navigation,2,2,Songs,9.118,ms
+GPUI,d71893e,10000,Navigation,2,2,Identical query,7.292,ms
+GPUI,d71893e,10000,Navigation,2,3,Album grid,5.872,ms
+GPUI,d71893e,10000,Navigation,2,3,Album detail,4.088,ms
+GPUI,d71893e,10000,Navigation,2,3,Back to grid,4.379,ms
+GPUI,d71893e,10000,Navigation,2,3,"Artist, 40 tracks",4.682,ms
+GPUI,d71893e,10000,Navigation,2,3,"Playlist, 100 tracks",6.261,ms
+GPUI,d71893e,10000,Navigation,2,3,"Playlist, 5000 tracks",5.183,ms
+GPUI,d71893e,10000,Navigation,2,3,Songs,7.567,ms
+GPUI,d71893e,10000,Navigation,2,3,Changed query,10.124,ms
+GPUI,d71893e,10000,Navigation,2,1,First 8 cached album covers,3.053,ms
+GPUI,d71893e,100000,Warm launch to Songs,2,,Start to populated view,167.945,ms
+GPUI,d71893e,100000,Navigation,2,1,Album grid,2.18,ms
+GPUI,d71893e,100000,Navigation,2,1,Album detail,8.387,ms
+GPUI,d71893e,100000,Navigation,2,1,Back to grid,2.939,ms
+GPUI,d71893e,100000,Navigation,2,1,"Artist, 40 tracks",19.347,ms
+GPUI,d71893e,100000,Navigation,2,1,"Playlist, 100 tracks",14.723,ms
+GPUI,d71893e,100000,Navigation,2,1,"Playlist, 5000 tracks",28.796,ms
+GPUI,d71893e,100000,Navigation,2,1,Songs,8.437,ms
+GPUI,d71893e,100000,Navigation,2,1,First query,14.526,ms
+GPUI,d71893e,100000,Navigation,2,2,Album grid,6.458,ms
+GPUI,d71893e,100000,Navigation,2,2,Album detail,3.492,ms
+GPUI,d71893e,100000,Navigation,2,2,Back to grid,5.557,ms
+GPUI,d71893e,100000,Navigation,2,2,"Artist, 40 tracks",9.891,ms
+GPUI,d71893e,100000,Navigation,2,2,"Playlist, 100 tracks",11.233,ms
+GPUI,d71893e,100000,Navigation,2,2,"Playlist, 5000 tracks",11.428,ms
+GPUI,d71893e,100000,Navigation,2,2,Songs,7.934,ms
+GPUI,d71893e,100000,Navigation,2,2,Identical query,8.983,ms
+GPUI,d71893e,100000,Navigation,2,3,Album grid,2.835,ms
+GPUI,d71893e,100000,Navigation,2,3,Album detail,5.47,ms
+GPUI,d71893e,100000,Navigation,2,3,Back to grid,5.407,ms
+GPUI,d71893e,100000,Navigation,2,3,"Artist, 40 tracks",7.651,ms
+GPUI,d71893e,100000,Navigation,2,3,"Playlist, 100 tracks",8.488,ms
+GPUI,d71893e,100000,Navigation,2,3,"Playlist, 5000 tracks",8.783,ms
+GPUI,d71893e,100000,Navigation,2,3,Songs,8.906,ms
+GPUI,d71893e,100000,Navigation,2,3,Changed query,15.455,ms
+GPUI,d71893e,100000,Navigation,2,1,First 8 cached album covers,2.414,ms
+Electron,c77bbf7,100000,Warm launch to Songs,2,,Start to populated view,602.737,ms
+Electron,c77bbf7,100000,Navigation,2,1,Album grid,17.6,ms
+Electron,c77bbf7,100000,Navigation,2,1,First 8 cached album covers,43.4,ms
+Electron,c77bbf7,100000,Navigation,2,1,Album detail,10.6,ms
+Electron,c77bbf7,100000,Navigation,2,1,Back to grid,14.8,ms
+Electron,c77bbf7,100000,Navigation,2,1,"Artist, 40 tracks",98.3,ms
+Electron,c77bbf7,100000,Navigation,2,1,"Playlist, 100 tracks",15.2,ms
+Electron,c77bbf7,100000,Navigation,2,1,"Playlist, 5000 tracks",64.2,ms
+Electron,c77bbf7,100000,Navigation,2,1,Songs,19.1,ms
+Electron,c77bbf7,100000,Navigation,2,1,First query,173.7,ms
+Electron,c77bbf7,100000,Navigation,2,2,Album grid,15.0,ms
+Electron,c77bbf7,100000,Navigation,2,2,Album detail,5.5,ms
+Electron,c77bbf7,100000,Navigation,2,2,Back to grid,18.5,ms
+Electron,c77bbf7,100000,Navigation,2,2,"Artist, 40 tracks",11.3,ms
+Electron,c77bbf7,100000,Navigation,2,2,"Playlist, 100 tracks",13.3,ms
+Electron,c77bbf7,100000,Navigation,2,2,"Playlist, 5000 tracks",15.5,ms
+Electron,c77bbf7,100000,Navigation,2,2,Songs,18.4,ms
+Electron,c77bbf7,100000,Navigation,2,2,Identical query,8.2,ms
+Electron,c77bbf7,100000,Navigation,2,3,Album grid,11.8,ms
+Electron,c77bbf7,100000,Navigation,2,3,Album detail,4.2,ms
+Electron,c77bbf7,100000,Navigation,2,3,Back to grid,13.9,ms
+Electron,c77bbf7,100000,Navigation,2,3,"Artist, 40 tracks",9.3,ms
+Electron,c77bbf7,100000,Navigation,2,3,"Playlist, 100 tracks",11.2,ms
+Electron,c77bbf7,100000,Navigation,2,3,"Playlist, 5000 tracks",13.1,ms
+Electron,c77bbf7,100000,Navigation,2,3,Songs,20.1,ms
+Electron,c77bbf7,100000,Navigation,2,3,Changed query,168.5,ms
+GPUI,d71893e,10000,Warm launch to Songs,3,,Start to populated view,175.789,ms
+GPUI,d71893e,10000,Navigation,3,1,Album grid,2.287,ms
+GPUI,d71893e,10000,Navigation,3,1,Album detail,8.642,ms
+GPUI,d71893e,10000,Navigation,3,1,Back to grid,5.395,ms
+GPUI,d71893e,10000,Navigation,3,1,"Artist, 40 tracks",23.772,ms
+GPUI,d71893e,10000,Navigation,3,1,"Playlist, 100 tracks",15.68,ms
+GPUI,d71893e,10000,Navigation,3,1,"Playlist, 5000 tracks",15.419,ms
+GPUI,d71893e,10000,Navigation,3,1,Songs,8.669,ms
+GPUI,d71893e,10000,Navigation,3,1,First query,9.434,ms
+GPUI,d71893e,10000,Navigation,3,2,Album grid,5.568,ms
+GPUI,d71893e,10000,Navigation,3,2,Album detail,3.82,ms
+GPUI,d71893e,10000,Navigation,3,2,Back to grid,2.912,ms
+GPUI,d71893e,10000,Navigation,3,2,"Artist, 40 tracks",8.929,ms
+GPUI,d71893e,10000,Navigation,3,2,"Playlist, 100 tracks",12.275,ms
+GPUI,d71893e,10000,Navigation,3,2,"Playlist, 5000 tracks",11.936,ms
+GPUI,d71893e,10000,Navigation,3,2,Songs,7.917,ms
+GPUI,d71893e,10000,Navigation,3,2,Identical query,7.91,ms
+GPUI,d71893e,10000,Navigation,3,3,Album grid,6.651,ms
+GPUI,d71893e,10000,Navigation,3,3,Album detail,5.89,ms
+GPUI,d71893e,10000,Navigation,3,3,Back to grid,5.88,ms
+GPUI,d71893e,10000,Navigation,3,3,"Artist, 40 tracks",4.548,ms
+GPUI,d71893e,10000,Navigation,3,3,"Playlist, 100 tracks",7.734,ms
+GPUI,d71893e,10000,Navigation,3,3,"Playlist, 5000 tracks",6.837,ms
+GPUI,d71893e,10000,Navigation,3,3,Songs,9.301,ms
+GPUI,d71893e,10000,Navigation,3,3,Changed query,9.888,ms
+GPUI,d71893e,10000,Navigation,3,1,First 8 cached album covers,2.696,ms
+Electron,c77bbf7,10000,Warm launch to Songs,3,,Start to populated view,590.582,ms
+Electron,c77bbf7,10000,Navigation,3,1,Album grid,15.5,ms
+Electron,c77bbf7,10000,Navigation,3,1,First 8 cached album covers,33.5,ms
+Electron,c77bbf7,10000,Navigation,3,1,Album detail,11.4,ms
+Electron,c77bbf7,10000,Navigation,3,1,Back to grid,10.4,ms
+Electron,c77bbf7,10000,Navigation,3,1,"Artist, 40 tracks",29.3,ms
+Electron,c77bbf7,10000,Navigation,3,1,"Playlist, 100 tracks",15.1,ms
+Electron,c77bbf7,10000,Navigation,3,1,"Playlist, 5000 tracks",62.7,ms
+Electron,c77bbf7,10000,Navigation,3,1,Songs,11.9,ms
+Electron,c77bbf7,10000,Navigation,3,1,First query,41.7,ms
+Electron,c77bbf7,10000,Navigation,3,2,Album grid,9.7,ms
+Electron,c77bbf7,10000,Navigation,3,2,Album detail,5.6,ms
+Electron,c77bbf7,10000,Navigation,3,2,Back to grid,11.4,ms
+Electron,c77bbf7,10000,Navigation,3,2,"Artist, 40 tracks",12.2,ms
+Electron,c77bbf7,10000,Navigation,3,2,"Playlist, 100 tracks",14.0,ms
+Electron,c77bbf7,10000,Navigation,3,2,"Playlist, 5000 tracks",18.2,ms
+Electron,c77bbf7,10000,Navigation,3,2,Songs,17.3,ms
+Electron,c77bbf7,10000,Navigation,3,2,Identical query,10.6,ms
+Electron,c77bbf7,10000,Navigation,3,3,Album grid,11.3,ms
+Electron,c77bbf7,10000,Navigation,3,3,Album detail,6.2,ms
+Electron,c77bbf7,10000,Navigation,3,3,Back to grid,13.9,ms
+Electron,c77bbf7,10000,Navigation,3,3,"Artist, 40 tracks",12.6,ms
+Electron,c77bbf7,10000,Navigation,3,3,"Playlist, 100 tracks",13.1,ms
+Electron,c77bbf7,10000,Navigation,3,3,"Playlist, 5000 tracks",12.4,ms
+Electron,c77bbf7,10000,Navigation,3,3,Songs,12.9,ms
+Electron,c77bbf7,10000,Navigation,3,3,Changed query,31.9,ms
+Electron,c77bbf7,100000,Warm launch to Songs,3,,Start to populated view,624.047,ms
+Electron,c77bbf7,100000,Navigation,3,1,Album grid,18.0,ms
+Electron,c77bbf7,100000,Navigation,3,1,First 8 cached album covers,42.9,ms
+Electron,c77bbf7,100000,Navigation,3,1,Album detail,10.6,ms
+Electron,c77bbf7,100000,Navigation,3,1,Back to grid,15.3,ms
+Electron,c77bbf7,100000,Navigation,3,1,"Artist, 40 tracks",97.0,ms
+Electron,c77bbf7,100000,Navigation,3,1,"Playlist, 100 tracks",14.2,ms
+Electron,c77bbf7,100000,Navigation,3,1,"Playlist, 5000 tracks",64.8,ms
+Electron,c77bbf7,100000,Navigation,3,1,Songs,18.8,ms
+Electron,c77bbf7,100000,Navigation,3,1,First query,169.5,ms
+Electron,c77bbf7,100000,Navigation,3,2,Album grid,14.2,ms
+Electron,c77bbf7,100000,Navigation,3,2,Album detail,5.0,ms
+Electron,c77bbf7,100000,Navigation,3,2,Back to grid,17.4,ms
+Electron,c77bbf7,100000,Navigation,3,2,"Artist, 40 tracks",10.4,ms
+Electron,c77bbf7,100000,Navigation,3,2,"Playlist, 100 tracks",12.1,ms
+Electron,c77bbf7,100000,Navigation,3,2,"Playlist, 5000 tracks",16.2,ms
+Electron,c77bbf7,100000,Navigation,3,2,Songs,17.6,ms
+Electron,c77bbf7,100000,Navigation,3,2,Identical query,8.1,ms
+Electron,c77bbf7,100000,Navigation,3,3,Album grid,11.4,ms
+Electron,c77bbf7,100000,Navigation,3,3,Album detail,4.2,ms
+Electron,c77bbf7,100000,Navigation,3,3,Back to grid,14.8,ms
+Electron,c77bbf7,100000,Navigation,3,3,"Artist, 40 tracks",8.6,ms
+Electron,c77bbf7,100000,Navigation,3,3,"Playlist, 100 tracks",12.2,ms
+Electron,c77bbf7,100000,Navigation,3,3,"Playlist, 5000 tracks",12.3,ms
+Electron,c77bbf7,100000,Navigation,3,3,Songs,18.9,ms
+Electron,c77bbf7,100000,Navigation,3,3,Changed query,163.7,ms
+GPUI,d71893e,100000,Warm launch to Songs,3,,Start to populated view,187.308,ms
+GPUI,d71893e,100000,Navigation,3,1,Album grid,2.218,ms
+GPUI,d71893e,100000,Navigation,3,1,Album detail,5.967,ms
+GPUI,d71893e,100000,Navigation,3,1,Back to grid,3.048,ms
+GPUI,d71893e,100000,Navigation,3,1,"Artist, 40 tracks",14.664,ms
+GPUI,d71893e,100000,Navigation,3,1,"Playlist, 100 tracks",17.541,ms
+GPUI,d71893e,100000,Navigation,3,1,"Playlist, 5000 tracks",38.681,ms
+GPUI,d71893e,100000,Navigation,3,1,Songs,9.883,ms
+GPUI,d71893e,100000,Navigation,3,1,First query,17.278,ms
+GPUI,d71893e,100000,Navigation,3,2,Album grid,3.35,ms
+GPUI,d71893e,100000,Navigation,3,2,Album detail,5.063,ms
+GPUI,d71893e,100000,Navigation,3,2,Back to grid,2.737,ms
+GPUI,d71893e,100000,Navigation,3,2,"Artist, 40 tracks",6.97,ms
+GPUI,d71893e,100000,Navigation,3,2,"Playlist, 100 tracks",12.28,ms
+GPUI,d71893e,100000,Navigation,3,2,"Playlist, 5000 tracks",10.911,ms
+GPUI,d71893e,100000,Navigation,3,2,Songs,8.106,ms
+GPUI,d71893e,100000,Navigation,3,2,Identical query,14.724,ms
+GPUI,d71893e,100000,Navigation,3,3,Album grid,3.849,ms
+GPUI,d71893e,100000,Navigation,3,3,Album detail,4.919,ms
+GPUI,d71893e,100000,Navigation,3,3,Back to grid,5.797,ms
+GPUI,d71893e,100000,Navigation,3,3,"Artist, 40 tracks",7.721,ms
+GPUI,d71893e,100000,Navigation,3,3,"Playlist, 100 tracks",9.248,ms
+GPUI,d71893e,100000,Navigation,3,3,"Playlist, 5000 tracks",4.848,ms
+GPUI,d71893e,100000,Navigation,3,3,Songs,4.528,ms
+GPUI,d71893e,100000,Navigation,3,3,Changed query,13.957,ms
+GPUI,d71893e,100000,Navigation,3,1,First 8 cached album covers,2.338,ms
+Electron,c77bbf7,10000,Warm launch to Songs,4,,Start to populated view,590.253,ms
+Electron,c77bbf7,10000,Navigation,4,1,Album grid,14.5,ms
+Electron,c77bbf7,10000,Navigation,4,1,First 8 cached album covers,38.4,ms
+Electron,c77bbf7,10000,Navigation,4,1,Album detail,11.1,ms
+Electron,c77bbf7,10000,Navigation,4,1,Back to grid,10.7,ms
+Electron,c77bbf7,10000,Navigation,4,1,"Artist, 40 tracks",29.6,ms
+Electron,c77bbf7,10000,Navigation,4,1,"Playlist, 100 tracks",15.5,ms
+Electron,c77bbf7,10000,Navigation,4,1,"Playlist, 5000 tracks",63.0,ms
+Electron,c77bbf7,10000,Navigation,4,1,Songs,12.5,ms
+Electron,c77bbf7,10000,Navigation,4,1,First query,39.7,ms
+Electron,c77bbf7,10000,Navigation,4,2,Album grid,9.9,ms
+Electron,c77bbf7,10000,Navigation,4,2,Album detail,5.6,ms
+Electron,c77bbf7,10000,Navigation,4,2,Back to grid,13.5,ms
+Electron,c77bbf7,10000,Navigation,4,2,"Artist, 40 tracks",9.6,ms
+Electron,c77bbf7,10000,Navigation,4,2,"Playlist, 100 tracks",14.4,ms
+Electron,c77bbf7,10000,Navigation,4,2,"Playlist, 5000 tracks",16.1,ms
+Electron,c77bbf7,10000,Navigation,4,2,Songs,16.8,ms
+Electron,c77bbf7,10000,Navigation,4,2,Identical query,9.5,ms
+Electron,c77bbf7,10000,Navigation,4,3,Album grid,10.6,ms
+Electron,c77bbf7,10000,Navigation,4,3,Album detail,5.9,ms
+Electron,c77bbf7,10000,Navigation,4,3,Back to grid,13.7,ms
+Electron,c77bbf7,10000,Navigation,4,3,"Artist, 40 tracks",12.9,ms
+Electron,c77bbf7,10000,Navigation,4,3,"Playlist, 100 tracks",12.6,ms
+Electron,c77bbf7,10000,Navigation,4,3,"Playlist, 5000 tracks",14.6,ms
+Electron,c77bbf7,10000,Navigation,4,3,Songs,13.9,ms
+Electron,c77bbf7,10000,Navigation,4,3,Changed query,38.2,ms
+GPUI,d71893e,10000,Warm launch to Songs,4,,Start to populated view,189.938,ms
+GPUI,d71893e,10000,Navigation,4,1,Album grid,2.495,ms
+GPUI,d71893e,10000,Navigation,4,1,Album detail,10.656,ms
+GPUI,d71893e,10000,Navigation,4,1,Back to grid,8.062,ms
+GPUI,d71893e,10000,Navigation,4,1,"Artist, 40 tracks",14.062,ms
+GPUI,d71893e,10000,Navigation,4,1,"Playlist, 100 tracks",13.491,ms
+GPUI,d71893e,10000,Navigation,4,1,"Playlist, 5000 tracks",20.825,ms
+GPUI,d71893e,10000,Navigation,4,1,Songs,5.766,ms
+GPUI,d71893e,10000,Navigation,4,1,First query,10.861,ms
+GPUI,d71893e,10000,Navigation,4,2,Album grid,6.794,ms
+GPUI,d71893e,10000,Navigation,4,2,Album detail,5.241,ms
+GPUI,d71893e,10000,Navigation,4,2,Back to grid,2.468,ms
+GPUI,d71893e,10000,Navigation,4,2,"Artist, 40 tracks",1.628,ms
+GPUI,d71893e,10000,Navigation,4,2,"Playlist, 100 tracks",1.955,ms
+GPUI,d71893e,10000,Navigation,4,2,"Playlist, 5000 tracks",1.899,ms
+GPUI,d71893e,10000,Navigation,4,2,Songs,2.253,ms
+GPUI,d71893e,10000,Navigation,4,2,Identical query,3.332,ms
+GPUI,d71893e,10000,Navigation,4,3,Album grid,4.884,ms
+GPUI,d71893e,10000,Navigation,4,3,Album detail,2.963,ms
+GPUI,d71893e,10000,Navigation,4,3,Back to grid,4.734,ms
+GPUI,d71893e,10000,Navigation,4,3,"Artist, 40 tracks",8.373,ms
+GPUI,d71893e,10000,Navigation,4,3,"Playlist, 100 tracks",4.357,ms
+GPUI,d71893e,10000,Navigation,4,3,"Playlist, 5000 tracks",7.562,ms
+GPUI,d71893e,10000,Navigation,4,3,Songs,7.011,ms
+GPUI,d71893e,10000,Navigation,4,3,Changed query,9.625,ms
+GPUI,d71893e,10000,Navigation,4,1,First 8 cached album covers,3.068,ms
+GPUI,d71893e,100000,Warm launch to Songs,4,,Start to populated view,180.475,ms
+GPUI,d71893e,100000,Navigation,4,1,Album grid,2.491,ms
+GPUI,d71893e,100000,Navigation,4,1,Album detail,8.83,ms
+GPUI,d71893e,100000,Navigation,4,1,Back to grid,4.637,ms
+GPUI,d71893e,100000,Navigation,4,1,"Artist, 40 tracks",14.897,ms
+GPUI,d71893e,100000,Navigation,4,1,"Playlist, 100 tracks",16.746,ms
+GPUI,d71893e,100000,Navigation,4,1,"Playlist, 5000 tracks",31.73,ms
+GPUI,d71893e,100000,Navigation,4,1,Songs,7.492,ms
+GPUI,d71893e,100000,Navigation,4,1,First query,21.911,ms
+GPUI,d71893e,100000,Navigation,4,2,Album grid,5.902,ms
+GPUI,d71893e,100000,Navigation,4,2,Album detail,6.767,ms
+GPUI,d71893e,100000,Navigation,4,2,Back to grid,6.045,ms
+GPUI,d71893e,100000,Navigation,4,2,"Artist, 40 tracks",8.816,ms
+GPUI,d71893e,100000,Navigation,4,2,"Playlist, 100 tracks",5.983,ms
+GPUI,d71893e,100000,Navigation,4,2,"Playlist, 5000 tracks",9.456,ms
+GPUI,d71893e,100000,Navigation,4,2,Songs,8.23,ms
+GPUI,d71893e,100000,Navigation,4,2,Identical query,19.032,ms
+GPUI,d71893e,100000,Navigation,4,3,Album grid,6.208,ms
+GPUI,d71893e,100000,Navigation,4,3,Album detail,6.116,ms
+GPUI,d71893e,100000,Navigation,4,3,Back to grid,5.533,ms
+GPUI,d71893e,100000,Navigation,4,3,"Artist, 40 tracks",8.182,ms
+GPUI,d71893e,100000,Navigation,4,3,"Playlist, 100 tracks",8.619,ms
+GPUI,d71893e,100000,Navigation,4,3,"Playlist, 5000 tracks",8.233,ms
+GPUI,d71893e,100000,Navigation,4,3,Songs,8.355,ms
+GPUI,d71893e,100000,Navigation,4,3,Changed query,16.392,ms
+GPUI,d71893e,100000,Navigation,4,1,First 8 cached album covers,2.681,ms
+Electron,c77bbf7,100000,Warm launch to Songs,4,,Start to populated view,606.227,ms
+Electron,c77bbf7,100000,Navigation,4,1,Album grid,18.1,ms
+Electron,c77bbf7,100000,Navigation,4,1,First 8 cached album covers,49.1,ms
+Electron,c77bbf7,100000,Navigation,4,1,Album detail,11.9,ms
+Electron,c77bbf7,100000,Navigation,4,1,Back to grid,15.5,ms
+Electron,c77bbf7,100000,Navigation,4,1,"Artist, 40 tracks",94.0,ms
+Electron,c77bbf7,100000,Navigation,4,1,"Playlist, 100 tracks",14.8,ms
+Electron,c77bbf7,100000,Navigation,4,1,"Playlist, 5000 tracks",66.9,ms
+Electron,c77bbf7,100000,Navigation,4,1,Songs,16.7,ms
+Electron,c77bbf7,100000,Navigation,4,1,First query,170.9,ms
+Electron,c77bbf7,100000,Navigation,4,2,Album grid,14.8,ms
+Electron,c77bbf7,100000,Navigation,4,2,Album detail,5.2,ms
+Electron,c77bbf7,100000,Navigation,4,2,Back to grid,17.7,ms
+Electron,c77bbf7,100000,Navigation,4,2,"Artist, 40 tracks",10.5,ms
+Electron,c77bbf7,100000,Navigation,4,2,"Playlist, 100 tracks",12.7,ms
+Electron,c77bbf7,100000,Navigation,4,2,"Playlist, 5000 tracks",16.5,ms
+Electron,c77bbf7,100000,Navigation,4,2,Songs,16.5,ms
+Electron,c77bbf7,100000,Navigation,4,2,Identical query,6.8,ms
+Electron,c77bbf7,100000,Navigation,4,3,Album grid,12.2,ms
+Electron,c77bbf7,100000,Navigation,4,3,Album detail,5.0,ms
+Electron,c77bbf7,100000,Navigation,4,3,Back to grid,11.3,ms
+Electron,c77bbf7,100000,Navigation,4,3,"Artist, 40 tracks",7.2,ms
+Electron,c77bbf7,100000,Navigation,4,3,"Playlist, 100 tracks",8.3,ms
+Electron,c77bbf7,100000,Navigation,4,3,"Playlist, 5000 tracks",10.5,ms
+Electron,c77bbf7,100000,Navigation,4,3,Songs,14.9,ms
+Electron,c77bbf7,100000,Navigation,4,3,Changed query,190.4,ms
+GPUI,d71893e,10000,Warm launch to Songs,5,,Start to populated view,203.034,ms
+GPUI,d71893e,10000,Navigation,5,1,Album grid,2.509,ms
+GPUI,d71893e,10000,Navigation,5,1,Album detail,6.951,ms
+GPUI,d71893e,10000,Navigation,5,1,Back to grid,6.696,ms
+GPUI,d71893e,10000,Navigation,5,1,"Artist, 40 tracks",21.549,ms
+GPUI,d71893e,10000,Navigation,5,1,"Playlist, 100 tracks",9.312,ms
+GPUI,d71893e,10000,Navigation,5,1,"Playlist, 5000 tracks",15.151,ms
+GPUI,d71893e,10000,Navigation,5,1,Songs,4.943,ms
+GPUI,d71893e,10000,Navigation,5,1,First query,6.027,ms
+GPUI,d71893e,10000,Navigation,5,2,Album grid,5.161,ms
+GPUI,d71893e,10000,Navigation,5,2,Album detail,2.978,ms
+GPUI,d71893e,10000,Navigation,5,2,Back to grid,3.153,ms
+GPUI,d71893e,10000,Navigation,5,2,"Artist, 40 tracks",4.306,ms
+GPUI,d71893e,10000,Navigation,5,2,"Playlist, 100 tracks",6.327,ms
+GPUI,d71893e,10000,Navigation,5,2,"Playlist, 5000 tracks",6.376,ms
+GPUI,d71893e,10000,Navigation,5,2,Songs,4.453,ms
+GPUI,d71893e,10000,Navigation,5,2,Identical query,4.914,ms
+GPUI,d71893e,10000,Navigation,5,3,Album grid,3.366,ms
+GPUI,d71893e,10000,Navigation,5,3,Album detail,2.772,ms
+GPUI,d71893e,10000,Navigation,5,3,Back to grid,2.695,ms
+GPUI,d71893e,10000,Navigation,5,3,"Artist, 40 tracks",4.242,ms
+GPUI,d71893e,10000,Navigation,5,3,"Playlist, 100 tracks",3.989,ms
+GPUI,d71893e,10000,Navigation,5,3,"Playlist, 5000 tracks",3.896,ms
+GPUI,d71893e,10000,Navigation,5,3,Songs,4.192,ms
+GPUI,d71893e,10000,Navigation,5,3,Changed query,4.61,ms
+GPUI,d71893e,10000,Navigation,5,1,First 8 cached album covers,3.189,ms
+Electron,c77bbf7,10000,Warm launch to Songs,5,,Start to populated view,663.266,ms
+Electron,c77bbf7,10000,Navigation,5,1,Album grid,15.9,ms
+Electron,c77bbf7,10000,Navigation,5,1,First 8 cached album covers,33.6,ms
+Electron,c77bbf7,10000,Navigation,5,1,Album detail,12.7,ms
+Electron,c77bbf7,10000,Navigation,5,1,Back to grid,9.7,ms
+Electron,c77bbf7,10000,Navigation,5,1,"Artist, 40 tracks",30.6,ms
+Electron,c77bbf7,10000,Navigation,5,1,"Playlist, 100 tracks",15.3,ms
+Electron,c77bbf7,10000,Navigation,5,1,"Playlist, 5000 tracks",59.7,ms
+Electron,c77bbf7,10000,Navigation,5,1,Songs,10.8,ms
+Electron,c77bbf7,10000,Navigation,5,1,First query,34.0,ms
+Electron,c77bbf7,10000,Navigation,5,2,Album grid,9.2,ms
+Electron,c77bbf7,10000,Navigation,5,2,Album detail,5.0,ms
+Electron,c77bbf7,10000,Navigation,5,2,Back to grid,8.8,ms
+Electron,c77bbf7,10000,Navigation,5,2,"Artist, 40 tracks",7.6,ms
+Electron,c77bbf7,10000,Navigation,5,2,"Playlist, 100 tracks",8.8,ms
+Electron,c77bbf7,10000,Navigation,5,2,"Playlist, 5000 tracks",10.8,ms
+Electron,c77bbf7,10000,Navigation,5,2,Songs,11.5,ms
+Electron,c77bbf7,10000,Navigation,5,2,Identical query,7.3,ms
+Electron,c77bbf7,10000,Navigation,5,3,Album grid,7.2,ms
+Electron,c77bbf7,10000,Navigation,5,3,Album detail,4.6,ms
+Electron,c77bbf7,10000,Navigation,5,3,Back to grid,11.6,ms
+Electron,c77bbf7,10000,Navigation,5,3,"Artist, 40 tracks",9.8,ms
+Electron,c77bbf7,10000,Navigation,5,3,"Playlist, 100 tracks",11.4,ms
+Electron,c77bbf7,10000,Navigation,5,3,"Playlist, 5000 tracks",15.5,ms
+Electron,c77bbf7,10000,Navigation,5,3,Songs,14.9,ms
+Electron,c77bbf7,10000,Navigation,5,3,Changed query,33.4,ms
+Electron,c77bbf7,100000,Warm launch to Songs,5,,Start to populated view,617.247,ms
+Electron,c77bbf7,100000,Navigation,5,1,Album grid,18.7,ms
+Electron,c77bbf7,100000,Navigation,5,1,First 8 cached album covers,39.4,ms
+Electron,c77bbf7,100000,Navigation,5,1,Album detail,10.7,ms
+Electron,c77bbf7,100000,Navigation,5,1,Back to grid,15.6,ms
+Electron,c77bbf7,100000,Navigation,5,1,"Artist, 40 tracks",94.8,ms
+Electron,c77bbf7,100000,Navigation,5,1,"Playlist, 100 tracks",16.0,ms
+Electron,c77bbf7,100000,Navigation,5,1,"Playlist, 5000 tracks",65.1,ms
+Electron,c77bbf7,100000,Navigation,5,1,Songs,18.2,ms
+Electron,c77bbf7,100000,Navigation,5,1,First query,172.4,ms
+Electron,c77bbf7,100000,Navigation,5,2,Album grid,15.0,ms
+Electron,c77bbf7,100000,Navigation,5,2,Album detail,4.9,ms
+Electron,c77bbf7,100000,Navigation,5,2,Back to grid,17.2,ms
+Electron,c77bbf7,100000,Navigation,5,2,"Artist, 40 tracks",9.5,ms
+Electron,c77bbf7,100000,Navigation,5,2,"Playlist, 100 tracks",11.9,ms
+Electron,c77bbf7,100000,Navigation,5,2,"Playlist, 5000 tracks",13.6,ms
+Electron,c77bbf7,100000,Navigation,5,2,Songs,17.4,ms
+Electron,c77bbf7,100000,Navigation,5,2,Identical query,7.6,ms
+Electron,c77bbf7,100000,Navigation,5,3,Album grid,11.4,ms
+Electron,c77bbf7,100000,Navigation,5,3,Album detail,4.1,ms
+Electron,c77bbf7,100000,Navigation,5,3,Back to grid,14.7,ms
+Electron,c77bbf7,100000,Navigation,5,3,"Artist, 40 tracks",7.8,ms
+Electron,c77bbf7,100000,Navigation,5,3,"Playlist, 100 tracks",10.2,ms
+Electron,c77bbf7,100000,Navigation,5,3,"Playlist, 5000 tracks",11.2,ms
+Electron,c77bbf7,100000,Navigation,5,3,Songs,17.3,ms
+Electron,c77bbf7,100000,Navigation,5,3,Changed query,160.8,ms
+GPUI,d71893e,100000,Warm launch to Songs,5,,Start to populated view,264.581,ms
+GPUI,d71893e,100000,Navigation,5,1,Album grid,2.038,ms
+GPUI,d71893e,100000,Navigation,5,1,Album detail,5.733,ms
+GPUI,d71893e,100000,Navigation,5,1,Back to grid,2.882,ms
+GPUI,d71893e,100000,Navigation,5,1,"Artist, 40 tracks",9.917,ms
+GPUI,d71893e,100000,Navigation,5,1,"Playlist, 100 tracks",13.181,ms
+GPUI,d71893e,100000,Navigation,5,1,"Playlist, 5000 tracks",25.476,ms
+GPUI,d71893e,100000,Navigation,5,1,Songs,7.128,ms
+GPUI,d71893e,100000,Navigation,5,1,First query,17.439,ms
+GPUI,d71893e,100000,Navigation,5,2,Album grid,4.324,ms
+GPUI,d71893e,100000,Navigation,5,2,Album detail,6.445,ms
+GPUI,d71893e,100000,Navigation,5,2,Back to grid,4.992,ms
+GPUI,d71893e,100000,Navigation,5,2,"Artist, 40 tracks",7.835,ms
+GPUI,d71893e,100000,Navigation,5,2,"Playlist, 100 tracks",10.817,ms
+GPUI,d71893e,100000,Navigation,5,2,"Playlist, 5000 tracks",9.189,ms
+GPUI,d71893e,100000,Navigation,5,2,Songs,7.998,ms
+GPUI,d71893e,100000,Navigation,5,2,Identical query,13.415,ms
+GPUI,d71893e,100000,Navigation,5,3,Album grid,3.698,ms
+GPUI,d71893e,100000,Navigation,5,3,Album detail,5.223,ms
+GPUI,d71893e,100000,Navigation,5,3,Back to grid,3.156,ms
+GPUI,d71893e,100000,Navigation,5,3,"Artist, 40 tracks",4.159,ms
+GPUI,d71893e,100000,Navigation,5,3,"Playlist, 100 tracks",4.48,ms
+GPUI,d71893e,100000,Navigation,5,3,"Playlist, 5000 tracks",6.025,ms
+GPUI,d71893e,100000,Navigation,5,3,Songs,7.018,ms
+GPUI,d71893e,100000,Navigation,5,3,Changed query,16.465,ms
+GPUI,d71893e,100000,Navigation,5,1,First 8 cached album covers,2.519,ms
+GPUI,d71893e,10000,Warm launch to Albums,1,,Start to populated view,145.861,ms
+Electron,c77bbf7,10000,Warm launch to Albums,1,,Start to populated view,565.581,ms
+Electron,c77bbf7,100000,Warm launch to Albums,1,,Start to populated view,596.967,ms
+GPUI,d71893e,100000,Warm launch to Albums,1,,Start to populated view,188.568,ms
+Electron,c77bbf7,10000,Warm launch to Albums,2,,Start to populated view,565.645,ms
+GPUI,d71893e,10000,Warm launch to Albums,2,,Start to populated view,165.163,ms
+GPUI,d71893e,100000,Warm launch to Albums,2,,Start to populated view,178.364,ms
+Electron,c77bbf7,100000,Warm launch to Albums,2,,Start to populated view,592.754,ms
+GPUI,d71893e,10000,Warm launch to Albums,3,,Start to populated view,170.265,ms
+Electron,c77bbf7,10000,Warm launch to Albums,3,,Start to populated view,571.162,ms
+Electron,c77bbf7,100000,Warm launch to Albums,3,,Start to populated view,591.157,ms
+GPUI,d71893e,100000,Warm launch to Albums,3,,Start to populated view,185.644,ms
+Electron,c77bbf7,10000,Warm launch to Albums,4,,Start to populated view,557.091,ms
+GPUI,d71893e,10000,Warm launch to Albums,4,,Start to populated view,177.687,ms
+GPUI,d71893e,100000,Warm launch to Albums,4,,Start to populated view,192.335,ms
+Electron,c77bbf7,100000,Warm launch to Albums,4,,Start to populated view,606.19,ms
+GPUI,d71893e,10000,Warm launch to Albums,5,,Start to populated view,193.566,ms
+Electron,c77bbf7,10000,Warm launch to Albums,5,,Start to populated view,571.569,ms
+Electron,c77bbf7,100000,Warm launch to Albums,5,,Start to populated view,564.324,ms
+GPUI,d71893e,100000,Warm launch to Albums,5,,Start to populated view,170.984,ms
+GPUI,d71893e,10000,Idle after launch,1,,Summed resident set,93.9,MiB
+GPUI,d71893e,10000,Idle after launch,1,,Process count,1,processes
+GPUI,d71893e,10000,After first search,1,,Summed resident set,119.2,MiB
+GPUI,d71893e,10000,After first search,1,,Process count,1,processes
+Electron,c77bbf7,10000,Idle after launch,1,,Summed resident set,496.0,MiB
+Electron,c77bbf7,10000,Idle after launch,1,,Process count,4,processes
+Electron,c77bbf7,10000,After first search,1,,Summed resident set,619.3,MiB
+Electron,c77bbf7,10000,After first search,1,,Process count,4,processes
+Electron,c77bbf7,100000,Idle after launch,1,,Summed resident set,632.1,MiB
+Electron,c77bbf7,100000,Idle after launch,1,,Process count,4,processes
+Electron,c77bbf7,100000,After first search,1,,Summed resident set,760.1,MiB
+Electron,c77bbf7,100000,After first search,1,,Process count,4,processes
+GPUI,d71893e,100000,Idle after launch,1,,Summed resident set,103.8,MiB
+GPUI,d71893e,100000,Idle after launch,1,,Process count,1,processes
+GPUI,d71893e,100000,After first search,1,,Summed resident set,131.0,MiB
+GPUI,d71893e,100000,After first search,1,,Process count,1,processes
+Electron,c77bbf7,10000,Idle after launch,2,,Summed resident set,496.7,MiB
+Electron,c77bbf7,10000,Idle after launch,2,,Process count,4,processes
+Electron,c77bbf7,10000,After first search,2,,Summed resident set,614.0,MiB
+Electron,c77bbf7,10000,After first search,2,,Process count,4,processes
+GPUI,d71893e,10000,Idle after launch,2,,Summed resident set,93.8,MiB
+GPUI,d71893e,10000,Idle after launch,2,,Process count,1,processes
+GPUI,d71893e,10000,After first search,2,,Summed resident set,120.5,MiB
+GPUI,d71893e,10000,After first search,2,,Process count,1,processes
+GPUI,d71893e,100000,Idle after launch,2,,Summed resident set,104.9,MiB
+GPUI,d71893e,100000,Idle after launch,2,,Process count,1,processes
+GPUI,d71893e,100000,After first search,2,,Summed resident set,130.4,MiB
+GPUI,d71893e,100000,After first search,2,,Process count,1,processes
+Electron,c77bbf7,100000,Idle after launch,2,,Summed resident set,637.9,MiB
+Electron,c77bbf7,100000,Idle after launch,2,,Process count,4,processes
+Electron,c77bbf7,100000,After first search,2,,Summed resident set,756.0,MiB
+Electron,c77bbf7,100000,After first search,2,,Process count,4,processes
+GPUI,d71893e,10000,Idle after launch,3,,Summed resident set,93.4,MiB
+GPUI,d71893e,10000,Idle after launch,3,,Process count,1,processes
+GPUI,d71893e,10000,After first search,3,,Summed resident set,120.9,MiB
+GPUI,d71893e,10000,After first search,3,,Process count,1,processes
+Electron,c77bbf7,10000,Idle after launch,3,,Summed resident set,496.3,MiB
+Electron,c77bbf7,10000,Idle after launch,3,,Process count,4,processes
+Electron,c77bbf7,10000,After first search,3,,Summed resident set,612.8,MiB
+Electron,c77bbf7,10000,After first search,3,,Process count,4,processes
+Electron,c77bbf7,100000,Idle after launch,3,,Summed resident set,630.2,MiB
+Electron,c77bbf7,100000,Idle after launch,3,,Process count,4,processes
+Electron,c77bbf7,100000,After first search,3,,Summed resident set,757.3,MiB
+Electron,c77bbf7,100000,After first search,3,,Process count,4,processes
+GPUI,d71893e,100000,Idle after launch,3,,Summed resident set,103.8,MiB
+GPUI,d71893e,100000,Idle after launch,3,,Process count,1,processes
+GPUI,d71893e,100000,After first search,3,,Summed resident set,131.3,MiB
+GPUI,d71893e,100000,After first search,3,,Process count,1,processes
+Electron,c77bbf7,100000,Fresh profile with populated catalog,1,,Start to populated view,623.022,ms
+GPUI,d71893e,100000,Fresh profile with populated catalog,1,,Start to populated view,182.083,ms
+GPUI,d71893e,100000,Fresh profile with populated catalog,2,,Start to populated view,183.085,ms
+Electron,c77bbf7,100000,Fresh profile with populated catalog,2,,Start to populated view,600.308,ms
+Electron,c77bbf7,100000,Fresh profile with populated catalog,3,,Start to populated view,614.168,ms
+GPUI,d71893e,100000,Fresh profile with populated catalog,3,,Start to populated view,191.224,ms
+GPUI,d71893e,10000,Idle after launch,1,,macOS process tree footprint,41.4,MiB
+GPUI,d71893e,10000,After first search,1,,macOS process tree footprint,63.2,MiB
+Electron,c77bbf7,10000,Idle after launch,1,,macOS process tree footprint,225.6,MiB
+Electron,c77bbf7,10000,After first search,1,,macOS process tree footprint,389.3,MiB
+Electron,c77bbf7,100000,Idle after launch,1,,macOS process tree footprint,352.5,MiB
+Electron,c77bbf7,100000,After first search,1,,macOS process tree footprint,521.0,MiB
+GPUI,d71893e,100000,Idle after launch,1,,macOS process tree footprint,52.8,MiB
+GPUI,d71893e,100000,After first search,1,,macOS process tree footprint,72.4,MiB
+Electron,c77bbf7,10000,Idle after launch,2,,macOS process tree footprint,225.8,MiB
+Electron,c77bbf7,10000,After first search,2,,macOS process tree footprint,394.7,MiB
+GPUI,d71893e,10000,Idle after launch,2,,macOS process tree footprint,41.1,MiB
+GPUI,d71893e,10000,After first search,2,,macOS process tree footprint,61.6,MiB
+GPUI,d71893e,100000,Idle after launch,2,,macOS process tree footprint,52.7,MiB
+GPUI,d71893e,100000,After first search,2,,macOS process tree footprint,72.7,MiB
+Electron,c77bbf7,100000,Idle after launch,2,,macOS process tree footprint,348.9,MiB
+Electron,c77bbf7,100000,After first search,2,,macOS process tree footprint,518.4,MiB
+GPUI,d71893e,10000,Idle after launch,3,,macOS process tree footprint,41.1,MiB
+GPUI,d71893e,10000,After first search,3,,macOS process tree footprint,63.1,MiB
+Electron,c77bbf7,10000,Idle after launch,3,,macOS process tree footprint,219.7,MiB
+Electron,c77bbf7,10000,After first search,3,,macOS process tree footprint,391.9,MiB
+Electron,c77bbf7,100000,Idle after launch,3,,macOS process tree footprint,358.5,MiB
+Electron,c77bbf7,100000,After first search,3,,macOS process tree footprint,522.1,MiB
+GPUI,d71893e,100000,Idle after launch,3,,macOS process tree footprint,52.7,MiB
+GPUI,d71893e,100000,After first search,3,,macOS process tree footprint,73.2,MiB
