@@ -66,18 +66,11 @@ impl Player {
         audio: &str,
         notify: impl Fn(Update) + Send + 'static,
     ) -> Result<Self> {
-        let path = std::env::var_os("MUSWAG_MPV").unwrap_or_else(|| {
-            if !executable.is_empty() {
-                return executable.into();
-            }
-            #[cfg(target_os = "macos")]
-            for p in ["/opt/homebrew/bin/mpv", "/usr/local/bin/mpv"] {
-                if std::path::Path::new(p).exists() {
-                    return p.into();
-                }
-            }
-            "mpv".into()
-        });
+        let path = if executable.is_empty() {
+            crate::engine::discover("", "")?.path
+        } else {
+            std::path::PathBuf::from(executable)
+        };
         let mut cmd = Command::new(path);
         cmd.args([
             "--no-config",

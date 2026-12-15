@@ -57,6 +57,8 @@ pub struct Playlist {
     pub id: String,
     pub name: String,
     pub comment: String,
+    #[serde(default)]
+    pub public: bool,
     pub songs: Vec<String>,
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -113,6 +115,7 @@ fn playlist(v: &Value) -> Result<Playlist> {
         id,
         name: text(v, "name"),
         comment: text(v, "comment"),
+        public: v["public"].as_bool().unwrap_or(false),
         songs,
     })
 }
@@ -252,13 +255,14 @@ impl Client {
                 let mut args = vec![("name", p.name.as_str())];
                 args.extend(p.songs.iter().map(|id| ("songId", id.as_str())));
                 let created = self.json("createPlaylist", &args)?;
-                if !p.comment.is_empty() {
+                if !p.comment.is_empty() || p.public {
                     let id = text(&created["playlist"], "id");
                     ensure!(!id.is_empty(), "Server did not return the new playlist ID");
-                    self.json(
-                        "updatePlaylist",
-                        &[("playlistId", &id), ("comment", &p.comment)],
-                    )?;
+                    let mut fields = vec![("playlistId", id.as_str()), ("comment", &p.comment)];
+                    if p.public {
+                        fields.push(("public", "true"));
+                    }
+                    self.json("updatePlaylist", &fields)?;
                 }
             }
             (Some(p), None) => {
@@ -268,6 +272,9 @@ impl Client {
                 let mut args = vec![("playlistId", base.id.as_str()), ("name", &p.name)];
                 if base.comment != p.comment {
                     args.push(("comment", &p.comment))
+                }
+                if base.public != p.public {
+                    args.push(("public", if p.public { "true" } else { "false" }));
                 }
                 let prefix = base
                     .songs

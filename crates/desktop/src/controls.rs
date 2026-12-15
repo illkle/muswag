@@ -41,7 +41,7 @@ impl<I> Model<I> {
         let order = self.prefs.album_order.as_str();
         (
             match order {
-                "added" => "Added",
+                "added" => "Recently added",
                 "artist" | "artist-desc" => "Artist",
                 _ => "Year",
             },

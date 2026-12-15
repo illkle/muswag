@@ -1,0 +1,324 @@
+use super::*;
+use gpui::Focusable;
+use gpui::{Entity, KeyDownEvent, MouseButton};
+use gpui_kit::base::{
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    slider::{Slider, SliderEvent, SliderIndicator, SliderState, SliderTrack},
+};
+
+pub struct Widgets {
+    pub search: Entity<InputState>,
+    pub(super) fields: Vec<Entity<InputState>>,
+    description: Option<Entity<TextareaState>>,
+    dialog: Option<Dialog>,
+    pub sliders: [Entity<SliderState>; 2],
+    pub preview: [Option<f32>; 2],
+}
+
+impl Widgets {
+    pub fn clear_password(&self, w: &mut Window, cx: &mut Ctx) {
+        if let Some(field) = self.fields.get(2) {
+            field.update(cx, |v, cx| v.set_value("", w, cx));
+        }
+    }
+
+    pub fn new(w: &mut Window, cx: &mut Ctx) -> Self {
+        let search = cx.new(|cx| InputState::new(w, cx).placeholder("Search"));
+        cx.subscribe(&search, |s, field, event: &InputEvent, cx| {
+            match event {
+                InputEvent::Change => s.m.search_changed(field.read(cx).value().to_string()),
+                InputEvent::Focus => s.m.search.focused = true,
+                _ => return,
+            }
+            cx.notify();
+        })
+        .detach();
+        let sliders = std::array::from_fn(|i| {
+            let slider = cx.new(|_| {
+                SliderState::new()
+                    .min(0.)
+                    .max(1.)
+                    .step(if i == 1 { 0.01 } else { 0.0001 })
+            });
+            cx.subscribe(&slider, move |s, _, e: &SliderEvent, cx| {
+                match e {
+                    SliderEvent::Change(v) => {
+                        s.ui.preview[i] = Some(v.end());
+                        if i == 1 {
+                            s.m.act(A::Volume(v.end().into()));
+                        }
+                    }
+                    SliderEvent::Release(v) => {
+                        s.ui.preview[i] = None;
+                        if i == 0 {
+                            s.m.act(A::Seek(v.end().into()));
+                            s.m.pos = v.end() as f64 * s.m.duration;
+                        } else {
+                            s.m.volume = v.end();
+                            s.m.muted = false;
+                        }
+                    }
+                }
+                cx.notify()
+            })
+            .detach();
+            slider
+        });
+        Self {
+            search,
+            fields: vec![],
+            description: None,
+            dialog: None,
+            sliders,
+            preview: [None, None],
+        }
+    }
+}
+
+impl Music {
+    pub fn sync_widgets(&mut self, w: &mut Window, cx: &mut Ctx) {
+        let m = &self.m;
+        let ui = &mut self.ui;
+        if ui.dialog != m.dialog {
+            ui.dialog = m.dialog;
+            ui.fields.clear();
+            ui.description = None;
+            for (i, (_, initial)) in m.form.fields.iter().enumerate() {
+                if i == 1 && matches!(m.dialog, Some(Dialog::Create | Dialog::Edit)) {
+                    let description = cx.new(|cx| {
+                        TextareaState::new(w, cx)
+                            .rows(3)
+                            .placeholder("Optional")
+                            .default_value(initial.clone())
+                    });
+                    cx.subscribe(&description, |s, field, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change)
+                            && s.ui.description.as_ref() == Some(&field)
+                            && let Some((_, value)) = s.m.form.fields.get_mut(1)
+                        {
+                            *value = field.read(cx).value().to_string();
+                        }
+                    })
+                    .detach();
+                    ui.description = Some(description);
+                    continue;
+                }
+                let field = cx.new(|cx| {
+                    InputState::new(w, cx)
+                        .default_value(initial.clone())
+                        .placeholder(if i == 0 && m.dialog == Some(Dialog::Login) {
+                            "music.example.com"
+                        } else if matches!(m.dialog, Some(Dialog::Create | Dialog::Edit)) {
+                            "Late night mix"
+                        } else {
+                            ""
+                        })
+                        .masked(i == 2 && m.dialog == Some(Dialog::Login))
+                });
+                cx.subscribe(&field, move |s, field, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change)
+                        && s.ui.fields.get(i) == Some(&field)
+                        && let Some((_, value)) = s.m.form.fields.get_mut(i)
+                    {
+                        *value = field.read(cx).value().to_string();
+                        if s.m.dialog == Some(Dialog::Sync) {
+                            s.m.save_interval();
+                        }
+                        cx.notify();
+                    }
+                })
+                .detach();
+                ui.fields.push(field);
+            }
+            if let Some(first) = ui.fields.get(m.form.focus) {
+                first.update(cx, |field, cx| field.focus(w, cx));
+            } else {
+                self.focus.focus(w, cx)
+            }
+        }
+        let search_active = ui.search.focus_handle(cx).is_focused(w);
+        if !m.search.focused && m.search.text.is_empty() && !ui.search.read(cx).value().is_empty() {
+            ui.search.update(cx, |f, cx| f.set_value("", w, cx));
+        }
+        if m.search.focused && !search_active && m.dialog.is_none() {
+            ui.search.update(cx, |f, cx| f.focus(w, cx));
+        } else if !m.search.focused && search_active {
+            self.focus.focus(w, cx);
+        }
+        for (i, value) in [
+            (m.pos / m.duration.max(1.)) as f32,
+            if m.muted { 0. } else { m.volume },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let value = value.clamp(0., 1.);
+            if ui.preview[i].is_none() && ui.sliders[i].read(cx).value().end() != value {
+                ui.sliders[i].update(cx, |slider, cx| slider.set_value(value, w, cx))
+            }
+        }
+    }
+
+    pub fn keys(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Ctx) {
+        let k = &e.keystroke;
+        let cmd = k.modifiers.platform || k.modifiers.control;
+        let key = match k.key.as_str() {
+            "space" => " ",
+            key if key.chars().count() == 1 && !cmd => k.key_char.as_deref().unwrap_or(key),
+            key => key,
+        };
+        if let Some(dialog) = self.m.dialog {
+            match key {
+                "tab" if !self.ui.fields.is_empty() => {
+                    if let Some(desc) = &self.ui.description {
+                        if desc.focus_handle(cx).is_focused(w) {
+                            self.ui.fields[0].update(cx, |v, cx| v.focus(w, cx));
+                        } else {
+                            desc.update(cx, |v, cx| v.focus(w, cx));
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                    let n = self.ui.fields.len();
+                    let i = self
+                        .ui
+                        .fields
+                        .iter()
+                        .position(|f| f.focus_handle(cx).is_focused(w))
+                        .unwrap_or(0);
+                    self.ui.fields[(i + if k.modifiers.shift { n - 1 } else { 1 }) % n]
+                        .update(cx, |f, cx| f.focus(w, cx));
+                }
+                "escape" => self.m.act(A::Cancel),
+                "enter"
+                    if self
+                        .ui
+                        .description
+                        .as_ref()
+                        .is_some_and(|v| v.focus_handle(cx).is_focused(w)) =>
+                {
+                    return;
+                }
+                "enter"
+                    if !matches!(dialog, Dialog::Logout | Dialog::Delete | Dialog::Settings) =>
+                {
+                    self.action(A::Submit, w, cx)
+                }
+                _ => return,
+            }
+        } else if self.m.search.focused && !matches!(key, "up" | "down" | "enter" | "escape") {
+            // Let GPUI Kit own editing, including Cmd+A, paste and composition.
+            return;
+        } else if !self.m.key(key, k.modifiers.shift, cmd) {
+            return;
+        }
+        if let Some(i) = self.m.search.cursor {
+            self.hit_scroll.scroll_to_item(i)
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+    pub fn search_input(&self) -> Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .text_color(rgb(INK))
+            .child(Input::new(&self.ui.search))
+    }
+    pub fn field(&self, i: usize, cx: &Ctx) -> Div {
+        if i == 1
+            && let Some(desc) = &self.ui.description
+        {
+            return stack().gap_1().child(label("Description", 14., INK)).child(
+                div()
+                    .w_full()
+                    .h(px(74.))
+                    .p_2()
+                    .bg(rgb(SELECT))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(rgb(TRACK))
+                    .text_size(px(14.))
+                    .line_height(px(19.))
+                    .text_color(rgb(INK))
+                    .child(Textarea::new(desc)),
+            );
+        }
+        let field = &self.ui.fields[i];
+        let focus = field.focus_handle(cx);
+        let target = field.clone();
+        let value = line()
+            .h(px(38.))
+            .w_full()
+            .px_3()
+            .rounded(px(7.))
+            .bg(rgb(SELECT))
+            .border_1()
+            .border_color(rgb(TRACK))
+            .id(("field", i))
+            .track_focus(&focus)
+            .in_focus(|v| v.border_color(rgb(ACCENT)))
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                target.update(cx, |v, cx| v.focus(w, cx))
+            })
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(rgb(INK))
+                    .child(Input::new(field)),
+            );
+        stack()
+            .gap_1()
+            .child(label(self.m.form.fields[i].0, 14., INK))
+            .child(value)
+    }
+    pub fn slider(&self, cx: &Ctx, volume: bool) -> gpui::Stateful<Div> {
+        let index = usize::from(volume);
+        let state = &self.ui.sliders[index];
+        let percent = state.read(cx).value().end();
+        let off = !volume && self.m.duration <= 0.;
+        let name = if volume {
+            "Volume"
+        } else {
+            "Playback position"
+        };
+        line()
+            .id(name)
+            .h(px(16.))
+            .when(volume, |d| d.w(px(112.)))
+            .when(!volume, |d| d.flex_1())
+            .child(
+                Slider::new(state)
+                    .accessibility_label(name)
+                    .size_full()
+                    .disabled(off)
+                    .child(
+                        SliderTrack::new(state)
+                            .disabled(off)
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .when(!off, |d| d.cursor_pointer())
+                            .child(
+                                SliderIndicator::new(state)
+                                    .w_full()
+                                    .h(px(4.))
+                                    .rounded_full()
+                                    .bg(rgb(TRACK))
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .rounded_full()
+                                            .w(gpui::relative(percent))
+                                            .bg(rgb(INK)),
+                                    ),
+                            ),
+                    ),
+            )
+    }
+}

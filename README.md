@@ -1,6 +1,6 @@
 # muswag
 
-A native Rust music player for Subsonic servers. GPUI draws the desktop, SQLite stores the local library and mpv plays the original streams. No JavaScript runtime or development server is needed.
+A native Rust music player for Subsonic servers. GPUI draws the desktop with GPUI Kit controls, SQLite stores the local library and mpv plays the original streams. No JavaScript runtime or development server is needed.
 
 ## Run
 
@@ -31,13 +31,15 @@ For an isolated development profile, set `MUSWAG_HOME` to a new directory. This 
 ## Controls
 
 - Click Title, Artist or Album to sort. Type in Songs to jump to a prefix. Double-click or press Enter to play. Space pauses or resumes.
-- Use Shift and Command or Ctrl for selection. Drag songs into a sidebar playlist or the queue. Command or Ctrl with Enter adds the selection to the queue.
+- Use Shift and Command or Ctrl for selection. Drag songs, album covers or the current track into a sidebar playlist or the queue. Command or Ctrl with Enter adds the selection to the queue.
 - Use Command or Ctrl with F for search, N for a playlist, R for sync and comma for settings. Tab cycles form fields and Escape closes a dialog.
-- The server button opens account, theme, sync and playback settings. Set a custom mpv path or audio device there. The environment overrides are `MUSWAG_MPV` and `MUSWAG_AUDIO_DEVICE`.
+- In Albums, open the sort menu to switch between year, artist and recently added or change cover size. Click a credit to open that artist, or click the current title or cover to open the album.
+- Click the server name to open the account menu. The gear beside **Sync library** controls the refresh interval. New profiles sync on first launch and default to a week between automatic refreshes. Use **Sync library** to refresh immediately.
+- Open **Playback engine** to check mpv, choose a binary or set an audio device. The app checks for mpv 0.38 or newer. `MUSWAG_MPV_PATH` (or `MUSWAG_MPV`) and `MUSWAG_AUDIO_DEVICE` override the saved choices.
 - After an interrupted playlist write, review pending edits in server settings. Retry checks the server first. **Use server** discards the local edit.
 
 ## Preview limits
 
-Sync refreshes the full catalog and publishes it in one transaction. Local browsing works while offline. Streaming requires the server. Search uses accent-insensitive matching and ordered character matching. Playlist conflicts use explicit review and a single pending edit per playlist. The preview has basic text fields and a smaller set of menus and drag interactions. Signed installers, stable and nightly updates, and desktop verification on Windows and Linux remain open.
+Sync refreshes the full catalog and publishes it in one transaction. Local browsing works while offline. Streaming requires the server. Search uses accent-insensitive matching and ordered character matching. Playlist conflicts use explicit review and a single pending edit per playlist. The preview still has a smaller set of context menus and drag interactions. Signed installers, stable and nightly updates, and desktop verification on Windows and Linux remain open.
 
 See [the development notes](AGENTS.md) for tests and release requirements.

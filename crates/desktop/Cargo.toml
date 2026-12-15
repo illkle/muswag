@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 muswag-library = { path = "../library" }
 gpui = "=0.3.0"
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre"] }
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 async-channel = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
@@ -18,3 +19,6 @@ serde.workspace = true
 
 [features]
 snap = ["gpui/test-support", "gpui_platform/test-support"]
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,6 +1,7 @@
 //! Local-first music library. Only the API worker talks to Subsonic.
 mod api;
 mod catalog;
+pub mod engine;
 pub mod player;
 mod profile;
 mod queue;

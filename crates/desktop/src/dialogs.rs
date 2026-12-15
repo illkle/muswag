@@ -5,7 +5,12 @@ use muswag_library::{Change, Credentials, Playlist};
 pub enum Dialog {
     Login,
     Settings,
+    AlbumMenu,
     Playback,
+    Sync,
+    Audio,
+    About,
+    Setup,
     Create,
     Edit,
     Delete,
@@ -15,9 +20,32 @@ pub enum Dialog {
 pub struct Form {
     pub fields: Vec<(&'static str, String)>,
     pub focus: usize,
-    pub select_all: bool,
+    pub public: bool,
+    pub unit: usize,
+    pub choosing_unit: bool,
 }
+pub const SYNC_UNITS: [(&str, u64); 4] =
+    [("minute", 1), ("hour", 60), ("day", 1440), ("week", 10080)];
 impl<I> Model<I> {
+    pub fn save_interval(&mut self) -> bool {
+        let minutes = self.form.fields[0]
+            .1
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .and_then(|v| v.checked_mul(SYNC_UNITS[self.form.unit].1));
+        let Some(interval) = minutes.filter(|v| *v == 0 || (5..=525600).contains(v)) else {
+            self.error =
+                "Enter a whole number between 5 minutes and 1 year, or 0 to turn off.".into();
+            return false;
+        };
+        self.error.clear();
+        if self.prefs.interval != interval {
+            self.prefs.interval = interval;
+            self.save_preferences();
+        }
+        true
+    }
     fn current_playlist(&self) -> Option<Playlist> {
         let View::Playlist { id, .. } = &self.view else {
             return None;
@@ -39,19 +67,39 @@ impl<I> Model<I> {
     pub(super) fn dialog_action(&mut self, a: A) {
         use Dialog::*;
         match a {
+            A::AlbumMenu => {
+                self.dialog = Some(AlbumMenu);
+                self.form = Form::default();
+            }
             A::Settings => {
                 self.dialog = Some(Settings);
                 self.form = Form::default()
             }
-            A::PlaybackSettings => {
-                self.form = Form {
-                    fields: vec![
-                        ("Path to mpv", self.prefs.mpv_path.clone()),
-                        ("Audio device", self.prefs.audio_device.clone()),
-                    ],
-                    ..Default::default()
-                };
-                self.dialog = Some(Playback)
+            A::PlaybackSettings | A::About | A::SyncSettings | A::AudioDevice => {
+                self.form = Form::default();
+                self.dialog = Some(match a {
+                    A::SyncSettings => {
+                        let minutes = self.prefs.interval;
+                        let unit = SYNC_UNITS
+                            .iter()
+                            .rposition(|(_, factor)| minutes > 0 && minutes.is_multiple_of(*factor))
+                            .unwrap_or(0);
+                        self.form.unit = unit;
+                        self.form.fields.push((
+                            "Sync automatically every",
+                            (minutes / SYNC_UNITS[unit].1).to_string(),
+                        ));
+                        Sync
+                    }
+                    A::AudioDevice => {
+                        self.form
+                            .fields
+                            .push(("Audio device", self.prefs.audio_device.clone()));
+                        Audio
+                    }
+                    A::About => About,
+                    _ => Playback,
+                })
             }
             A::SignIn => {
                 self.form = Form {
@@ -59,7 +107,7 @@ impl<I> Model<I> {
                     fields: vec![
                         ("Server URL", self.url.clone()),
                         ("Username", self.username.clone()),
-                        ("Password or API key", String::new()),
+                        ("Password", String::new()),
                     ],
                     ..Default::default()
                 };
@@ -73,6 +121,7 @@ impl<I> Model<I> {
                     Playlist::default()
                 };
                 self.form = Form {
+                    public: current.public,
                     fields: vec![("Name", current.name), ("Description", current.comment)],
                     ..Default::default()
                 };
@@ -92,25 +141,28 @@ impl<I> Model<I> {
                     self.form = Form::default()
                 }
             }
-            A::Field(i) => {
-                self.form.focus = i;
-                self.form.select_all = false;
-            }
             A::Submit => match self.dialog {
-                Some(Playback) => {
-                    let path = self.form.fields[0].1.trim();
-                    if !path.is_empty() && !std::path::Path::new(path).is_file() {
-                        self.error = "Choose the path to the mpv executable".into();
-                        return;
+                Some(Sync | Audio) => {
+                    if self.dialog == Some(Sync) {
+                        if !self.save_interval() {
+                            return;
+                        }
+                    } else {
+                        self.prefs.audio_device = self.form.fields[0].1.trim().to_owned();
                     }
-                    self.prefs.mpv_path = path.into();
-                    self.prefs.audio_device = self.form.fields[1].1.trim().into();
                     self.save_preferences();
+                    self.form = Form::default();
                     self.dialog = None;
                 }
                 Some(Login) => {
                     let f = &self.form.fields;
-                    match Credentials::new(&f[0].1, &f[1].1, &f[2].1) {
+                    let address = f[0].1.trim();
+                    let url = if address.contains("://") || address.is_empty() {
+                        address.to_string()
+                    } else {
+                        format!("https://{address}")
+                    };
+                    match Credentials::new(&url, &f[1].1, &f[2].1) {
                         Ok(auth) => {
                             self.form.fields[2].1.clear();
                             self.send(Request::Login(auth))
@@ -135,6 +187,7 @@ impl<I> Model<I> {
                     });
                     p.name = f[0].1.trim().into();
                     p.comment = f[1].1.clone();
+                    p.public = self.form.public;
                     self.change(base, Some(p));
                 }
                 Some(Delete) => {
@@ -173,44 +226,6 @@ impl<I> Model<I> {
             A::Retry(id) => self.send(Request::Retry(id)),
             _ => (),
         }
-    }
-    pub fn paste(&mut self, text: &str) {
-        if let Some((_, value)) = self.form.fields.get_mut(self.form.focus) {
-            if self.form.select_all {
-                value.clear();
-                self.form.select_all = false;
-            }
-            value.extend(text.chars().filter(|c| !c.is_control()));
-        } else if self.search.focused {
-            self.search.text.push_str(text.trim());
-            self.send(Request::Search(self.search.text.clone()));
-        }
-    }
-    pub(super) fn dialog_key(&mut self, key: &str, shift: bool, cmd: bool) -> bool {
-        let form = &mut self.form;
-        match key {
-            "enter" => self.act(A::Submit),
-            "escape" => self.act(A::Cancel),
-            "tab" if !form.fields.is_empty() => {
-                let n = form.fields.len();
-                form.focus = (form.focus + if shift { n - 1 } else { 1 }) % n;
-                form.select_all = false;
-            }
-            "a" if cmd => form.select_all = true,
-            "backspace" | "delete" => {
-                if let Some((_, s)) = form.fields.get_mut(form.focus) {
-                    if form.select_all {
-                        form.select_all = false;
-                        s.clear();
-                    } else {
-                        s.pop();
-                    }
-                }
-            }
-            _ if !cmd && key.chars().count() == 1 => self.paste(key),
-            _ => return false,
-        }
-        true
     }
 }
 

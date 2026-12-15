@@ -1,4 +1,5 @@
 mod controls;
+mod covers;
 mod icons;
 mod layout;
 mod search;
@@ -9,7 +10,7 @@ pub use search::Search;
 pub use worker::Event;
 use worker::{Request, Worker};
 mod dialogs;
-pub use dialogs::{Dialog, Form};
+pub use dialogs::{Dialog, Form, SYNC_UNITS};
 use muswag_library::{Change, Playlist, Record, player::Update};
 use std::ops::Range;
 use std::{
@@ -37,6 +38,8 @@ pub struct Preferences {
     pub interval: u64,
     pub queue_open: bool,
     pub album_order: String,
+    pub tile_size: usize,
+    pub setup_done: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -44,9 +47,11 @@ impl Default for Preferences {
             theme: Theme::System,
             mpv_path: String::new(),
             audio_device: String::new(),
-            interval: 0,
+            interval: 10080,
+            tile_size: 1,
             queue_open: false,
             album_order: "year-desc".into(),
+            setup_done: false,
         }
     }
 }
@@ -85,8 +90,11 @@ pub struct Item {
     pub album: String,
     pub album_id: String,
     pub artist_id: String,
+    pub credits: Vec<(String, String)>,
     pub cover: String,
     pub portrait: bool,
+    pub release_info: String,
+    pub hide_credit: bool,
     pub time: String,
     pub key: u64,
     pub year: String,
@@ -106,8 +114,19 @@ impl From<&Record> for Item {
             album: r.album.clone(),
             album_id: r.album_id.clone(),
             artist_id: r.artist_id.clone(),
+            credits: r
+                .credits
+                .iter()
+                .zip(&r.credit_names)
+                .filter(|(_, name)| !name.is_empty())
+                .map(|(id, name)| (id.clone(), name.clone()))
+                .collect(),
             cover: r.cover.clone(),
-            time: time(r.duration),
+            time: if r.duration > 0. {
+                time(r.duration)
+            } else {
+                "-".into()
+            },
             seconds: r.duration,
             year: r.release.chars().take(4).collect(),
             track: r.track,
@@ -155,7 +174,6 @@ pub struct Art {
     session: u64,
     id: String,
     large: bool,
-    portrait: bool,
 }
 #[derive(Clone)]
 pub enum Action {
@@ -163,7 +181,9 @@ pub enum Action {
     FocusSearch,
     ClearSearch,
     Sort(&'static str),
-    AlbumOrder(bool),
+    AlbumMenu,
+    AlbumOrder(&'static str),
+    TileSize(usize),
     Back,
     Forward,
     ShowQueue,
@@ -174,13 +194,21 @@ pub enum Action {
     ReloadPlaylists,
     Settings,
     PlaybackSettings,
+    SyncSettings,
+    AudioDevice,
+    Discover(Option<String>),
+    About,
+    Install,
+    CopyInstall,
+    PickEngine,
+    FinishSetup,
+
     Appearance(Theme),
-    CycleSync,
     SignIn,
     Logout,
     Submit,
     Cancel,
-    Field(usize),
+
     Create,
     Edit,
     Delete,
@@ -245,6 +273,7 @@ pub struct Model<I> {
     pub forward: Vec<View>,
     pub artists: Vec<Item>,
     pub releases: HashMap<usize, Item>,
+    pub playlist_art: Vec<usize>,
     pub playlists: Vec<(String, String)>,
     pub server: String,
     pub url: String,
@@ -255,12 +284,15 @@ pub struct Model<I> {
     pub entries: Vec<Playlist>,
     pub pending_changes: Vec<Change>,
     pub prefs: Preferences,
+    pub engine: Option<Result<muswag_library::engine::Engine, String>>,
+    pub synced_at: u64,
     pub shuffle: bool,
     pub volume: f32,
     pub muted: bool,
 
     pub detail: Option<Item>,
     pub metadata: String,
+    pub show_credits: bool,
     pub generation: u64,
     session: u64,
     pages: HashMap<usize, Vec<Item>>,
@@ -275,9 +307,12 @@ pub struct Model<I> {
     pub error: String,
     pub online: bool,
     pub loading: bool,
-    art: HashMap<Art, Option<I>>,
-    art_order: VecDeque<Art>,
-    waiting: RefCell<HashSet<Art>>,
+    album_art: HashMap<String, String>,
+    art: HashMap<Art, I>,
+    art_order: RefCell<VecDeque<Art>>,
+    failed: HashMap<String, Instant>,
+    frame: u64,
+    waiting: RefCell<HashMap<String, covers::Priority>>,
     pub scroll: Option<usize>,
     pub prefix: String,
     last_key: Instant,
@@ -300,6 +335,7 @@ impl<I> Model<I> {
                 forward: vec![],
                 artists: vec![],
                 releases: HashMap::new(),
+                playlist_art: vec![],
                 playlists: vec![],
                 server: String::new(),
                 url: String::new(),
@@ -310,12 +346,15 @@ impl<I> Model<I> {
                 entries: vec![],
                 pending_changes: vec![],
                 prefs: Preferences::default(),
+                engine: None,
+                synced_at: 0,
                 shuffle: false,
                 volume: 0.,
                 muted: false,
 
                 detail: None,
                 metadata: String::new(),
+                show_credits: true,
                 generation: 0,
                 session: 0,
                 pages: HashMap::new(),
@@ -331,7 +370,10 @@ impl<I> Model<I> {
                 online: false,
                 loading: true,
                 art: HashMap::new(),
-                art_order: VecDeque::new(),
+                art_order: RefCell::default(),
+                failed: HashMap::new(),
+                frame: 1,
+                album_art: HashMap::new(),
                 waiting: RefCell::default(),
                 scroll: None,
                 prefix: String::new(),
@@ -371,13 +413,28 @@ impl<I> Model<I> {
         self.load(start);
         None
     }
-    pub fn image(&self, id: &str, large: bool) -> Option<&I> {
-        self.load_art(id, large, false)
+    pub fn cover_failed(&self, it: &Item) -> bool {
+        self.failed.contains_key(self.cover_id(it))
+    }
+    pub fn begin_frame(&mut self) {
+        self.frame += 1;
+        // A scrolled-away request can wait in either queue. Zero cancels it
+        // without blocking the window or racing a new request for the same ID.
+        use std::sync::atomic::Ordering;
+        for priority in self.waiting.get_mut().values() {
+            if priority.load(Ordering::Relaxed) < self.frame.saturating_sub(2) {
+                priority.store(0, Ordering::Relaxed);
+            }
+        }
+    }
+    pub fn cover_id<'a>(&'a self, item: &'a Item) -> &'a str {
+        self.album_art
+            .get(&item.album_id)
+            .map_or(&item.cover, String::as_str)
     }
     pub fn artwork(&self, item: &Item, large: bool) -> Option<&I> {
-        self.load_art(&item.cover, large, item.portrait)
-    }
-    fn load_art(&self, id: &str, large: bool, portrait: bool) -> Option<&I> {
+        use std::sync::atomic::Ordering;
+        let id = self.cover_id(item);
         if id.is_empty() {
             return None;
         }
@@ -385,23 +442,42 @@ impl<I> Model<I> {
             session: self.session,
             id: id.into(),
             large,
-            portrait,
         };
-        if let Some(value) = self.art.get(&key) {
-            return value.as_ref();
+        let alternate = Art {
+            large: !large,
+            ..key.clone()
+        };
+        let found = if self.art.contains_key(&key) {
+            Some(&key)
+        } else if self.art.contains_key(&alternate) {
+            Some(&alternate)
+        } else {
+            None
+        };
+        if let Some(hit) = found {
+            let mut order = self.art_order.borrow_mut();
+            if let Some(index) = order.iter().position(|v| v == hit) {
+                order.remove(index);
+            }
+            order.push_back(hit.clone());
+            if !large || hit.large {
+                return self.art.get(hit);
+            }
         }
         let mut waiting = self.waiting.borrow_mut();
-        if waiting.len() < 64
-            && !waiting.contains(&key)
-            && self
-                .worker
-                .requests
-                .try_send(Request::Art(key.clone()))
-                .is_ok()
+        if let Some(priority) = waiting.get(id) {
+            priority.store(self.frame, Ordering::Relaxed);
+        } else if self
+            .failed
+            .get(id)
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(60))
         {
-            waiting.insert(key);
+            let priority = covers::Priority::default();
+            priority.store(self.frame, Ordering::Relaxed);
+            self.send(Request::Art(key.clone(), priority.clone()));
+            waiting.insert(id.into(), priority);
         }
-        None
+        found.and_then(|hit| self.art.get(hit))
     }
     pub fn layout(&self, width: f32) -> Layout {
         let artist = matches!(self.view, View::Artist { .. });
@@ -410,6 +486,11 @@ impl<I> Model<I> {
             self.prefs.queue_open,
             artist || matches!(self.view, View::Album { .. }),
         );
+        if self.view == View::Albums {
+            let width = [130., 180., 240., 300.][self.prefs.tile_size.min(3)];
+            layout.cols = (((layout.main - 32.) / width) as usize).max(1);
+            layout.tile = (layout.main - 32.) / layout.cols as f32;
+        }
         if artist && layout.main >= 600. {
             let compact = Layout::new(width - NAV, self.prefs.queue_open, true);
             layout.title = compact.title;
@@ -458,6 +539,28 @@ impl<I> Model<I> {
     pub fn update(&mut self, event: Event, make: impl FnOnce(RgbaImage) -> I) -> Vec<I> {
         let mut removed = vec![];
         match event {
+            Event::Engine(value) => {
+                self.engine = value.map(|r| r.map_err(|e| e.to_string()));
+                if matches!(self.engine, Some(Ok(_)))
+                    && !self.url.is_empty()
+                    && !self.prefs.setup_done
+                {
+                    self.prefs.setup_done = true;
+                    self.save_preferences();
+                }
+                if matches!(self.engine, Some(Err(_)))
+                    && !self.url.is_empty()
+                    && !self.prefs.setup_done
+                    && self.dialog.is_none()
+                {
+                    self.dialog = Some(Dialog::Setup);
+                }
+            }
+            Event::Volume(n, muted) => {
+                self.volume = n as f32 / 100.;
+                self.muted = muted;
+            }
+            Event::SyncedAt(time) => self.synced_at = time,
             Event::Preferences(p) => {
                 self.prefs = p;
                 #[cfg(feature = "snap")]
@@ -467,7 +570,9 @@ impl<I> Model<I> {
             }
             Event::Session(url, user) => {
                 self.session += 1;
-                self.waiting.get_mut().clear();
+                for (_, priority) in self.waiting.get_mut().drain() {
+                    priority.store(0, std::sync::atomic::Ordering::Relaxed);
+                }
                 self.online = true;
                 self.error.clear();
                 self.progress.clear();
@@ -477,13 +582,23 @@ impl<I> Model<I> {
                     .split('/')
                     .next()
                     .unwrap_or_default()
-                    .into();
+                    .to_owned();
+                if let Some((host, port)) = self.server.rsplit_once(':')
+                    && port.parse::<u16>().is_ok()
+                {
+                    self.server = host.to_string()
+                }
                 self.url = url;
                 self.username = user;
                 self.dialog = None;
                 self.form = Form::default();
                 if self.url.is_empty() {
                     self.act(Action::SignIn)
+                } else if !self.prefs.setup_done && matches!(self.engine, Some(Ok(_))) {
+                    self.prefs.setup_done = true;
+                    self.save_preferences();
+                } else if !self.prefs.setup_done && matches!(self.engine, Some(Err(_))) {
+                    self.dialog = Some(Dialog::Setup);
                 }
                 if self.url.is_empty() {
                     self.view = View::songs();
@@ -491,8 +606,14 @@ impl<I> Model<I> {
                 self.back.clear();
                 self.forward.clear();
                 self.search = Search::default();
-                removed.extend(self.art.drain().filter_map(|(_, i)| i));
-                self.art_order.clear();
+                removed.extend(self.art.drain().map(|(_, i)| i));
+                self.album_art.clear();
+                self.failed.clear();
+                self.art_order.get_mut().clear();
+            }
+            Event::AlbumArt(map) => {
+                self.album_art = map;
+                self.failed.clear();
             }
             Event::Library(playlists, artists, edits) => {
                 self.artists = artists;
@@ -509,8 +630,7 @@ impl<I> Model<I> {
                 {
                     view = View::songs();
                 }
-                self.art.retain(|_, img| img.is_some());
-                self.art_order.retain(|k| self.art.contains_key(k));
+
                 self.open(view);
             }
             Event::Transport(t) => {
@@ -536,10 +656,22 @@ impl<I> Model<I> {
                 self.pending.get_mut().remove(&start);
                 if start == 0 {
                     self.releases = data.releases.into_iter().collect();
+                    self.playlist_art = data.playlist_art;
+                    self.show_credits = !matches!(self.view, View::Album { .. })
+                        || data
+                            .detail
+                            .as_ref()
+                            .is_none_or(|a| data.rows.iter().any(|song| song.artist != a.artist));
                     self.detail = data.detail;
                     self.metadata = data.metadata;
                     // Warm the first viewport even when the OS has suspended presentation.
-                    for row in data.rows.iter().take(15) {
+                    for row in data.rows.iter().take(if self.view == View::Albums {
+                        8
+                    } else if matches!(self.view, View::Songs(_)) {
+                        12
+                    } else {
+                        0
+                    }) {
                         self.artwork(row, self.view == View::Albums);
                     }
                 }
@@ -556,16 +688,24 @@ impl<I> Model<I> {
                 self.selected.select(i, false, false);
                 self.scroll = Some(i)
             }
+            Event::Skipped(key) if key.session == self.session => {
+                self.waiting.get_mut().remove(&key.id);
+            }
             Event::Image(key, img) if key.session == self.session => {
-                self.waiting.get_mut().remove(&key);
-                // Evict incrementally, avoiding a burst of reloads on a full cache.
-                if self.art.len() >= 160
-                    && let Some(old) = self.art_order.pop_front()
-                {
-                    removed.extend(self.art.remove(&old).flatten());
+                self.waiting.get_mut().remove(&key.id);
+                if let Some(img) = img {
+                    self.failed.remove(&key.id);
+                    let order = self.art_order.get_mut();
+                    if self.art.len() >= 160
+                        && let Some(old) = order.pop_front()
+                    {
+                        removed.extend(self.art.remove(&old));
+                    }
+                    order.push_back(key.clone());
+                    self.art.insert(key, make(img));
+                } else {
+                    self.failed.insert(key.id, Instant::now());
                 }
-                self.art_order.push_back(key.clone());
-                self.art.insert(key, img.map(make));
             }
             Event::Error(e) => {
                 self.loading = false;
@@ -626,14 +766,11 @@ impl<I> Model<I> {
                 self.prefs.theme = t;
                 self.save_preferences()
             }
-            Action::CycleSync => {
-                self.prefs.interval = match self.prefs.interval {
-                    0 => 15,
-                    15 => 30,
-                    30 => 60,
-                    _ => 0,
-                };
-                self.save_preferences()
+            Action::Discover(p) => self.send(Request::Discover(p)),
+            Action::FinishSetup => {
+                self.prefs.setup_done = true;
+                self.save_preferences();
+                self.dialog = None;
             }
             Action::ReloadPlaylists => self.send(Request::Sync),
             Action::Shuffle => self.control(Control::Shuffle(!self.shuffle)),
@@ -646,19 +783,19 @@ impl<I> Model<I> {
                 (f.clamp(0., 1.) * 100.).round() as u8,
                 false,
             )),
-            Action::AlbumOrder(reverse) => {
-                self.prefs.album_order = match (self.prefs.album_order.as_str(), reverse) {
-                    ("year-desc", true) => "year",
-                    ("year", true) => "year-desc",
-                    ("artist", true) => "artist-desc",
-                    ("artist-desc", true) => "artist",
-                    ("year" | "year-desc", false) => "artist",
-                    ("artist" | "artist-desc", false) => "added",
-                    _ => "year-desc",
+            Action::AlbumOrder(order) => {
+                self.dialog = None;
+                if self.prefs.album_order != order {
+                    self.prefs.album_order = order.into();
+                    self.save_preferences();
+                    self.open(View::Albums)
                 }
-                .into();
+            }
+            Action::TileSize(size) => {
+                self.prefs.tile_size = size;
+                self.dialog = None;
+                self.scroll = Some(0);
                 self.save_preferences();
-                self.open(View::Albums)
             }
             Action::Sort(col) => {
                 if let View::Songs(sort) = &self.view {
@@ -670,7 +807,7 @@ impl<I> Model<I> {
                 }
             }
             Action::Select(i, shift, toggle) => {
-                if matches!(self.view, View::Albums | View::Artists) {
+                if self.view == View::Artists || (self.view == View::Albums && !shift && !toggle) {
                     self.act(Action::Activate(i))
                 } else if i < self.total {
                     self.find_id += 1;
@@ -702,11 +839,27 @@ impl<I> Model<I> {
             other => self.dialog_action(other),
         }
     }
+    pub fn drop_album(&self, album: String, playlist: Option<String>) {
+        self.send(Request::AddAlbum(album, playlist));
+    }
+    pub fn drop_song(&self, song: String, playlist: Option<String>) {
+        if let Some(id) = playlist {
+            self.send(Request::Append(id, vec![song]))
+        } else {
+            self.control(Control::Enqueue(vec![song]))
+        }
+    }
     fn add(&self, playlist: Option<String>) {
         if self.selected.rows.is_empty() {
             return;
         }
-        if let View::Songs(sort) = &self.view {
+        if self.view == View::Albums {
+            self.send(Request::AlbumSelection(
+                self.prefs.album_order.clone(),
+                self.selected.ranges(),
+                playlist,
+            ));
+        } else if let View::Songs(sort) = &self.view {
             self.send(Request::Selection(
                 sort.clone(),
                 self.selected.ranges(),
@@ -731,9 +884,9 @@ impl<I> Model<I> {
             return false;
         }
         if self.dialog.is_some() {
-            return self.dialog_key(key, shift, cmd);
+            return false;
         }
-        if self.search.focused && !cmd {
+        if self.search.focused {
             return self.search_key(key);
         }
         if cmd {

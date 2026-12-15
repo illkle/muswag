@@ -15,6 +15,8 @@ pub struct Record {
     pub artist: String,
     pub artist_id: String,
     pub credits: Vec<String>,
+    #[serde(default)]
+    pub credit_names: Vec<String>,
     pub album: String,
     pub album_id: String,
     pub cover: String,
@@ -69,6 +71,7 @@ impl Record {
             title,
             artist,
             artist_id: text(v, "artistId"),
+            credit_names: names,
             credits: credits.iter().map(|a| text(a, "id")).collect(),
             album: text(v, "album"),
             album_id: text(v, "albumId"),
@@ -191,6 +194,14 @@ impl Library {
                 .query_row("SELECT count(*) FROM albums", [], |r| r.get::<_, i64>(0))?
                 as usize,
         ))
+    }
+    pub fn album_art(&self) -> Result<std::collections::HashMap<String, String>> {
+        let mut query = self
+            .db
+            .prepare("SELECT id,json_extract(data,'$.cover') FROM albums")?;
+        Ok(query
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
     }
     pub fn artists(&self) -> Result<Vec<Record>> {
         read(&self.db, "SELECT id,data FROM artists ORDER BY name,id", [])

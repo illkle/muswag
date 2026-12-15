@@ -66,11 +66,14 @@ impl Search {
     }
 }
 impl<I> Model<I> {
-    pub fn search(&self) -> String {
-        if self.search.focused {
-            format!("{}│", self.search.text)
-        } else {
-            "Search".into()
+    pub fn search_changed(&mut self, text: String) {
+        self.search = Search {
+            focused: true,
+            text,
+            ..Default::default()
+        };
+        if !self.search.text.is_empty() {
+            self.send(Request::Search(self.search.text.clone()));
         }
     }
     pub(crate) fn search_key(&mut self, key: &str) -> bool {
@@ -89,23 +92,6 @@ impl<I> Model<I> {
                 if let Some((_, target)) = search.hits.get(search.cursor.unwrap_or(0)) {
                     let target = target.clone();
                     self.act(Action::Open(target))
-                }
-            }
-            _ if key == "backspace" || key.chars().count() == 1 => {
-                if key == "backspace" {
-                    search.text.pop();
-                } else {
-                    search.text.push_str(key)
-                }
-                if search.text.is_empty() {
-                    search.hits.clear();
-                    search.ready = false;
-                    search.cursor = None
-                } else {
-                    let _ = self
-                        .worker
-                        .requests
-                        .try_send(Request::Search(search.text.clone()));
                 }
             }
             _ => return false,

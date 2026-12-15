@@ -1,3 +1,4 @@
+use crate::covers;
 use crate::{Art, Item, PAGE, Preferences, View, time};
 use anyhow::{Context, Result, bail, ensure};
 use async_channel::{Receiver, Sender, unbounded};
@@ -20,6 +21,7 @@ pub struct Page {
     pub detail: Option<Item>,
     pub metadata: String,
     pub releases: Vec<(usize, Item)>,
+    pub playlist_art: Vec<usize>,
 }
 #[derive(Default)]
 pub struct Transport {
@@ -33,14 +35,19 @@ pub struct Transport {
     pub position: f64,
 }
 pub enum Event {
+    Engine(Option<Result<engine::Engine>>),
+    SyncedAt(u64),
     Preferences(Preferences),
     Session(String, String),
+    Volume(u8, bool),
     Library(Vec<Playlist>, Vec<Item>, Vec<Change>),
     Results(String, Vec<Hit>),
     Status(String),
     Page(u64, usize, Box<Page>),
     Jump(u64, usize),
     Transport(Box<Transport>),
+    Skipped(Art),
+    AlbumArt(std::collections::HashMap<String, String>),
     Image(Art, Option<image::RgbaImage>),
     Player(Update),
     Error(String),
@@ -60,6 +67,10 @@ pub enum Control {
     Clear,
 }
 pub enum Request {
+    Discover(Option<String>),
+    Discovered(u64, Option<String>, Result<engine::Engine>),
+    AddAlbum(String, Option<String>),
+    AlbumSelection(String, Vec<Range<u32>>, Option<String>),
     Preferences(Preferences),
     AutoSync,
     LoginChecked(Result<Client>),
@@ -75,7 +86,7 @@ pub enum Request {
     Discard(String),
     Retry(String),
     Append(String, Vec<String>),
-    Art(Art),
+    Art(Art, covers::Priority),
     Synced(Result<Snapshot>),
     Saved(String, Result<Vec<Playlist>>),
     Playback(u64, Update),
@@ -130,18 +141,7 @@ fn run(events: Sender<Event>, tx: Sender<Request>, work: Receiver<Request>) -> R
     let lock = fs::File::create(root.join("session.lock"))?;
     lock.try_lock()
         .context("Muswag is already running with this library")?;
-    let (images, jobs) = async_channel::unbounded::<(Client, Art)>();
-    for _ in 0..3 {
-        let (jobs, out, path) = (jobs.clone(), events.clone(), root.join("covers"));
-        thread::spawn(move || {
-            while let Ok((client, art)) = jobs.recv_blocking() {
-                let image = cover(&client, &art, &path);
-                if out.try_send(Event::Image(art, image)).is_err() {
-                    break;
-                }
-            }
-        });
-    }
+    let images = covers::start(root.join("covers"), events.clone());
     let mut state = State {
         db,
         events,
@@ -149,6 +149,8 @@ fn run(events: Sender<Event>, tx: Sender<Request>, work: Receiver<Request>) -> R
         images,
         client: None,
         queue: Queue::default(),
+        engine: None,
+        probe: 0,
         player: None,
         prefetched: None,
         playing: false,
@@ -159,9 +161,10 @@ fn run(events: Sender<Event>, tx: Sender<Request>, work: Receiver<Request>) -> R
         session: 0,
         busy: false,
         prefs: Preferences::default(),
-        last_sync: Instant::now(),
+        last_sync: 0,
     };
     state.restore()?;
+    state.handle(Request::Discover(None))?;
     let timer = state.tx.downgrade();
     thread::spawn(move || {
         loop {
@@ -184,34 +187,15 @@ fn run(events: Sender<Event>, tx: Sender<Request>, work: Receiver<Request>) -> R
     Ok(())
 }
 
-fn cover(client: &Client, art: &Art, path: &std::path::Path) -> Option<image::RgbaImage> {
-    let side = if art.large { 400 } else { 96 };
-    let auth = client.credentials();
-    let key = md5::compute(format!("{}\0{}\0{}", auth.url, auth.username, art.id));
-    let file = path.join(format!("{key:x}-{side}.png"));
-    if let Ok(img) = image::open(&file) {
-        return Some(img.into_rgba8());
-    }
-    let bytes = client.cover(&art.id, side).ok()?;
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(96 * 1024 * 1024);
-    reader.limits(limits);
-    let img = reader.decode().ok()?.thumbnail(side, side).into_rgba8();
-    let _ = fs::create_dir_all(path);
-    let _ = img.save(file);
-    Some(img)
-}
-
 struct State {
     db: Library,
     events: Sender<Event>,
     tx: Sender<Request>,
-    images: Sender<(Client, Art)>,
+    images: Sender<covers::Job>,
     client: Option<Client>,
     queue: Queue,
+    engine: Option<engine::Engine>,
+    probe: u64,
     player: Option<Player>,
     prefetched: Option<u64>,
     playing: bool,
@@ -222,7 +206,7 @@ struct State {
     session: u64,
     busy: bool,
     prefs: Preferences,
-    last_sync: Instant,
+    last_sync: u64,
 }
 impl State {
     fn emit(&self, e: Event) {
@@ -238,6 +222,8 @@ impl State {
         self.session += 1;
         self.client = self.db.credentials()?.map(Client::new).transpose()?;
         let prefs: Preferences = self.db.load("preferences")?;
+        self.last_sync = self.db.load("synced_at")?;
+        self.emit(Event::SyncedAt(self.last_sync));
         self.prefs = prefs.clone();
         self.emit(Event::Preferences(prefs));
         self.queue = self.db.load("queue")?;
@@ -251,9 +237,12 @@ impl State {
             account.map(|a| a.url.clone()).unwrap_or_default(),
             account.map(|a| a.username.clone()).unwrap_or_default(),
         ));
+        self.emit(Event::AlbumArt(self.db.album_art()?));
         self.library()?;
         self.transport()?;
-        if self.client.is_some() {
+        if self.client.is_some()
+            && (self.last_sync == 0 || self.prefs.interval == 0 || self.sync_due()?)
+        {
             self.sync()?
         }
         Ok(())
@@ -272,13 +261,19 @@ impl State {
         ));
         Ok(())
     }
+    fn sync_due(&self) -> Result<bool> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
+        Ok(now.saturating_sub(self.last_sync) / 60 >= self.prefs.interval)
+    }
     fn sync(&mut self) -> Result<()> {
         if self.busy {
             return Ok(());
         }
         let client = self.client()?;
         self.busy = true;
-        self.last_sync = Instant::now();
+
         let (tx, events) = (self.tx.clone(), self.events.clone());
         thread::spawn(move || {
             let result = client.sync(|s| {
@@ -359,6 +354,87 @@ impl State {
     }
     fn handle(&mut self, r: Request) -> Result<()> {
         match r {
+            Request::Discover(choice) => {
+                self.probe += 1;
+                let id = self.probe;
+                let manual = choice
+                    .clone()
+                    .unwrap_or_else(|| self.prefs.mpv_path.clone());
+                let cached: String = if choice.is_none() {
+                    self.db.load("last_mpv")?
+                } else {
+                    String::new()
+                };
+                self.emit(Event::Engine(None));
+                let tx = self.tx.clone();
+                thread::spawn(move || {
+                    let result = if choice.as_ref().is_some_and(|p| !p.is_empty()) {
+                        engine::check(std::path::Path::new(&manual), "Chosen manually").and_then(
+                            |checked| {
+                                if engine::has_override() {
+                                    engine::discover("", "")
+                                } else {
+                                    Ok(checked)
+                                }
+                            },
+                        )
+                    } else {
+                        engine::discover(&manual, &cached)
+                    };
+                    let _ = tx.try_send(Request::Discovered(id, choice, result));
+                });
+            }
+            Request::Discovered(id, choice, result) => {
+                if id != self.probe {
+                    return Ok(());
+                }
+                if let Ok(engine) = &result {
+                    if engine.source != "Environment override"
+                        && choice.as_ref().is_none_or(String::is_empty)
+                        && self.prefs.mpv_path.is_empty()
+                    {
+                        self.db.save("last_mpv", &engine.path)?;
+                    }
+                    self.engine = Some(engine.clone());
+                } else if choice.as_ref().is_some_and(|p| !p.is_empty()) {
+                    self.emit(Event::Error(result.unwrap_err().to_string()));
+                    self.emit(Event::Engine(Some(
+                        self.engine.clone().context("mpv was not found"),
+                    )));
+                    return Ok(());
+                } else {
+                    self.engine = None;
+                }
+                self.emit(Event::Engine(Some(result)));
+                if let Some(path) = choice {
+                    let mut p = self.prefs.clone();
+                    p.mpv_path = path;
+                    self.emit(Event::Preferences(p.clone()));
+                    self.handle(Request::Preferences(p))?;
+                }
+            }
+            Request::AlbumSelection(order, ranges, playlist) => {
+                let mut ids = Vec::new();
+                for range in ranges {
+                    let albums = self.db.albums(&order, range.start as usize, range.len())?.0;
+                    for album in albums {
+                        ids.extend(self.db.album(&album.id)?.1.into_iter().map(|s| s.id));
+                    }
+                }
+                if let Some(id) = playlist {
+                    self.append(id, ids)?;
+                } else {
+                    self.control(Control::Enqueue(ids))?;
+                }
+            }
+            Request::AddAlbum(album, playlist) => {
+                let ids = self.db.album(&album)?.1.into_iter().map(|s| s.id).collect();
+                if let Some(id) = playlist {
+                    self.append(id, ids)?;
+                } else {
+                    self.control(Control::Enqueue(ids))?;
+                }
+            }
             Request::Preferences(p) => {
                 let reset =
                     self.prefs.audio_device != p.audio_device || self.prefs.mpv_path != p.mpv_path;
@@ -375,10 +451,7 @@ impl State {
                 }
             }
             Request::AutoSync => {
-                if self.client.is_some()
-                    && self.prefs.interval > 0
-                    && self.last_sync.elapsed().as_secs() / 60 >= self.prefs.interval
-                {
+                if self.client.is_some() && self.prefs.interval > 0 && self.sync_due()? {
                     self.sync()?
                 }
             }
@@ -404,6 +477,7 @@ impl State {
                 self.busy = false;
                 let client = result?;
                 self.db.login(client.credentials())?;
+                self.db.save("synced_at", &0_u64)?;
                 self.restore()?;
             }
             Request::Logout => {
@@ -413,6 +487,8 @@ impl State {
                     "Resolve pending playlists before signing out"
                 );
                 self.db.logout()?;
+                // Theme, setup and playback settings belong to the device.
+                self.db.save("preferences", &self.prefs)?;
                 self.restore()?;
             }
             Request::Sync => self.sync()?,
@@ -420,6 +496,13 @@ impl State {
                 self.busy = false;
                 self.emit(Event::Status(String::new()));
                 self.db.replace(&snapshot?)?;
+                self.emit(Event::AlbumArt(self.db.album_art()?));
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_secs();
+                self.db.save("synced_at", &now)?;
+                self.last_sync = now;
+                self.emit(Event::SyncedAt(now));
                 self.library()?;
                 self.transport()?;
             }
@@ -433,8 +516,16 @@ impl State {
             }
             Request::Discard(id) => self.review(id, false)?,
             Request::Retry(id) => self.review(id, true)?,
-            Request::Art(a) => {
-                if self.images.try_send((self.client()?, a.clone())).is_err() {
+            Request::Art(a, priority) => {
+                if self.client.as_ref().is_none_or(|client| {
+                    self.images
+                        .try_send(covers::Job {
+                            client: client.clone(),
+                            art: a.clone(),
+                            priority,
+                        })
+                        .is_err()
+                }) {
                     self.emit(Event::Image(a, None))
                 }
             }
@@ -501,7 +592,7 @@ impl State {
                         && let (Some(a), _) = self.db.album(&s.album_id)?
                     {
                         let mut item = Item::from(&a);
-                        item.artist = metadata(&a);
+                        item.release_info = metadata(&a);
                         page.releases.push((i, item));
                     }
                 }
@@ -512,6 +603,14 @@ impl State {
                     return Ok(page);
                 };
                 let songs = self.db.tracks(&p.songs)?;
+                let mut seen = std::collections::HashSet::new();
+                page.playlist_art = songs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| !r.album_id.is_empty() && seen.insert(&r.album_id))
+                    .map(|(i, _)| i)
+                    .take(4)
+                    .collect();
                 page.metadata = p.comment;
                 page.detail = Some(Item {
                     title: p.name,
@@ -520,7 +619,7 @@ impl State {
                         songs.len(),
                         time(songs.iter().map(|s| s.duration).sum())
                     ),
-                    cover: songs.first().map(|r| r.cover.clone()).unwrap_or_default(),
+
                     ..Default::default()
                 });
                 songs
@@ -528,6 +627,18 @@ impl State {
         };
         page.total = page.total.max(data.len());
         page.rows = data.iter().map(Item::from).collect();
+        for (index, (start, album)) in page.releases.iter().enumerate() {
+            let end = page
+                .releases
+                .get(index + 1)
+                .map_or(page.rows.len(), |r| r.0);
+            let tracks = &mut page.rows[*start..end];
+            if tracks.iter().all(|song| song.artist == album.artist) {
+                for song in tracks {
+                    song.hide_credit = true;
+                }
+            }
+        }
         Ok(page)
     }
     fn transport(&self) -> Result<()> {
@@ -594,7 +705,12 @@ impl State {
             let audio = std::env::var("MUSWAG_AUDIO_DEVICE")
                 .unwrap_or_else(|_| self.prefs.audio_device.clone());
             self.player = Some(Player::with_path(
-                &self.prefs.mpv_path,
+                self.engine
+                    .as_ref()
+                    .context("Open Playback engine to check mpv")?
+                    .path
+                    .to_str()
+                    .context("Invalid mpv path")?,
                 &audio,
                 move |update| {
                     let _ = tx.try_send(Request::Playback(generation, update));
@@ -705,7 +821,8 @@ impl State {
                     p.volume(n, muted)?
                 }
                 self.db.save("volume", &(n, muted))?;
-                return self.transport();
+                self.emit(Event::Volume(n, muted));
+                return Ok(());
             }
             Enqueue(ids) => self.queue.enqueue(ids),
             Remove(key) => self.queue.remove(key),
