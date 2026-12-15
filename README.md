@@ -1,27 +1,43 @@
 # muswag
 
-Music app for navidrome and other opensubsonic clients.
+A native Rust music player for Subsonic servers. GPUI draws the desktop, SQLite stores the local library and mpv plays the original streams. No JavaScript runtime or development server is needed.
 
-Core principles:
+## Run
 
-- sync based: stores local copy of metadata in sqlite. instant navigation always and fuzzy search that updates as you type.
-- mpv backend: a stable core with wide format support.
-- UI patterns familiar to spotify users.
+Install stable Rust, the platform's native build tools and mpv. On macOS, install the Xcode command line tools and run `brew install mpv`. The Linux build dependencies are listed in [CI](.github/workflows/rust.yml).
 
-Implementation details:
-
-- Alpha state, I will change stuff and might break something.
-- LLM's heavily used blah-blah-blah
-- I use and personally test against navidrome. Agents did a few passes on gonic and LMS but they might be less stable.
-- I primarily test Mac and occasionally Windows, did not test Linux at all.
-
-### Mac — opening it the first time
-
-muswag is signed with its own certificate rather than one from Apple, so macOS blocks it the first time.
-Open System Settings › Privacy & Security and click Open Anyway, or run
-
-```
-xattr -dr com.apple.quarantine /Applications/muswag.app
+```sh
+cargo run --locked --release -p muswag
 ```
 
-Do not sign the app again yourself: macOS installs updates only on the app as it was released.
+On macOS, create a local preview app after building the release executable.
+
+```sh
+cargo build --locked --release -p muswag
+cargo run --locked --release -p muswag --example bundle_macos
+open target/release/muswag.app
+```
+
+The preview has a separate bundle identifier. Keep the signed app installed until native releases and updates are available.
+
+## First launch
+
+The native profile lives in the `muswag/native` directory under the OS configuration directory. On first launch only, muswag looks for a signed login in the previous installation's `muswag/library.db`. It reads the server URL, username, salt and token, then fetches the library and playlists from the server. If no login is available, enter the server URL, username and password. LMS uses an API key in the password field.
+
+Finish syncing pending edits in the old app before switching. Local playlist edits, queue, playback position, preferences and artwork from the old installation stay there. Signing out of the native app clears its saved session and library. It will never automatically reimport the login into that profile.
+
+For an isolated development profile, set `MUSWAG_HOME` to a new directory. This disables automatic login import unless `MUSWAG_IMPORT_DB` also points to a source database. A separate local profile still uses the real server. Playlist edits affect that account.
+
+## Controls
+
+- Click Title, Artist or Album to sort. Type in Songs to jump to a prefix. Double-click or press Enter to play. Space pauses or resumes.
+- Use Shift and Command or Ctrl for selection. Drag songs into a sidebar playlist or the queue. Command or Ctrl with Enter adds the selection to the queue.
+- Use Command or Ctrl with F for search, N for a playlist, R for sync and comma for settings. Tab cycles form fields and Escape closes a dialog.
+- The server button opens account, theme, sync and playback settings. Set a custom mpv path or audio device there. The environment overrides are `MUSWAG_MPV` and `MUSWAG_AUDIO_DEVICE`.
+- After an interrupted playlist write, review pending edits in server settings. Retry checks the server first. **Use server** discards the local edit.
+
+## Preview limits
+
+Sync refreshes the full catalog and publishes it in one transaction. Local browsing works while offline. Streaming requires the server. Search uses accent-insensitive matching and ordered character matching. Playlist conflicts use explicit review and a single pending edit per playlist. The preview has basic text fields and a smaller set of menus and drag interactions. Signed installers, stable and nightly updates, and desktop verification on Windows and Linux remain open.
+
+See [the development notes](AGENTS.md) for tests and release requirements.

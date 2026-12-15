@@ -1,66 +1,14 @@
-use crate::Library;
+use crate::{Library, Record};
 use rusqlite::{Error, OptionalExtension, Result, Row, params, types::Type};
-use serde::Deserialize;
+
 use std::ops::Range;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Credit {
-    pub id: String,
-    pub name: String,
-}
-
-/// Fields used in the song list, search and queue. Stream paths never enter the view.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Song {
-    pub id: String,
-    pub title: String,
-    pub album: Option<String>,
-    pub album_id: Option<String>,
-    pub artist: Option<String>,
-    pub artist_id: Option<String>,
-    pub artists: Vec<Credit>,
-    pub display_artist: Option<String>,
-    pub disc_number: Option<i64>,
-    pub track: Option<i64>,
-    pub duration: Option<f64>,
-    pub year: Option<i64>,
-    pub play_count: Option<f64>,
-    pub played: Option<String>,
-    pub starred: Option<String>,
-    pub user_rating: Option<f64>,
-    pub average_rating: Option<f64>,
-}
-
-const FIELDS: &str = "id, title, album, albumId, artist, artistId, artists, displayArtist,
-    discNumber, track, duration, year, playCount, played, starred, userRating, averageRating";
-
-fn song(row: &Row<'_>) -> Result<Song> {
-    let artists = row
-        .get::<_, Option<String>>(6)?
-        .map(|s| serde_json::from_str(&s))
-        .transpose()
-        .map_err(|e| Error::FromSqlConversionFailure(6, Type::Text, Box::new(e)))?
-        .unwrap_or_default();
-    Ok(Song {
-        id: row.get(0)?,
-        title: row.get(1)?,
-        album: row.get(2)?,
-        album_id: row.get(3)?,
-        artist: row.get(4)?,
-        artist_id: row.get(5)?,
-        artists,
-        display_artist: row.get(7)?,
-        disc_number: row.get(8)?,
-        track: row.get(9)?,
-        duration: row.get(10)?,
-        year: row.get(11)?,
-        play_count: row.get(12)?,
-        played: row.get(13)?,
-        starred: row.get(14)?,
-        user_rating: row.get(15)?,
-        average_rating: row.get(16)?,
-    })
+const FIELDS: &str = "id,data";
+pub(super) fn song(row: &Row<'_>) -> Result<Record> {
+    let data: String = row.get(1)?;
+    serde_json::from_str(&data)
+        .map_err(|e| Error::FromSqlConversionFailure(1, Type::Text, Box::new(e)))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -77,11 +25,22 @@ pub struct SongOrder {
 }
 
 impl SongOrder {
+    pub fn parse(sort: &str) -> Self {
+        let field = match sort.trim_end_matches("-desc") {
+            "artist" => SongField::Artist,
+            "album" => SongField::Album,
+            _ => SongField::Title,
+        };
+        Self {
+            field,
+            descending: sort.ends_with("-desc"),
+        }
+    }
     fn column(self) -> &'static str {
         match self.field {
-            SongField::Title => "titleSortKey",
-            SongField::Artist => "artistOrderKey",
-            SongField::Album => "albumOrderKey",
+            SongField::Title => "title_key",
+            SongField::Artist => "artist_key",
+            SongField::Album => "album_key",
         }
     }
 
@@ -103,7 +62,7 @@ pub enum FromSong<'a> {
 
 #[derive(Debug)]
 pub struct SongPage {
-    pub songs: Vec<Song>,
+    pub songs: Vec<Record>,
     pub total: Option<u32>,
 }
 
@@ -116,11 +75,11 @@ impl Library {
         limit: u32,
         count: bool,
     ) -> Result<Option<SongPage>> {
-        let tx = self.0.transaction()?;
+        let tx = self.db.transaction()?;
         let key = order.column();
         let reverse = matches!(start, FromSong::Before(_));
         let sort = order.order_by(reverse);
-        let mut songs: Vec<Song> = match start {
+        let mut songs: Vec<Record> = match start {
             FromSong::Offset(offset) => {
                 let sql = format!("SELECT {FIELDS} FROM songs ORDER BY {sort} LIMIT ? OFFSET ?");
                 tx.prepare_cached(&sql)?
@@ -162,7 +121,7 @@ impl Library {
         mut ranges: Vec<Range<u32>>,
     ) -> Result<Vec<String>> {
         ranges.sort_unstable_by_key(|r| r.start);
-        let tx = self.0.transaction()?;
+        let tx = self.db.transaction()?;
         let mut ids = Vec::new();
         let mut statement = tx.prepare_cached(&format!(
             "SELECT id FROM songs ORDER BY {} LIMIT ? OFFSET ?",
@@ -194,7 +153,7 @@ impl Library {
         } else {
             "<"
         };
-        self.0
+        self.db
             .prepare_cached(&format!(
                 "SELECT count(*) FROM songs WHERE {} {op} ?",
                 order.column()
@@ -204,7 +163,7 @@ impl Library {
 }
 
 // Match the desktop's NFKD keys, ECMAScript whitespace and UTF-16 private-use remapping.
-fn sort_key(text: &str) -> String {
+pub(crate) fn sort_key(text: &str) -> String {
     let folded = text
         .nfkd()
         .filter(|&ch| !is_combining_mark(ch))
@@ -223,11 +182,10 @@ fn sort_key(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::FirstLaunch;
 
     fn fixture() -> (tempfile::TempDir, Library) {
         let root = tempfile::tempdir().unwrap();
-        let db = Library::open_profile(&root.path().join("native"), FirstLaunch::New).unwrap();
+        let db = Library::open(root.path(), None).unwrap();
         // Insert tied keys out of order so the secondary id sort matters.
         for (id, title, artist, album) in [
             ("2", "Banana", "Zed", "Moon"),
@@ -238,12 +196,23 @@ mod tests {
         ] {
             let album_key = format!("{}\x01", sort_key(album));
             let artist_key = format!("{}\x01{album_key}", sort_key(artist));
-            db.0.execute(
-                "INSERT INTO songs(id,title,isDir,titleSortKey,artistOrderKey,albumOrderKey)
-                 VALUES(?,?,0,?,?,?)",
-                params![id, title, sort_key(title), artist_key, album_key],
-            )
-            .unwrap();
+            db.db
+                .execute(
+                    "INSERT INTO songs(id,data,album,artist,title_key,artist_key,album_key)
+                 VALUES(?,?,'','',?,?,?)",
+                    params![
+                        id,
+                        serde_json::to_string(&Record {
+                            id: id.into(),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                        sort_key(title),
+                        artist_key,
+                        album_key
+                    ],
+                )
+                .unwrap();
         }
         (root, db)
     }

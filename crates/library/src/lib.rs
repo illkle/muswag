@@ -1,16 +1,17 @@
-//! SQLite library queries shared by the desktop UI and playback.
+//! Local-first music library. Only the API worker talks to Subsonic.
+mod api;
+mod catalog;
+pub mod player;
 mod profile;
+mod queue;
 mod songs;
-pub use profile::{FirstLaunch, ProfileError};
-use rusqlite::{Connection, OpenFlags, Result};
-pub use songs::{Credit, FromSong, Song, SongField, SongOrder, SongPage};
-use std::path::Path;
 
-pub struct Library(Connection);
+pub use api::{Change, Client, Credentials, Playlist, Snapshot};
+pub use catalog::{Hit, Kind, Record};
+pub use queue::{Occurrence, Queue};
+pub use songs::{FromSong, SongField, SongOrder, SongPage};
 
-impl Library {
-    /// Read an existing library without creating, resetting or migrating it.
-    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
-        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map(Self)
-    }
+pub struct Library {
+    db: rusqlite::Connection,
+    search_keys: Option<Vec<catalog::SearchKey>>,
 }

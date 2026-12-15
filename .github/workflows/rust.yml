@@ -1,16 +1,14 @@
-name: Native library
-
+name: Rust desktop
 on:
   pull_request:
   push:
     branches: [master, feature/rust-gpui]
-
 permissions:
   contents: read
 
 jobs:
-  library:
-    name: Rust library on ${{ matrix.os }}
+  desktop:
+    name: Muswag on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -18,8 +16,19 @@ jobs:
         os: [macos-latest, windows-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v7
-      - run: cargo test --locked -p muswag-library
-      - if: runner.os == 'Linux'
+      - name: Install Linux window and font dependencies
+        if: runner.os == 'Linux'
         run: |
-          cargo fmt --all --check
-          cargo clippy --locked -p muswag-library --all-targets -- -D warnings
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig1-dev libwayland-dev libxkbcommon-x11-dev libxkbcommon-dev libx11-xcb-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-xinput-dev libx11-dev libxi-dev libxrandr-dev libvulkan-dev
+      - run: cargo fmt --all --check
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo build --locked -p muswag
+      - name: Exercise mpv and build the local preview bundle
+        if: runner.os == 'macOS'
+        run: |
+          brew install mpv
+          cargo test --locked -p muswag-library --lib player::tests -- --ignored
+          cargo run --locked -p muswag --example bundle_macos
+          plutil -lint target/debug/muswag.app/Contents/Info.plist

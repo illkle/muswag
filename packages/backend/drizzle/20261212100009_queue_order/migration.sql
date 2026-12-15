@@ -1,1 +1,0 @@
-CREATE INDEX `queue_items_order` ON `queue_items` (`list`,`position`);
