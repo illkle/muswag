@@ -180,6 +180,10 @@ impl Music {
             key if key.chars().count() == 1 && !cmd => k.key_char.as_deref().unwrap_or(key),
             key => key,
         };
+        if key == "escape" && cx.stop_active_drag(w) {
+            cx.stop_propagation();
+            return;
+        }
         if let Some(dialog) = self.m.dialog {
             match key {
                 "tab" if !self.ui.fields.is_empty() => {
@@ -213,7 +217,10 @@ impl Music {
                     return;
                 }
                 "enter"
-                    if !matches!(dialog, Dialog::Logout | Dialog::Delete | Dialog::Settings) =>
+                    if !matches!(
+                        dialog,
+                        Dialog::Logout | Dialog::Delete | Dialog::Settings | Dialog::TrackMenu(..)
+                    ) =>
                 {
                     self.action(A::Submit, w, cx)
                 }

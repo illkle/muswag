@@ -8,7 +8,14 @@ fn button(
     action: A,
     primary: bool,
 ) -> gpui::Stateful<Div> {
-    click(cx, id, action)
+    control(cx, id, action)
+        .hover(|v| {
+            if primary {
+                v.opacity(0.88)
+            } else {
+                v.bg(rgb(TRACK))
+            }
+        })
         .h(px(32.))
         .px_3()
         .justify_center()
@@ -57,6 +64,9 @@ fn install_command() -> &'static str {
 }
 impl Music {
     pub fn action(&mut self, a: A, w: &mut Window, cx: &mut Ctx) {
+        if matches!(self.m.dialog, Some(Dialog::TrackMenu(..))) {
+            self.m.dialog = None;
+        }
         match a {
             A::Submit if self.m.dialog == Some(Dialog::Login) => {
                 self.m.act(a);
@@ -213,12 +223,7 @@ impl Music {
                     .pt(px(2.))
                     .pb_1()
                     .child(label("Signed in as", 12., DIM))
-                    .child(
-                        click(cx, "update-login", A::SignIn)
-                            .gap_2()
-                            .child(label(&m.username, 14., INK))
-                            .child(self.icon(PencilSimple, DIM)),
-                    ),
+                    .child(label(&m.username, 14., INK)),
             )
             .child(rule())
             .child(
@@ -442,6 +447,7 @@ impl Music {
             .child(
                 line()
                     .id("unit")
+                    .hover(|v| v.bg(rgb(TRACK)))
                     .flex_1()
                     .h_full()
                     .border_l_1()
@@ -483,6 +489,7 @@ impl Music {
                 list = list.child(
                     line()
                         .id(("unit-choice", i))
+                        .hover(|v| v.bg(rgb(TRACK)))
                         .px_2()
                         .py_1()
                         .rounded_md()
@@ -612,11 +619,49 @@ impl Music {
     }
     pub fn panel(&self, d: Dialog, cx: &Ctx) -> Div {
         let m = &self.m;
+        let logout_title;
         let (heading, submit) = match d {
             Dialog::Login if m.url.is_empty() => return self.onboarding(cx, false),
             Dialog::Setup => return self.onboarding(cx, true),
             Dialog::Settings => return self.server_menu(cx),
             Dialog::AlbumMenu => return self.album_menu(cx),
+            Dialog::TrackMenu(x, y) => {
+                let menu = stack()
+                    .id("track-menu")
+                    .absolute()
+                    .left(px(x as f32))
+                    .top(px(y as f32))
+                    .w(px(200.))
+                    .p_1()
+                    .bg(rgb(PANEL))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .rounded(px(9.))
+                    .shadow_lg()
+                    .occlude()
+                    .child(
+                        click(cx, "add-queue", A::Add)
+                            .h(px(32.))
+                            .px_2()
+                            .gap_2()
+                            .child(self.icon(Queue, INK))
+                            .child(label("Add to queue", 14., INK)),
+                    )
+                    .child(rule())
+                    .child(
+                        click(cx, "remove-tracks", A::RemoveSongs)
+                            .h(px(32.))
+                            .px_2()
+                            .gap_2()
+                            .child(self.icon(Trash, 0xffaaaa))
+                            .child(label("Remove from playlist", 14., 0xffaaaa)),
+                    )
+                    .on_mouse_down_out(cx.listener(|s, _, _, cx| {
+                        s.m.act(A::Cancel);
+                        cx.notify()
+                    }));
+                return div().absolute().inset_0().occlude().child(menu);
+            }
             Dialog::Login => ("Update login", "Log in"),
             Dialog::Playback => ("Playback engine", ""),
             Dialog::Sync => ("Library sync", ""),
@@ -624,13 +669,17 @@ impl Music {
             Dialog::Audio => ("Audio device", "Save"),
             Dialog::Create => ("New playlist", "Create"),
             Dialog::Edit => ("Edit playlist", "Save"),
-            Dialog::Logout => ("Log out?", "Log out"),
+            Dialog::Logout => {
+                logout_title = format!("Log out of {}?", m.server);
+                (logout_title.as_str(), "Log out")
+            }
             Dialog::Delete => ("Delete playlist?", "Delete"),
         };
         let mut panel = stack()
             .p_6()
             .gap_4()
-            .w(px(450.))
+            .w(px(448.))
+            .when(d == Dialog::Logout, |v| v.gap_2())
             .bg(rgb(PANEL))
             .border_1()
             .border_color(rgb(BORDER))
@@ -639,23 +688,29 @@ impl Music {
             .child(
                 line()
                     .child(
-                        label(heading, 16., INK)
+                        div()
+                            .text_size(px(16.))
+                            .line_height(px(22.))
+                            .text_color(rgb(INK))
+                            .child(heading.to_owned())
                             .font_weight(FontWeight::SEMIBOLD)
                             .flex_1(),
                     )
-                    .child(
-                        click(cx, "close", A::Cancel)
-                            .size(px(20.))
-                            .justify_center()
-                            .child(self.icon(X, DIM)),
-                    ),
+                    .when(d != Dialog::Logout, |v| {
+                        v.child(
+                            click(cx, "close", A::Cancel)
+                                .size(px(20.))
+                                .justify_center()
+                                .child(self.icon(X, DIM)),
+                        )
+                    }),
             );
         match d {
             Dialog::Playback => panel = panel.child(self.engine_panel(cx)),
             Dialog::Logout => panel = panel.child(prose(concat!(
                 "Stops playback and clears the library and queue on this computer. ",
                 "Your music and playlists stay on the server and sync again when you log back in."
-            ))),
+            )).text_size(px(14.)).line_height(px(20.)).mb(px(16.))),
             Dialog::Delete => {
                 panel = panel.child(prose(
                     "This will also delete the playlist from your server.",
@@ -755,18 +810,32 @@ impl Music {
             panel = panel.child(prose(&m.error).text_color(rgb(0xffaaaa)))
         }
         if !submit.is_empty() {
-            panel = panel.child(
-                line()
-                    .justify_end()
-                    .gap_2()
-                    .child(button(cx, "cancel", "Cancel", A::Cancel, false))
-                    .child(
-                        button(cx, "submit", submit, A::Submit, true)
-                            .when(matches!(d, Dialog::Logout | Dialog::Delete), |v| {
-                                v.bg(rgb(0xc13434))
-                            }),
-                    ),
-            );
+            panel =
+                panel.child(
+                    line()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            button(cx, "cancel", "Cancel", A::Cancel, false)
+                                .px(px(10.))
+                                .bg(rgb(SELECT)),
+                        )
+                        .child(if matches!(d, Dialog::Logout | Dialog::Delete) {
+                            control(cx, "submit", A::Submit)
+                                .gap(px(5.))
+                                .px(px(10.))
+                                .h(px(32.))
+                                .bg(gpui::rgba(0xef444433))
+                                .hover(|v| v.bg(gpui::rgba(0xef444455)))
+                                .child(self.icon(
+                                    if d == Dialog::Logout { SignOut } else { Trash },
+                                    0xffaaaa,
+                                ))
+                                .child(label(submit, 14., 0xffaaaa).font_weight(FontWeight::MEDIUM))
+                        } else {
+                            button(cx, "submit", submit, A::Submit, true)
+                        }),
+                );
         }
         let top = matches!(
             d,
@@ -777,7 +846,6 @@ impl Music {
             .inset_0()
             .flex()
             .justify_center()
-            .when(top, |v| v.pt(px(90.)))
             .items_start()
             .when(!top, |v| v.items_center())
             .occlude()
@@ -785,6 +853,7 @@ impl Music {
             .child(
                 panel
                     .id("dialog")
+                    .when(top, |v| v.top(gpui::relative(0.12)))
                     .max_h(gpui::relative(0.90))
                     .overflow_y_scroll()
                     .on_mouse_down_out(cx.listener(|s, _, _, cx| {

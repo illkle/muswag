@@ -36,15 +36,21 @@ impl Queue {
     pub fn remove(&mut self, key: u64) {
         self.manual.retain(|i| i.key != key)
     }
-    pub fn move_before(&mut self, key: u64, before: u64) {
-        if key == before || !self.manual.iter().any(|i| i.key == before) {
+    pub fn move_before(&mut self, key: u64, before: Option<u64>) {
+        let Some(from) = self.manual.iter().position(|i| i.key == key) else {
             return;
-        }
-        if let Some(at) = self.manual.iter().position(|i| i.key == key) {
-            let item = self.manual.remove(at).unwrap();
-            let index = self.manual.iter().position(|i| i.key == before).unwrap();
-            self.manual.insert(index, item);
-        }
+        };
+        let gap = match before {
+            Some(anchor) => {
+                let Some(at) = self.manual.iter().position(|i| i.key == anchor) else {
+                    return;
+                };
+                at
+            }
+            None => self.manual.len(),
+        };
+        let item = self.manual.remove(from).unwrap();
+        self.manual.insert(gap - usize::from(from < gap), item);
     }
     pub fn upcoming(&self) -> impl Iterator<Item = &Occurrence> {
         self.order
@@ -156,7 +162,12 @@ mod tests {
         q.start(vec!["1".into(), "2".into(), "3".into()], Some(0));
         q.enqueue(vec!["x".into(), "x".into()]);
         let (a, b) = (q.manual[0].key, q.manual[1].key);
-        q.move_before(b, a);
+        q.move_before(b, Some(a));
+        assert_eq!(q.manual[0].key, b);
+        q.move_before(b, None);
+        assert_eq!(q.manual[1].key, b);
+        q.move_before(b, Some(u64::MAX));
+        assert_eq!(q.manual[1].key, b);
         q.remove(a);
         q.shuffle(true);
         let mut restored: Queue = serde_json::from_slice(&serde_json::to_vec(&q).unwrap()).unwrap();

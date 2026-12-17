@@ -181,7 +181,7 @@ mod tests {
     use super::*;
     use muswag_library::Credentials;
     use std::{
-        io::{Read, Write},
+        io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
         time::{Duration, Instant},
     };
@@ -206,8 +206,25 @@ mod tests {
         let mut j = job(&server, "album");
         let responder = thread::spawn(move || {
             let (mut socket, _) = server.accept().unwrap();
-            let mut request = [0; 4096];
-            assert!(socket.read(&mut request).unwrap() > 0);
+            // The form body can arrive separately. Closing a socket with an
+            // unread POST can reset the connection before the client reads the PNG.
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = BufReader::new(&socket);
+            let mut length = None;
+            for line in request.by_ref().lines() {
+                let line = line.unwrap();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some((key, value)) = line.split_once(':')
+                    && key.eq_ignore_ascii_case("content-length")
+                {
+                    length = Some(value.trim().parse::<usize>().unwrap());
+                }
+            }
+            request.read_exact(&mut vec![0; length.unwrap()]).unwrap();
             let mut png = Cursor::new(Vec::new());
             RgbaImage::new(400, 200)
                 .write_to(&mut png, image::ImageFormat::Png)

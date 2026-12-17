@@ -6,6 +6,7 @@ pub enum Dialog {
     Login,
     Settings,
     AlbumMenu,
+    TrackMenu(i32, i32),
     Playback,
     Sync,
     Audio,
@@ -211,28 +212,38 @@ impl<I> Model<I> {
                 Some(Logout) => self.send(Request::Logout),
                 _ => self.dialog = None,
             },
-            A::MoveSongs(_) | A::RemoveSongs => {
-                if let Some(base) = self.current_playlist().cloned() {
-                    let mut local = base.clone();
-                    if self.total != local.songs.len() {
-                        self.error =
-                            "Some tracks are unavailable. Sync the library before editing".into();
-                        return;
+            A::MoveSongs(_) | A::InsertSongs(..) | A::RemoveSongs => {
+                let Some(base) = self.current_playlist() else {
+                    return;
+                };
+                if self.total != base.songs.len() {
+                    self.error =
+                        "Some tracks are unavailable. Sync the library before editing".into();
+                    return;
+                }
+                let mut local = base.clone();
+                let rows = &self.selected.rows;
+                let placement = match a {
+                    A::MoveSongs(gap) if gap <= self.total && !rows.is_empty() => {
+                        Some(move_selection(&mut local.songs, rows, gap))
                     }
-                    let rows = &self.selected.rows;
-                    match a {
-                        A::MoveSongs(up) => {
-                            move_selection(&mut local.songs, rows, up);
-                        }
-                        _ => {
-                            for &i in rows.iter().rev() {
-                                local.songs.remove(i);
-                            }
-                        }
+                    A::InsertSongs(gap, songs) if gap <= self.total && !songs.is_empty() => {
+                        let range = gap..gap + songs.len();
+                        local.songs.splice(gap..gap, songs);
+                        Some(range)
                     }
-                    if local != base {
-                        self.change(Some(base), Some(local))
+                    A::RemoveSongs => {
+                        take_rows(&mut local.songs, rows);
+                        None
                     }
+                    _ => return,
+                };
+                if local != *base {
+                    let base = base.clone();
+                    if self.progress.is_empty() {
+                        self.pending_placement = placement.map(|r| (local.songs.clone(), r));
+                    }
+                    self.change(Some(base), Some(local))
                 }
             }
             A::Discard(id) => self.send(Request::Discard(id)),
@@ -242,29 +253,46 @@ impl<I> Model<I> {
     }
 }
 
-/// Every selected run moves one position. Runs already against an edge stay there.
-fn move_selection<T>(items: &mut [T], rows: &std::collections::BTreeSet<usize>, up: bool) {
-    let mut selected = rows.clone();
-    let mut step = |i: usize| {
-        let j = if up { i.saturating_sub(1) } else { i + 1 };
-        if j < items.len() && !selected.contains(&j) {
-            selected.remove(&i);
-            selected.insert(j);
-            items.swap(i, j);
-        }
-    };
-    if up {
-        rows.iter().copied().for_each(&mut step)
-    } else {
-        rows.iter().rev().copied().for_each(&mut step)
-    }
+fn take_rows<T>(items: &mut Vec<T>, rows: &std::collections::BTreeSet<usize>) -> Vec<T> {
+    let mut selected = rows.iter().copied().peekable();
+    let mut index = 0;
+    items
+        .extract_if(.., |_| {
+            let take = selected.next_if_eq(&index).is_some();
+            index += 1;
+            take
+        })
+        .collect()
+}
+
+/// The gap is in the original order. Remove by row so repeated song IDs
+/// remain independent, then insert the selected block without reversing it.
+fn move_selection<T>(
+    items: &mut Vec<T>,
+    rows: &std::collections::BTreeSet<usize>,
+    gap: usize,
+) -> std::ops::Range<usize> {
+    let at = gap - rows.range(..gap).count();
+    let moved = take_rows(items, rows);
+    let end = at + moved.len();
+    items.splice(at..at, moved);
+    at..end
 }
 
 #[test]
-fn moves_disjoint_runs_without_reversing_duplicates() {
-    let mut items = [0, 1, 2, 3, 4, 5, 6];
-    move_selection(&mut items, &[0, 1, 3, 4, 6].into(), true);
-    assert_eq!(items, [0, 1, 3, 4, 2, 6, 5]);
-    move_selection(&mut items, &[2, 3, 5].into(), false);
-    assert_eq!(items, [0, 1, 2, 3, 4, 5, 6]);
+fn moves_occurrences_in_order_across_the_drop_gap() {
+    for (gap, expected, range) in [
+        (0, "bdabce", 0..2),
+        (3, "abbdce", 2..4),
+        (6, "abcebd", 4..6),
+    ] {
+        let mut songs = b"abbcde".to_vec();
+        assert_eq!(move_selection(&mut songs, &[1, 4].into(), gap), range);
+        assert_eq!(songs, expected.as_bytes());
+    }
+    for gap in 1..=3 {
+        let mut songs = vec![1, 2, 3, 4];
+        assert_eq!(move_selection(&mut songs, &[1, 2].into(), gap), 1..3);
+        assert_eq!(songs, [1, 2, 3, 4]);
+    }
 }

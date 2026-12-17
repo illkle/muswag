@@ -32,6 +32,7 @@ For an isolated development profile, set `MUSWAG_HOME` to a new directory. This 
 
 - Click Title, Artist or Album to sort. Type in Songs to jump to a prefix. Double-click or press Enter to play. Space pauses or resumes.
 - Use Shift and Command or Ctrl for selection. Drag songs, album covers or the current track into a sidebar playlist or the queue. Command or Ctrl with Enter adds the selection to the queue.
+- Drag selected songs within a playlist to reorder them. The line marks where they will land. Right-click or press Delete to remove them. Drag individual tracks in **Next in queue** to reorder the queue. Escape cancels a drag.
 - Use Command or Ctrl with F for search, N for a playlist, R for sync and comma for settings. Tab cycles form fields and Escape closes a dialog.
 - In Albums, open the sort menu to switch between year, artist and recently added or change cover size. Click a credit to open that artist, or click the current title or cover to open the album.
 - Click the server name to open the account menu. The gear beside **Sync library** controls the refresh interval. New profiles sync on first launch and default to a week between automatic refreshes. Use **Sync library** to refresh immediately.

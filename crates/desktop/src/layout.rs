@@ -17,6 +17,7 @@ pub const HEIGHT: f32 = 760.;
 pub const ROW: f32 = 48.;
 pub const QUEUE: f32 = 288.;
 pub const NAV: f32 = 256.;
+pub const TOP: f32 = 42.;
 pub const PLAYER: f32 = 82.;
 
 #[derive(Clone, Copy)]
@@ -28,6 +29,7 @@ pub struct Layout {
     pub title: f32,
     pub album: f32,
     pub search: f32,
+    pub player_inset: f32,
 }
 impl Layout {
     pub fn new(width: f32, queue: bool, detail: bool) -> Self {
@@ -50,6 +52,7 @@ impl Layout {
             tile,
             title,
             album,
+            player_inset: ((main - 960.) / 2.).max(16.),
             search: (main / 3. + 2.).max(258.),
         }
     }
@@ -61,6 +64,9 @@ mod tests {
     fn electron_grid_and_columns() {
         let full = Layout::new(WIDTH, false, false);
         assert_eq!((full.cols, full.tile, full.title), (4, 223., 357.));
+        assert_eq!(full.player_inset, 16.);
+        let wide = Layout::new(1920., true, false);
+        assert_eq!(wide.main - 2. * wide.player_inset, 960.);
         let compact = Layout::new(WIDTH, true, false);
         assert_eq!((compact.cols, compact.title), (3, 213.));
         assert_eq!(Layout::new(WIDTH, false, true).title.round(), 528.);

@@ -215,7 +215,8 @@ pub enum Action {
     Delete,
     Append(String),
     RemoveSongs,
-    MoveSongs(bool),
+    MoveSongs(usize),
+    InsertSongs(usize, Vec<String>),
     Discard(String),
     Retry(String),
     ClearQueue,
@@ -227,7 +228,7 @@ pub enum Action {
     Previous,
     Queue(u64),
     Remove(u64),
-    MoveBefore(u64, u64),
+    MoveBefore(u64, Option<u64>),
     Seek(f64),
 }
 #[derive(Default)]
@@ -275,7 +276,6 @@ pub struct Model<I> {
     pub artists: Vec<Item>,
     pub releases: HashMap<usize, Item>,
     pub playlist_art: Vec<usize>,
-    pub playlists: Vec<(String, String)>,
     pub server: String,
     pub url: String,
     pub username: String,
@@ -300,6 +300,7 @@ pub struct Model<I> {
     recent: Vec<(View, Page)>,
     pending: RefCell<HashSet<usize>>,
     pub selected: Selection,
+    pending_placement: Option<(Vec<String>, Range<usize>)>,
     pub now: Option<Item>,
     pub manual: Vec<Item>,
     pub upcoming: Vec<Item>,
@@ -343,7 +344,6 @@ impl<I> Model<I> {
             artists: vec![],
             releases: HashMap::new(),
             playlist_art: vec![],
-            playlists: vec![],
             server: String::new(),
             url: String::new(),
             username: String::new(),
@@ -368,6 +368,7 @@ impl<I> Model<I> {
             recent: Vec::new(),
             pending: RefCell::default(),
             selected: Selection::default(),
+            pending_placement: None,
             now: None,
             manual: vec![],
             upcoming: vec![],
@@ -568,6 +569,7 @@ impl<I> Model<I> {
         self.pending.get_mut().clear();
         self.pages.clear();
         self.selected = Selection::default();
+        self.pending_placement = None;
         self.total = 0;
         self.scroll = Some(0);
         self.loading = true;
@@ -591,6 +593,7 @@ impl<I> Model<I> {
                 .retain(|(v, _)| !matches!(v, View::Playlist { .. }));
         }
         let mut reload = catalog_changed;
+        let mut placement = None;
         let mut view = self.view.clone();
         if let View::Playlist { id, name } = &mut view {
             let previous = self.entries.iter().find(|p| p.id == *id);
@@ -598,20 +601,31 @@ impl<I> Model<I> {
             reload |= previous != current;
             if let Some(p) = current {
                 name.clone_from(&p.name);
+                if reload
+                    && !catalog_changed
+                    && let Some((expected, range)) = self.pending_placement.take()
+                    && p.songs == expected
+                {
+                    placement = Some((p.songs.len(), range));
+                }
             } else {
                 view = View::songs();
                 reload = true;
             }
         }
-        self.playlists = playlists
-            .iter()
-            .map(|p| (p.id.clone(), p.name.clone()))
-            .collect();
         self.entries = playlists;
         self.pending_changes = edits;
         // The initial request is already in flight, with the restored sort order.
         if reload && !(self.generation == 0 && self.pending.get_mut().contains(&0)) {
             self.show(view);
+            if let Some((len, range)) = placement {
+                // Keep the viewport while the reordered pages arrive. A server
+                // refresh with a different order must invalidate this selection.
+                self.total = len;
+                self.scroll = None;
+                self.selected.select(range.start, false, false);
+                self.selected.select(range.end - 1, true, false);
+            }
         }
     }
     fn set_page(&mut self, start: usize, data: Page) {
@@ -789,6 +803,7 @@ impl<I> Model<I> {
                 }
             }
             Event::Error(e) => {
+                self.pending_placement = None;
                 self.loading = false;
                 self.error = e;
                 self.progress.clear();
@@ -923,6 +938,11 @@ impl<I> Model<I> {
     }
     pub fn drop_album(&self, album: String, playlist: Option<String>) {
         self.send(Request::AddAlbum(album, playlist));
+    }
+    pub fn enqueue_playlist(&self, id: &str) {
+        if let Some(p) = self.entries.iter().find(|p| p.id == id) {
+            self.control(Control::Enqueue(p.songs.clone()));
+        }
     }
     pub fn drop_song(&self, song: String, playlist: Option<String>) {
         if let Some(id) = playlist {
@@ -1136,6 +1156,59 @@ mod tests {
         assert_eq!(m.recent.len(), 1);
         m.update(Event::Playlists(vec![p].into(), vec![]), |_| ());
         assert!(m.recent.is_empty());
+    }
+    #[test]
+    fn playlist_drop_stages_one_edit_and_preserves_selection_on_acknowledgement() {
+        let (mut m, requests) = model();
+        let mut p = playlist();
+        p.songs = (0..250).map(|i| i.to_string()).collect();
+        m.view = View::Playlist {
+            id: p.id.clone(),
+            name: p.name.clone(),
+        };
+        m.entries = vec![p.clone()].into();
+        m.total = p.songs.len();
+        m.act(Action::Select(2, false, false));
+        m.act(Action::MoveSongs(3));
+        assert!(requests.is_empty());
+        m.act(Action::Select(120, false, true));
+        m.act(Action::MoveSongs(250));
+        let Request::Change(change) = requests.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(change.base.as_ref(), Some(&p));
+        let local = change.local.clone().unwrap();
+        assert_eq!(&local.songs[248..], ["2", "120"]);
+        assert!(requests.is_empty());
+        m.update(Event::Playlists(vec![local].into(), vec![change]), |_| ());
+        assert_eq!(m.selected.rows, [248, 249].into());
+        assert_eq!(m.scroll, None);
+        m.update(Event::Playlists(vec![p].into(), vec![]), |_| ());
+        assert!(m.selected.rows.is_empty());
+        assert_eq!(m.scroll, Some(0));
+    }
+    #[test]
+    fn playlist_drop_rejects_missing_rows_and_invalid_gaps() {
+        let (mut m, requests) = model();
+        let mut p = playlist();
+        p.songs = vec!["a".into(), "b".into()];
+        m.view = View::Playlist {
+            id: p.id.clone(),
+            name: p.name.clone(),
+        };
+        m.entries = vec![p].into();
+        m.total = 1;
+        m.act(Action::Select(0, false, false));
+        m.act(Action::MoveSongs(1));
+        assert!(!m.error.is_empty());
+        m.total = 2;
+        m.act(Action::MoveSongs(3));
+        assert!(requests.is_empty());
+        m.act(Action::InsertSongs(1, vec!["b".into(), "c".into()]));
+        let Request::Change(change) = requests.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(change.local.unwrap().songs, ["a", "b", "c", "b"]);
     }
     #[test]
     fn stale_playlist_dialog_cannot_write_after_refresh() {

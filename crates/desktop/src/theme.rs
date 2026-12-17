@@ -30,6 +30,7 @@ pub fn color(c: u32) -> u32 {
         ACCENT => 0x477800,
         PRIMARY => 0x171717,
         BORDER | 0x1e1e1e => 0xdadada,
+        0x454545 => 0xbfbfbf,
         TRACK => 0xcccccc,
         0xffaaaa => 0xaf1824,
         other => other,

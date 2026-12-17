@@ -65,7 +65,7 @@ pub enum Control {
     Shuffle(bool),
     Select(u64),
     Remove(u64),
-    Move(u64, u64),
+    Move(u64, Option<u64>),
     Seek(f64),
     Volume(u8, bool),
     Clear,
