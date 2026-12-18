@@ -338,6 +338,7 @@ impl Music {
             return cell.child(
                 div()
                     .id(("play-status", i))
+                    .test_support()
                     .role(gpui::Role::Image)
                     .aria_label(status)
                     .child(self.icon(icon, ACCENT)),
@@ -346,6 +347,7 @@ impl Music {
         let number = if self.m.unplayable.contains(&it.id) {
             div()
                 .id(("playback-error", i))
+                .test_support()
                 .role(gpui::Role::Image)
                 .aria_label("Could not play this track")
                 .tooltip(|_, cx| {
@@ -407,6 +409,7 @@ impl Music {
         };
         let mut song = line()
             .id(("song", i))
+            .test_support()
             .group("track-row")
             .role(gpui::Role::ListBoxOption)
             .aria_label(format!("{} by {}", it.title, it.artist))
@@ -513,6 +516,7 @@ impl Music {
         d.child(
             line()
                 .id(("tile", i))
+                .test_support()
                 .role(gpui::Role::ListBoxOption)
                 .aria_label(format!("{} by {}", it.title, it.artist))
                 .aria_selected(selected)

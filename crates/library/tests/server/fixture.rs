@@ -135,7 +135,7 @@ fn generate(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn start(server: &str) -> Result<(Container, Client)> {
+pub fn start(server: &str) -> Result<(Container, Client, String)> {
     let dir = tempfile::tempdir()?;
     let music = dir.path().join("Fixture");
     generate(&music)?;
@@ -211,5 +211,5 @@ pub fn start(server: &str) -> Result<(Container, Client)> {
         call("getScanStatus").is_ok_and(|r| r["scanStatus"]["scanning"] == false)
             && call("getAlbumList2").is_ok_and(|r| r["albumList2"]["album"][0]["songCount"] == 4)
     })?;
-    Ok((container, client))
+    Ok((container, client, key))
 }

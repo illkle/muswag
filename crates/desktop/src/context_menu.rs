@@ -90,6 +90,7 @@ impl Music {
         let item = |id: gpui::ElementId, icon, name: &str| {
             line()
                 .id(id)
+                .test_support()
                 .role(gpui::Role::Button)
                 .aria_label(name.to_owned())
                 .tab_index(0)

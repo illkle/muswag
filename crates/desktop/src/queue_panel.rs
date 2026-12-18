@@ -185,6 +185,7 @@ impl Music {
             let selected = self.queue_selection.keys.contains(&key);
             let row = line()
                 .id(("q", key as usize))
+                .test_support()
                 .rounded(px(7.))
                 .size_full()
                 .gap(px(10.))

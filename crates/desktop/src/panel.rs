@@ -7,7 +7,7 @@ fn button(
     title: &str,
     action: A,
     primary: bool,
-) -> gpui::Stateful<Div> {
+) -> Control {
     control(cx, id, action)
         .hover(|v| {
             if primary {

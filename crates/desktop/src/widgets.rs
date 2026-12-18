@@ -331,6 +331,7 @@ impl Music {
             .border_1()
             .border_color(rgb(TRACK))
             .id(("field", i))
+            .test_support()
             .track_focus(&focus)
             .in_focus(|v| v.border_color(rgb(ACCENT)))
             .cursor_text()

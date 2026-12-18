@@ -9,7 +9,7 @@ mod fixture;
 #[ignore = "requires a disposable local Subsonic fixture"]
 fn server() -> Result<()> {
     let (_fixture, client) = if let Ok(server) = env::var("MUSWAG_TEST_SERVER") {
-        let (container, client) = fixture::start(&server)?;
+        let (container, client, _) = fixture::start(&server)?;
         (Some(container), client)
     } else {
         let url = env::var("MUSWAG_TEST_URL")?;

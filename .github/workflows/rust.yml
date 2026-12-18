@@ -3,30 +3,43 @@ on:
   pull_request:
   push:
     branches: [master, feature/rust-gpui]
+  workflow_dispatch:
+  schedule:
+    - cron: '21 3 * * *'
 permissions:
   contents: read
+
+concurrency:
+  group: rust-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   desktop:
     name: Muswag on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        # Ubuntu 26.04 ships a recent enough mpv for the stream tests.
+        os: [macos-latest, windows-latest, ubuntu-26.04]
     steps:
       - uses: actions/checkout@v7
-      - name: Install Linux window and font dependencies
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install Linux window, rendering and fixture dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libfontconfig1-dev libwayland-dev libxkbcommon-x11-dev libxkbcommon-dev libx11-xcb-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-xinput-dev libx11-dev libxi-dev libxrandr-dev libvulkan-dev
+          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig1-dev libwayland-dev libxkbcommon-x11-dev libxkbcommon-dev libx11-xcb-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-xinput-dev libx11-dev libxi-dev libxrandr-dev libvulkan-dev xvfb xauth mesa-vulkan-drivers fonts-dejavu-core ffmpeg mpv
       - run: cargo fmt --all --check
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Exercise GPUI keyboard, mouse, navigation and playback rendering
         run: cargo test --locked -p muswag --features snap --bin muswag
       - run: cargo build --locked -p muswag
+      - name: Build native test driver and runner
+        if: runner.os != 'Windows'
+        run: cargo build --locked -p muswag -p muswag-e2e --features muswag/driver
       - name: Exercise mpv and build the local preview bundle
         if: runner.os == 'macOS'
         run: |
@@ -35,10 +48,23 @@ jobs:
           MUSWAG_AUDIO_DEVICE=null cargo test --locked -p muswag --lib worker::playback::tests -- --ignored
           cargo run --locked -p muswag --example bundle_macos
           plutil -lint target/debug/muswag.app/Contents/Info.plist
+      - name: Check packaged macOS window, shortcuts and pasteboard
+        if: runner.os == 'macOS'
+        run: target/debug/muswag-e2e --bundle-smoke
+      - name: Native E2E with Navidrome
+        if: runner.os == 'Linux'
+        run: xvfb-run -a target/debug/muswag-e2e navidrome | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - name: Native E2E with gonic and LMS
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          for server in gonic lms; do
+            xvfb-run -a target/debug/muswag-e2e "$server" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
 
   servers:
     name: Subsonic (${{ matrix.server }})
-    # Keep the distribution package above the app’s minimum mpv version.
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     strategy:

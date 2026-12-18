@@ -1,0 +1,107 @@
+//! One loopback hop between Muswag and the disposable fixture. Never record
+//! requests (even URLs carry credentials). The verifier talks directly to it.
+use anyhow::{Result, ensure};
+use std::{
+    io::{self, BufRead, BufReader, Read, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+    },
+    thread,
+    time::Duration,
+};
+
+#[derive(Default)]
+pub struct Faults {
+    pub offline: AtomicBool,
+    pub fail_stream: AtomicBool,
+    pub rejected: AtomicUsize,
+    pub covers: AtomicUsize,
+}
+
+pub struct Network {
+    pub faults: Arc<Faults>,
+    address: SocketAddr,
+}
+
+impl Network {
+    pub fn new(url: &str) -> Result<Self> {
+        let upstream: SocketAddr = url.trim_start_matches("http://").parse()?;
+        ensure!(upstream.ip().is_loopback());
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let faults = Arc::new(Faults::default());
+        let weak = Arc::downgrade(&faults);
+        thread::spawn(move || {
+            for socket in listener.incoming() {
+                let Ok(socket) = socket else { break };
+                let Some(state) = Weak::upgrade(&weak) else {
+                    break;
+                };
+                thread::spawn(move || {
+                    // mpv can cancel a prefetch by closing the socket.
+                    let _ = relay(socket, upstream, &state);
+                });
+            }
+        });
+        Ok(Self { address, faults })
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+}
+
+// ureq sends form POSTs with a content length, mpv sends GETs with optional
+// ranges. Close each response so a connection can't bypass a later outage.
+fn relay(mut socket: TcpStream, upstream: SocketAddr, state: &Faults) -> io::Result<()> {
+    socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut input = BufReader::new(&socket).take(64 * 1024);
+    let mut request = String::new();
+    input.read_line(&mut request)?;
+    let path = request.split_whitespace().nth(1).unwrap_or_default();
+    let stream = path.starts_with("/rest/stream.");
+    if path.starts_with("/rest/getCoverArt.") {
+        state.covers.fetch_add(1, SeqCst);
+    }
+    let mut size = 0;
+    loop {
+        let mut line = String::new();
+        if input.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        if line == "\r\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("connection") {
+                continue;
+            }
+            if name.eq_ignore_ascii_case("content-length") {
+                size = value
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| io::ErrorKind::InvalidData)?;
+                if size > 65536 {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+            }
+        }
+        request.push_str(&line);
+    }
+    let mut body = vec![0; size];
+    input.read_exact(&mut body)?;
+    if state.offline.load(SeqCst) || (stream && state.fail_stream.swap(false, SeqCst)) {
+        state.rejected.fetch_add(1, SeqCst);
+        return socket.write_all(
+            b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        );
+    }
+    let mut server = TcpStream::connect(upstream)?;
+    server.set_read_timeout(Some(Duration::from_secs(15)))?;
+    write!(server, "{request}Connection: close\r\n\r\n")?;
+    server.write_all(&body)?;
+    io::copy(&mut server, &mut socket)?;
+    Ok(())
+}

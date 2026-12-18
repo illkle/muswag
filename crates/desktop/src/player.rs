@@ -22,6 +22,8 @@ impl Music {
             };
             let now = current
                 .id("now-playing")
+                .test_support()
+                .aria_label(format!("{} by {}", it.title, it.artist))
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     cx.listener({

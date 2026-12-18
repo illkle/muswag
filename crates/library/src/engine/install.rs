@@ -105,17 +105,16 @@ fn managers(os: &str, exists: impl Fn(&str) -> bool) -> Installers {
 }
 
 fn executable(p: &Path) -> bool {
-    if !p.is_absolute() || !p.is_file() {
-        return false;
-    }
+    let file = p.is_absolute() && p.is_file();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        p.metadata()
+        file && p
+            .metadata()
             .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
     }
     #[cfg(not(unix))]
-    true
+    file
 }
 
 impl Installers {

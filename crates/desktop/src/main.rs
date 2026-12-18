@@ -22,6 +22,7 @@ use gpui::{
     UniformListScrollHandle, Window, WindowBounds, WindowOptions, div, img, prelude::*, size,
     uniform_list,
 };
+use gpui_kit::TestSupportExt;
 use muswag::{Action as A, *};
 use std::sync::Arc;
 use theme::rgb;
@@ -111,23 +112,25 @@ fn fade(color: u32) -> gpui::Background {
         gpui::linear_color_stop(gpui::Rgba { a: 0., ..start }, 1.),
     )
 }
-fn click(cx: &Ctx, id: impl Into<gpui::ElementId>, a: A) -> gpui::Stateful<Div> {
+type Control = gpui_kit::base::ObservedElement<gpui::Stateful<Div>>;
+fn click(cx: &Ctx, id: impl Into<gpui::ElementId>, a: A) -> Control {
     control(cx, id, a).hover(|d| d.bg(rgb(SELECT)))
 }
-fn sidebar_button(cx: &Ctx, id: impl Into<gpui::ElementId>, a: A) -> gpui::Stateful<Div> {
+fn sidebar_button(cx: &Ctx, id: impl Into<gpui::ElementId>, a: A) -> Control {
     control(cx, id, a)
         .group("sidebar-button")
         .hover(|d| d.bg(rgb(PANEL)))
 }
-fn primary(cx: &Ctx, id: impl Into<gpui::ElementId>, a: A) -> gpui::Stateful<Div> {
+fn primary(cx: &Ctx, id: impl Into<gpui::ElementId>, a: A) -> Control {
     control(cx, id, a)
         .bg(rgb(PRIMARY))
         .hover(|d| d.opacity(0.88))
 }
-fn control(cx: &Ctx, id: impl Into<gpui::ElementId>, a: A) -> gpui::Stateful<Div> {
+fn control(cx: &Ctx, id: impl Into<gpui::ElementId>, a: A) -> Control {
     let hint = commands::hint(&a);
     line()
         .id(id)
+        .test_support()
         .when(!matches!(a, A::FocusSearch), |v| {
             v.role(gpui::Role::Button)
                 .tab_index(0)
@@ -492,7 +495,7 @@ fn main() {
         gpui_kit::init(cx);
         commands::install(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        cx.open_window(
+        gpui_kit::open_window(
             WindowOptions {
                 #[cfg(target_os = "macos")]
                 titlebar: Some(gpui::TitlebarOptions {
@@ -508,12 +511,10 @@ fn main() {
                 window_min_size: Some(size(px(900.), px(600.))),
                 ..Default::default()
             },
+            cx,
             move |w, cx| {
                 w.set_window_title("muswag");
-                {
-                    let view = cx.new(|cx| Music::new(w, cx, model, events));
-                    cx.new(|cx| gpui_kit::base::Root::new(view, w, cx))
-                }
+                cx.new(|cx| Music::new(w, cx, model, events))
             },
         )
         .detach_and_log_err(cx);

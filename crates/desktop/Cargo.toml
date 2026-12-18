@@ -18,7 +18,8 @@ rand = "0.9"
 serde.workspace = true
 
 [features]
-snap = ["gpui/test-support", "gpui_platform/test-support"]
+driver = ["gpui-kit/driver"]
+snap = ["gpui-kit/test-support", "gpui/test-support", "gpui_platform/test-support"]
 
 [dev-dependencies]
 tempfile.workspace = true

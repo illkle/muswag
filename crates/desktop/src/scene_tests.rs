@@ -1,7 +1,7 @@
 //! Exercise the real GPUI tree on the test platform, without a profile or server.
 use super::*;
 use gpui::{Entity, TestAppContext, VisualTestContext, point};
-use gpui_kit::base::Root;
+use gpui_kit::{base::Root, test::TestWindowExt};
 use muswag_library::player::Update;
 
 fn scene(
@@ -88,13 +88,9 @@ fn context_menu_carries_selection_into_create(cx: &mut TestAppContext) {
     let (view, _tx, cx) = scene(cx);
     cx.simulate_keystrokes("down shift-down");
     draw(cx);
-    cx.simulate_mouse_down(
-        point(px(436.), px(144.)),
-        gpui::MouseButton::Right,
-        Default::default(),
-    );
+    cx.update(|w, cx| w.right_click(("song", 0usize), cx));
     draw(cx);
-    cx.simulate_click(point(px(487.), px(232.)), Default::default());
+    cx.update(|w, cx| w.click("new-from-selection", cx));
     draw(cx);
     view.read_with(cx, |v, _| {
         assert!(v.m.dialog == Some(Dialog::Create));
@@ -149,7 +145,7 @@ fn queue_keyboard_selection_tracks_duplicate_occurrences(cx: &mut TestAppContext
         cx.notify()
     });
     draw(cx);
-    cx.simulate_click(point(px(1030.), px(108.)), Default::default());
+    cx.update(|w, cx| w.click(("q", 5usize), cx));
     cx.simulate_keystrokes("shift-down");
     draw(cx);
     view.read_with(cx, |v, _| assert_eq!(v.queue_keys(5), [5, 7]));
@@ -160,7 +156,7 @@ fn queue_keyboard_selection_tracks_duplicate_occurrences(cx: &mut TestAppContext
     });
     draw(cx);
     view.read_with(cx, |v, _| assert_eq!(v.queue_keys(5), [5, 7, 9]));
-    cx.simulate_click(point(px(414.), px(142.)), Default::default());
+    cx.update(|w, cx| w.click(("song", 0usize), cx));
     draw(cx);
     view.read_with(cx, |v, _| assert_eq!(v.queue_keys(5), [5]));
 }
@@ -186,20 +182,12 @@ fn sidebar_edit_does_not_change_the_open_view(cx: &mut TestAppContext) {
         cx.notify();
     });
     draw(cx);
-    cx.simulate_mouse_down(
-        point(px(80.), px(257.)),
-        gpui::MouseButton::Right,
-        Default::default(),
-    );
+    cx.update(|w, cx| w.right_click(("playlist", 1usize), cx));
     draw(cx);
     assert!(view.read_with(cx, |v, _| v.m.dialog.is_none()));
-    cx.simulate_mouse_down(
-        point(px(80.), px(222.)),
-        gpui::MouseButton::Right,
-        Default::default(),
-    );
+    cx.update(|w, cx| w.right_click(("playlist", 0usize), cx));
     draw(cx);
-    cx.simulate_click(point(px(120.), px(243.)), Default::default());
+    cx.update(|w, cx| w.click("edit", cx));
     draw(cx);
     view.read_with(cx, |v, _| {
         assert!(v.m.dialog == Some(Dialog::Edit));
@@ -232,17 +220,7 @@ fn pointer_can_open_search_results(cx: &mut TestAppContext) {
     .unwrap();
     draw(cx);
     assert!(view.read_with(cx, |v, _| v.m.search.visible()));
-    cx.simulate_mouse_down(
-        point(px(728.), px(66.)),
-        gpui::MouseButton::Left,
-        Default::default(),
-    );
-    draw(cx);
-    cx.simulate_mouse_up(
-        point(px(728.), px(66.)),
-        gpui::MouseButton::Left,
-        Default::default(),
-    );
+    cx.update(|w, cx| w.click(("hit", 0usize), cx));
     draw(cx);
     view.read_with(cx, |v, _| {
         assert!(matches!(&v.m.view,View::Album{id,..} if id=="cloud"));
