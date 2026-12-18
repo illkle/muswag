@@ -242,13 +242,38 @@ fn bundle_smoke() -> Result<()> {
         .with_file_name("muswag.app")
         .join("Contents/MacOS/muswag");
     let mut app = App::start(&bundle, profile.path(), None)?;
+    app.wait("id:connect")?;
+    app.send("resize 900 600")?;
+    let file = profile.path().join("login.png");
+    let field_image = |app: &mut App| -> Result<_> {
+        let field = app.wait("label:'Server URL'")?;
+        let (image, scale) = app.capture(&file)?;
+        let px = |key: &str| (field["bounds"][key].as_f64().unwrap_or_default() * scale) as u32;
+        Ok(
+            image::imageops::crop_imm(&image, px("x"), px("y"), px("width"), px("height"))
+                .to_image(),
+        )
+    };
     app.click("field-0")?;
     app.send("type placeholder")?;
+    let before = field_image(&mut app)?;
     app.send("key cmd-a")?;
     app.send("type example.invalid")?;
     ensure!(
         app.wait("label:'Server URL'")?["value"] == "example.invalid",
         "Select All did not replace the input"
+    );
+    // Compare the rendered input with itself on this machine. A blinking
+    // caret alone can only change a couple of columns.
+    let after = field_image(&mut app)?;
+    let changed = before
+        .pixels()
+        .zip(after.pixels())
+        .filter(|(a, b)| a != b)
+        .count();
+    ensure!(
+        changed > 6 * after.height() as usize,
+        "login text did not visibly change"
     );
     // Don't overwrite a developer's clipboard.
     if std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted") {

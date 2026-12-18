@@ -53,17 +53,25 @@ jobs:
       - name: Check packaged macOS window, shortcuts and pasteboard
         if: runner.os == 'macOS'
         run: target/debug/muswag-e2e --bundle-smoke
-      - name: Native E2E with Navidrome
-        if: runner.os == 'Linux'
-        run: xvfb-run -a target/debug/muswag-e2e navidrome | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-      - name: Native E2E with gonic and LMS
+      - name: Native E2E with Navidrome, gonic and LMS
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          for server in gonic lms; do
-            xvfb-run -a target/debug/muswag-e2e "$server" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '### Native desktop journeys' >> "$GITHUB_STEP_SUMMARY"
+          failed=0
+          for server in navidrome gonic lms; do
+            echo "::group::$server"
+            start=$SECONDS
+            if xvfb-run -a target/debug/muswag-e2e "$server"; then
+              result=passed
+            else
+              result=failed
+              failed=1
+            fi
+            echo "- $server $result in $((SECONDS-start))s including setup and cleanup" >> "$GITHUB_STEP_SUMMARY"
+            echo "::endgroup::"
           done
+          exit "$failed"
 
   servers:
     name: Subsonic compatibility

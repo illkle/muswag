@@ -76,14 +76,16 @@ Replace `navidrome` with `gonic` or `lms` to run the same journey against anothe
 
 The journey logs in, searches the synced catalog, plays through a transient stream failure, seeks while paused, then advances and queues a song. It checks playlist order directly on the server, edits offline, restarts, verifies cached artwork and checks that the server eventually receives the edit. A second profile imports the signed login, resyncs and stays signed out after logout and restart.
 
-Keep new assertions focused on user outcomes. Locate controls by accessible label or stable ID, wait for observable changes and derive drag positions from row bounds. The two screenshot checks look for the fixture artwork and the selected theme at different window sizes. They tolerate changes in typography and spacing. No images are retained after the run.
+Keep new assertions focused on user outcomes. Locate controls by accessible label or stable ID, wait for observable changes and derive drag positions from row bounds. The album screenshots check for the fixture artwork and the selected theme at different window sizes. They tolerate changes in typography and spacing. No images are retained after the run.
 
-On macOS, run this after the driver build to test the packaged executable and Command-A. The GitHub-hosted runner also checks Command-C against the system pasteboard. Local runs leave the clipboard alone.
+On macOS, run this after the driver build to test the packaged executable. At the minimum window size, it checks that Command-A and replacement typing change both the value and the visible text of the login field. The GitHub-hosted runner also checks Command-C against the system pasteboard. Local runs leave the clipboard alone.
 
 ```sh
 cargo run --locked -p muswag --example bundle_macos
 target/debug/muswag-e2e --bundle-smoke
 ```
+
+The [Rust desktop workflow](.github/workflows/rust.yml) runs all three native journeys on Linux for pushes to `feature/rust-gpui` and `master`, pull requests and the nightly build. Each run lists per-server elapsed times in the job summary. The desktop jobs run headless interaction tests on all three platforms and the packaged app check on macOS.
 
 ### Preview limits
 
