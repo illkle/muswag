@@ -347,7 +347,6 @@ impl Music {
         let number = if self.m.unplayable.contains(&it.id) {
             div()
                 .id(("playback-error", i))
-                .test_support()
                 .role(gpui::Role::Image)
                 .aria_label("Could not play this track")
                 .tooltip(|_, cx| {
@@ -516,7 +515,6 @@ impl Music {
         d.child(
             line()
                 .id(("tile", i))
-                .test_support()
                 .role(gpui::Role::ListBoxOption)
                 .aria_label(format!("{} by {}", it.title, it.artist))
                 .aria_selected(selected)

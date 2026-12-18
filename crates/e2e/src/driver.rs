@@ -42,6 +42,9 @@ impl App {
         if let Some(path) = import {
             cmd.env("MUSWAG_IMPORT_DB", path);
         }
+        #[cfg(target_os = "linux")]
+        cmd.env_remove("WAYLAND_DISPLAY")
+            .env("GPUI_X11_SCALE_FACTOR", "1");
         let mut process = cmd
             .env("MUSWAG_HOME", home)
             .env("MUSWAG_AUDIO_DEVICE", "null")
@@ -97,7 +100,7 @@ impl App {
             element = self.find(selector)?;
             Ok(element.is_some())
         })?;
-        Ok(element.unwrap())
+        element.context("missing control")
     }
 
     pub fn click(&mut self, id: &str) -> Result<()> {
@@ -105,6 +108,56 @@ impl App {
         self.send(&format!("click id:{id}"))
             .with_context(|| format!("clicking {id}"))?;
         Ok(())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn capture(&mut self, file: &Path) -> Result<(image::RgbImage, f64)> {
+        let reply = self.send(&format!("screenshot {}", serde_json::to_string(file)?))?;
+        let scale = reply["scale"]
+            .as_f64()
+            .context("missing screenshot scale")?;
+        Ok((image::open(file)?.into_rgb8(), scale))
+    }
+
+    // GPUI 0.3 implements offscreen capture for Metal but not native X11
+    // windows. Read only the test process's own window in 24-bit Xvfb.
+    #[cfg(target_os = "linux")]
+    pub fn capture(&mut self, _file: &Path) -> Result<(image::RgbImage, f64)> {
+        use x11rb::{
+            connection::Connection,
+            protocol::xproto::{AtomEnum, ConnectionExt, ImageFormat},
+        };
+        let (x, screen) = x11rb::connect(None)?;
+        let root = x.setup().roots[screen].root;
+        let pid = x.intern_atom(false, b"_NET_WM_PID")?.reply()?.atom;
+        for window in x.query_tree(root)?.reply()?.children {
+            let owner = x
+                .get_property(false, window, pid, AtomEnum::CARDINAL, 0, 1)?
+                .reply()?;
+            if owner.value32().and_then(|mut values| values.next()) != Some(self.process.id()) {
+                continue;
+            }
+            let size = x.get_geometry(window)?.reply()?;
+            let frame = x
+                .get_image(
+                    ImageFormat::Z_PIXMAP,
+                    window,
+                    0,
+                    0,
+                    size.width,
+                    size.height,
+                    u32::MAX,
+                )?
+                .reply()?;
+            let mut image =
+                image::RgbaImage::from_raw(size.width.into(), size.height.into(), frame.data)
+                    .context("expected Xvfb BGRX pixels")?;
+            for p in image.pixels_mut() {
+                p.0.swap(0, 2);
+            }
+            return Ok((image::DynamicImage::ImageRgba8(image).into_rgb8(), 1.));
+        }
+        anyhow::bail!("no Muswag X11 window, run with xvfb-run -a")
     }
 
     pub fn quit(mut self) -> Result<()> {

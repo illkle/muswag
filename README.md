@@ -49,7 +49,7 @@ Pending playlist edits survive restart and catalog refresh. After an interrupted
 
 ## Verification and preview limits
 
-The GPUI tests use a disconnected model. They exercise keyboard and pointer input, selection, focus, scroll restoration and rendering during playback.
+The headless GPUI tests use a disconnected model. They exercise keyboard and pointer input, selection, focus, scroll restoration and rendering during playback.
 
 ```sh
 cargo test --locked -p muswag --features snap --bin muswag
@@ -62,6 +62,30 @@ for server in navidrome gonic lms; do
   MUSWAG_TEST_SERVER="$server" MUSWAG_AUDIO_DEVICE=null cargo test --locked -p muswag-library --test server -- --ignored
 done
 ```
+
+### Native end-to-end checks
+
+Use a debug build on macOS or Linux with Docker, ffmpeg and mpv on PATH. The runner starts its own loopback server and desktop process, uses a temporary profile and plays to null audio. It ignores account and profile overrides. The driver uses GPUI Kit over stdin and is disabled in release builds.
+
+```sh
+cargo build --locked -p muswag -p muswag-e2e --features muswag/driver
+target/debug/muswag-e2e navidrome
+```
+
+Replace `navidrome` with `gonic` or `lms` to run the same journey against another implementation. On Linux use `xvfb-run -a target/debug/muswag-e2e navidrome` with Mesa Vulkan installed. The Linux runner reads the test process’s X11 window in Xvfb. Rebuild both binaries after editing the app or the runner.
+
+The journey logs in, searches the synced catalog, plays through a transient stream failure, seeks while paused, then advances and queues a song. It checks playlist order directly on the server, edits offline, restarts, verifies cached artwork and checks that the server eventually receives the edit. A second profile imports the signed login, resyncs and stays signed out after logout and restart.
+
+Keep new assertions focused on user outcomes. Locate controls by accessible label or stable ID, wait for observable changes and derive drag positions from row bounds. The two screenshot checks look for the fixture artwork and the selected theme at different window sizes. They tolerate changes in typography and spacing. No images are retained after the run.
+
+On macOS, run this after the driver build to test the packaged executable and Command-A. The GitHub-hosted runner also checks Command-C against the system pasteboard. Local runs leave the clipboard alone.
+
+```sh
+cargo run --locked -p muswag --example bundle_macos
+target/debug/muswag-e2e --bundle-smoke
+```
+
+### Preview limits
 
 Subsonic servers can accept another client’s write between the final check and a playlist update. Keep a copy of important edits when resolving a conflict. Signed installers and stable and nightly updates remain deferred. Windows and Linux still need hands-on desktop testing.
 

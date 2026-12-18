@@ -140,6 +140,7 @@ impl Music {
                         v.child(
                             div()
                                 .id(("pending-edit", j))
+                                .test_support()
                                 .size(px(6.))
                                 .rounded_full()
                                 .bg(rgb(if m.playlist_issues.contains_key(id) {

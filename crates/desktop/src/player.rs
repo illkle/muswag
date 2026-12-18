@@ -107,6 +107,11 @@ impl Music {
                 })
                 .child(self.icon(if m.prefs.queue_open { QueueFill } else { Queue }, INK)),
         );
+        let elapsed = if m.now.is_some() {
+            time(self.ui.preview[0].map_or(m.pos, |p| p as f64 * m.duration))
+        } else {
+            "–:––".into()
+        };
         stack()
             .absolute()
             .left(px(l.player_inset))
@@ -131,16 +136,13 @@ impl Music {
                 line()
                     .gap(px(8.))
                     .child(
-                        label(
-                            if m.now.is_some() {
-                                time(self.ui.preview[0].map_or(m.pos, |p| p as f64 * m.duration))
-                            } else {
-                                "–:––".into()
-                            },
-                            12.,
-                            DIM,
-                        )
-                        .w(px(time_width)),
+                        label(&elapsed, 12., DIM)
+                            .id("elapsed")
+                            .test_support()
+                            .role(gpui::Role::Timer)
+                            .aria_label("Elapsed time")
+                            .aria_value(elapsed)
+                            .w(px(time_width)),
                     )
                     .child(self.slider(cx, false))
                     .child(

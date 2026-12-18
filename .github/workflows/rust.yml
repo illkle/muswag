@@ -26,6 +26,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-on-failure: true
       - name: Install Linux window, rendering and fixture dependencies
         if: runner.os == 'Linux'
         run: |
@@ -43,7 +45,7 @@ jobs:
       - name: Exercise mpv and build the local preview bundle
         if: runner.os == 'macOS'
         run: |
-          brew install mpv
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install mpv
           cargo test --locked -p muswag-library --lib player::tests -- --ignored
           MUSWAG_AUDIO_DEVICE=null cargo test --locked -p muswag --lib worker::playback::tests -- --ignored
           cargo run --locked -p muswag --example bundle_macos
@@ -64,21 +66,25 @@ jobs:
           done
 
   servers:
-    name: Subsonic (${{ matrix.server }})
+    name: Subsonic compatibility
     runs-on: ubuntu-26.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        server: [navidrome, gonic, lms]
     steps:
       - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Install fixture and playback tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg mpv
+          sudo apt-get install -y --no-install-recommends ffmpeg mpv
+      # Reuse the compiler output and tools for all three fixtures.
       - name: Test synchronization, cover art, streaming and playlist writes
         env:
-          MUSWAG_TEST_SERVER: ${{ matrix.server }}
           MUSWAG_AUDIO_DEVICE: "null"
-        run: cargo test --locked -p muswag-library --test server -- --ignored
+        run: |
+          failed=0
+          for server in navidrome gonic lms; do
+            echo "::group::$server"
+            MUSWAG_TEST_SERVER="$server" cargo test --locked -p muswag-library --test server -- --ignored || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"

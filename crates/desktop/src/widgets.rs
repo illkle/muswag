@@ -57,12 +57,15 @@ impl Widgets {
                         }
                     }
                     SliderEvent::Release(v) => {
-                        s.ui.preview[i] = None;
+                        // GPUI may draw between mouse down and up before delivering
+                        // Change. A playback tick can then overwrite the slider state
+                        // carried by Release. Commit the last user input.
+                        let value = s.ui.preview[i].take().unwrap_or(v.end());
                         if i == 0 {
-                            s.m.act(A::Seek(v.end().into()));
-                            s.m.pos = v.end() as f64 * s.m.duration;
+                            s.m.act(A::Seek(value.into()));
+                            s.m.pos = value as f64 * s.m.duration;
                         } else {
-                            s.m.volume = v.end();
+                            s.m.volume = value;
                             s.m.muted = false;
                         }
                     }
@@ -173,8 +176,8 @@ impl Music {
         .into_iter()
         .enumerate()
         {
-            let value = value.clamp(0., 1.);
-            if ui.preview[i].is_none() && ui.sliders[i].read(cx).value().end() != value {
+            let value = ui.preview[i].unwrap_or(value).clamp(0., 1.);
+            if ui.sliders[i].read(cx).value().end() != value {
                 ui.sliders[i].update(cx, |slider, cx| slider.set_value(value, w, cx))
             }
         }
