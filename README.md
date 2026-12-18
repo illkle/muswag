@@ -2,6 +2,12 @@
 
 A native Rust music player for Subsonic servers. GPUI draws the desktop with GPUI Kit controls, SQLite stores the local library and mpv plays the original streams. No JavaScript runtime or development server is needed.
 
+## Try the canary
+
+Get the Rust canary from [GitHub Releases](https://github.com/illkle/muswag/releases). Choose the macOS Apple silicon zip, Windows x64 zip or Linux x64 tarball. Extract the archive and install mpv 0.38 or newer for playback. The Mac app is signed with the project's own certificate and has no Apple notarization. Windows builds are unsigned.
+
+Canaries are manual downloads and share a profile with Rust development builds. Keep Electron installed as a fallback and sync playlist edits before switching. The [canary workflow](.github/workflows/canary.yml) runs on demand from master and publishes a prerelease after all platform packages and Rust checks pass.
+
 ## Run
 
 Install stable Rust, the platform's native build tools and mpv. On macOS, install the Xcode command line tools and run `brew install mpv`. The Linux build dependencies are listed in [CI](.github/workflows/rust.yml).

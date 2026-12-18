@@ -1,6 +1,10 @@
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+fn version() -> &'static str {
+    option_env!("MUSWAG_CANARY_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
 fn button(
     cx: &Ctx,
     id: impl Into<gpui::ElementId>,
@@ -299,7 +303,7 @@ impl Music {
                     .child(label(playback, 12., DIM)),
             )
             .child(item("updates", Package, "Updates", A::About).child(label(
-                concat!("v", env!("CARGO_PKG_VERSION")),
+                format!("v{}", version()),
                 12.,
                 DIM,
             )))
@@ -813,12 +817,12 @@ impl Music {
             Dialog::About => {
                 panel = panel
                     .child(label(
-                        concat!("muswag ", env!("CARGO_PKG_VERSION"), " · Native preview"),
+                        format!("muswag {} · Native preview", version()),
                         14.,
                         INK,
                     ))
                     .child(prose(
-                        "Automatic updates are unavailable in this local build.",
+                        "Download new builds from the muswag GitHub releases page.",
                     ))
             }
             Dialog::Audio => panel = panel.child(prose("Leave blank for automatic selection.")),

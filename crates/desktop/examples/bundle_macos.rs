@@ -1,4 +1,4 @@
-//! Package the adjacent Cargo-built executable for local testing. No release signing.
+//! Package the adjacent executable. CI signs the separate canary app after bundling.
 use anyhow::{Context, Result, ensure};
 use std::{env, fs, path::Path, process::Command};
 
@@ -11,7 +11,23 @@ fn main() -> Result<()> {
         .context("Expected a Cargo example under target")?;
     let source = target.join("muswag");
     ensure!(source.is_file(), "Build muswag in this Cargo profile first");
-    let bundle = target.join("muswag.app/Contents");
+    let (name, channel, version, build) = match option_env!("MUSWAG_CANARY_VERSION") {
+        Some(canary) => {
+            ensure!(!cfg!(debug_assertions), "Canaries require a release build");
+            let (version, build) = canary
+                .split_once("-canary.")
+                .context("Invalid canary version")?;
+            build.parse::<u32>()?;
+            ("muswag Canary", "canary", version, build)
+        }
+        None => (
+            "muswag",
+            "preview",
+            env!("CARGO_PKG_VERSION"),
+            env!("CARGO_PKG_VERSION"),
+        ),
+    };
+    let bundle = target.join(format!("{name}.app/Contents"));
     let resources = bundle.join("Resources");
     let bin = bundle.join("MacOS");
     fs::create_dir_all(&resources)?;
@@ -40,7 +56,11 @@ fn main() -> Result<()> {
     );
     fs::write(
         bundle.join("Info.plist"),
-        include_str!("../Info.plist").replace("@VERSION@", env!("CARGO_PKG_VERSION")),
+        include_str!("../Info.plist")
+            .replace("@NAME@", name)
+            .replace("@CHANNEL@", channel)
+            .replace("@VERSION@", version)
+            .replace("@BUILD@", build),
     )?;
     fs::copy(source, bin.join("muswag.new"))?;
     fs::rename(bin.join("muswag.new"), bin.join("muswag"))?;
