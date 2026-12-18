@@ -2,11 +2,11 @@
 
 A native Rust music player for Subsonic servers. GPUI draws the desktop with GPUI Kit controls, SQLite stores the local library and mpv plays the original streams. No JavaScript runtime or development server is needed.
 
-## Try the canary
+## Nightly updates
 
-Get the Rust canary from [GitHub Releases](https://github.com/illkle/muswag/releases). Choose the macOS Apple silicon zip, Windows x64 zip or Linux x64 tarball. Extract the archive and install mpv 0.38 or newer for playback. The Mac app is signed with the project's own certificate and has no Apple notarization. Windows builds are unsigned.
+Electron installations on the **Nightly** channel receive the native application through their existing updater. Sync edits before quitting Electron. The upgrade replaces the app and leaves the old profile on disk. Stable remains on Electron. The standalone Rust canary has no updater, so install the nightly from [GitHub Releases](https://github.com/illkle/muswag/releases) if you only have the canary.
 
-Canaries are manual downloads and share a profile with Rust development builds. Keep Electron installed as a fallback and sync playlist edits before switching. The [canary workflow](.github/workflows/canary.yml) runs on demand from master and publishes a prerelease after all platform packages and Rust checks pass.
+Nightly checks at launch and automatically downloads newer signed nightlies. Quit normally or use **Updates → Restart and install**. Debian installs need confirmation through the system installer. The Apple silicon app uses the project's original certificate without Apple notarization. Windows installers have no Authenticode signature. The Rust updater authenticates all packages against the project's pinned RSA key.
 
 ## Run
 
@@ -24,7 +24,7 @@ cargo run --locked --release -p muswag --example bundle_macos
 open target/release/muswag.app
 ```
 
-The preview has a separate bundle identifier. Keep the signed app installed until native releases and updates are available.
+The local preview has a separate bundle identifier and automatic updates are disabled. It shares the native profile with the nightly unless you set `MUSWAG_HOME`.
 
 ## First launch
 
@@ -95,6 +95,6 @@ The [Rust desktop workflow](.github/workflows/rust.yml) runs all three native jo
 
 ### Preview limits
 
-Subsonic servers can accept another client’s write between the final check and a playlist update. Keep a copy of important edits when resolving a conflict. Signed installers and stable and nightly updates remain deferred. Windows and Linux still need hands-on desktop testing.
+Subsonic servers can accept another client’s write between the final check and a playlist update. Keep a copy of important edits when resolving a conflict. Windows and Linux still need hands-on desktop testing.
 
 See [the development notes](AGENTS.md) for other checks and release requirements.

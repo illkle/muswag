@@ -1,0 +1,128 @@
+name: Rust nightly
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      draft_only:
+        description: Leave the release in draft for manual verification
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: version
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]] && git tag --points-at HEAD --list 'v*-nightly.*' | grep -q .; then
+            echo "This commit already has a nightly."
+            exit 0
+          fi
+          echo "version=0.6.0-nightly.$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: prepare
+    if: needs.prepare.outputs.version != ''
+    uses: ./.github/workflows/rust.yml
+
+  package:
+    needs: prepare
+    if: needs.prepare.outputs.version != ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    environment: release
+    env:
+      MUSWAG_NIGHTLY_VERSION: ${{ needs.prepare.outputs.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: nightly
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig1-dev libwayland-dev libxkbcommon-x11-dev libxkbcommon-dev libx11-xcb-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-xinput-dev libx11-dev libxi-dev libxrandr-dev libvulkan-dev
+      - run: cargo build --locked --release -p muswag --bin muswag
+      - name: Package native executable for installed Windows and Linux clients
+        if: runner.os != 'macOS'
+        shell: bash
+        run: bash .github/scripts/package-nightly.sh
+      - name: Bundle macOS
+        if: runner.os == 'macOS'
+        run: cargo run --locked --release -p muswag --example bundle_macos
+      - name: Sign and verify against Electron's designated requirement
+        if: runner.os == 'macOS'
+        env:
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
+        run: bash .github/scripts/sign-nightly-macos.sh
+      - name: Archive macOS app and generate nightly-mac.yml
+        if: runner.os == 'macOS'
+        run: bash .github/scripts/archive-nightly-macos.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nightly-${{ runner.os }}
+          path: |
+            target/packaging/dist/muswag-*
+            target/packaging/dist/nightly*.yml
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [prepare, checks, package]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    env:
+      MUSWAG_NIGHTLY_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: nightly-*
+          path: assets
+          merge-multiple: true
+      - name: Check packages and sign the nightly checksums
+        working-directory: assets
+        env:
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
+        run: bash ../.github/scripts/sign-manifest.sh
+      - name: Publish only after every asset has uploaded
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DRAFT_ONLY: ${{ inputs.draft_only }}
+        run: |
+          set -euo pipefail
+          tag="v$MUSWAG_NIGHTLY_VERSION"
+          gh release create "$tag" muswag-* nightly*.yml SHA256SUMS SHA256SUMS.sig \
+            --target "$GITHUB_SHA" --draft --prerelease --title "$MUSWAG_NIGHTLY_VERSION" --notes-file ../.github/nightly.md
+          if [[ "$DRAFT_ONLY" != true ]]; then
+            gh release edit "$tag" --draft=false --latest=false
+          fi

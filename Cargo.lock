@@ -4373,11 +4373,16 @@ dependencies = [
  "gpui-kit",
  "gpui_platform",
  "image",
+ "libc",
  "md5",
  "muswag-library",
  "rand 0.9.5",
+ "ring",
+ "semver",
  "serde",
+ "serde_json",
  "tempfile",
+ "ureq",
 ]
 
 [[package]]

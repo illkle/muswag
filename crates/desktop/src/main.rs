@@ -15,6 +15,7 @@ mod scene_tests;
 #[cfg(feature = "snap")]
 mod snapshot;
 mod theme;
+mod updates;
 mod widgets;
 use drag::{Drag, DropList, Source, preview};
 use gpui::{
@@ -32,6 +33,7 @@ const COLUMN_HEADER: f32 = 36.;
 const DETAIL_HEADER: f32 = HERO_HEIGHT + COLUMN_HEADER;
 
 struct Music {
+    updates: updates::Status,
     ui: widgets::Widgets,
     panes: panes::Panes,
     history: navigation::History,
@@ -214,6 +216,7 @@ impl Music {
         .detach();
         Self {
             m,
+            updates: Self::check_updates(cx),
             icons: Icons::new(icon_image),
             ui: widgets::Widgets::new(w, cx),
             panes: panes::Panes::new(cx),

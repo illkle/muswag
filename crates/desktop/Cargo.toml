@@ -16,10 +16,15 @@ dirs = "6"
 md5 = "0.8"
 rand = "0.9"
 serde.workspace = true
+serde_json.workspace = true
+ring = "0.17"
+semver = "1"
+ureq = { version = "3", features = ["json"] }
+tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 
 [features]
 driver = ["gpui-kit/driver"]
 snap = ["gpui-kit/test-support", "gpui/test-support", "gpui_platform/test-support"]
-
-[dev-dependencies]
-tempfile.workspace = true

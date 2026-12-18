@@ -2,7 +2,7 @@ use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn version() -> &'static str {
-    option_env!("MUSWAG_CANARY_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+    updates::NIGHTLY.unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
 fn button(
@@ -303,7 +303,11 @@ impl Music {
                     .child(label(playback, 12., DIM)),
             )
             .child(item("updates", Package, "Updates", A::About).child(label(
-                format!("v{}", version()),
+                if matches!(self.updates, updates::Status::Ready(..)) {
+                    "Update ready".to_string()
+                } else {
+                    format!("v{}", version())
+                },
                 12.,
                 DIM,
             )))
@@ -815,15 +819,23 @@ impl Music {
                 ))
             }
             Dialog::About => {
-                panel = panel
-                    .child(label(
-                        format!("muswag {} · Native preview", version()),
-                        14.,
-                        INK,
-                    ))
-                    .child(prose(
-                        "Download new builds from the muswag GitHub releases page.",
-                    ))
+                use updates::Status;
+                let (message, action) = match &self.updates {
+                    Status::Local => ("Automatic updates are disabled in local builds.".into(), None),
+                    Status::Checking => ("Checking for updates and downloading new builds…".into(), None),
+                    Status::Current => ("You’re on the latest nightly.".into(), Some("Check again")),
+                    Status::Failed(error) => (format!("Update failed. {error}"), Some("Try again")),
+                    Status::Ready(version, _) if cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_none() =>
+                        (format!("v{version} is ready. Open the Debian installer to finish."), Some("Open installer")),
+                    Status::Ready(version, _) => (format!("v{version} will install when you quit."), Some("Restart and install")),
+                };
+                panel = panel.child(label(format!("muswag {}", version()), 14., INK)).child(prose(&message))
+                    .when_some(action, |panel, text| panel.child(
+                        line().id("update-action").role(gpui::Role::Button).cursor_pointer()
+                        .rounded(px(7.)).h(px(32.)).px_3().justify_center().bg(rgb(PRIMARY))
+                        .hover(|v| v.opacity(0.88)).child(label(text, 14., BG))
+                        .on_click(cx.listener(|s, _, _, cx| s.update_now(cx)))
+                    ));
             }
             Dialog::Audio => panel = panel.child(prose("Leave blank for automatic selection.")),
             Dialog::Sync => {
