@@ -1,0 +1,268 @@
+use super::*;
+#[derive(Clone)]
+pub(super) enum Source {
+    Rows(usize),
+    Album(String, Option<usize>),
+    Track(String),
+    Queued(u64),
+    Playlist(String),
+}
+
+impl Music {
+    pub(super) fn draggable(&self, node: El, source: Source) -> El {
+        let generation = self.m.generation;
+        let menu = source.clone();
+        node.on_secondary_press(move |s: &mut Self, p, tx| s.open_menu(menu.clone(), p, tx))
+            .on_drag(move |s: &mut Self, d, tx| {
+                if d.cancelled() || generation != s.m.generation {
+                    s.dragging = None;
+                    s.marker = None;
+                    return;
+                }
+                match d.phase {
+                    Phase::Down => {
+                        s.dragging = None;
+                        s.marker = None;
+                    }
+                    Phase::Move if s.dragging.is_none() && d.dx.hypot(d.dy) <= 5. => (),
+                    Phase::Move | Phase::Up if s.dragging.is_some() || d.dx.hypot(d.dy) > 5. => {
+                        let dropping = matches!(d.phase, Phase::Up);
+                        s.marker = None;
+                        let [x, y] = d.window_point();
+                        if dropping {
+                            s.dragging = None;
+                        } else {
+                            if let Some((_, point)) = &mut s.dragging {
+                                *point = [x, y];
+                            } else {
+                                s.dragging = Some((s.drag_title(&source), [x, y]));
+                            }
+                            s.scroll_drag(x, y, tx);
+                        }
+                        let source = source.clone();
+                        tx.elements_at(x, y, move |s: &mut Self, hits, tx| {
+                            if generation != s.m.generation {
+                                return;
+                            }
+                            // Use the entire row's midpoint, even when the pointer is over a text child.
+                            for hit in hits {
+                                let Some(target) = hit.data::<DropTarget>() else {
+                                    continue;
+                                };
+                                let [left, top, width, height] = hit.rect();
+                                let after = usize::from(hit.local()[1] >= height / 2.);
+                                match target {
+                                    DropTarget::Manual(i)
+                                        if hit.key().is_some_and(|k| k.starts_with("q-")) =>
+                                    {
+                                        if dropping {
+                                            s.queue_drop(
+                                                &source,
+                                                s.m.manual_keys.get(i + after).copied(),
+                                            )
+                                        } else {
+                                            s.marker =
+                                                Some([left, top + after as f32 * height, width]);
+                                        }
+                                    }
+                                    DropTarget::Row(i)
+                                        if hit.key().is_some_and(|k| k.starts_with("row-"))
+                                            && s.m
+                                                .current_playlist()
+                                                .is_some_and(|p| !p.readonly) =>
+                                    {
+                                        if dropping {
+                                            s.insert(&source, i + after)
+                                        } else if !matches!(source, Source::Album(..)) {
+                                            s.marker =
+                                                Some([left, top + after as f32 * height, width]);
+                                        }
+                                    }
+                                    DropTarget::Queue if dropping => s.queue_drop(&source, None),
+                                    DropTarget::Playlist(id) if dropping => {
+                                        s.add_to(&source, Some(id.clone()))
+                                    }
+                                    _ => continue,
+                                }
+                                break;
+                            }
+                            tx.instant()
+                        });
+                    }
+                    Phase::Move => (),
+                    Phase::Up => {
+                        let mods = d.press_mods();
+                        match &source {
+                            Source::Rows(i) => {
+                                s.queue_selection.clear();
+                                s.act(
+                                    if d.clicks == 2 {
+                                        A::Activate(*i)
+                                    } else {
+                                        A::Select(*i, mods.shift, mods.cmd || mods.ctrl)
+                                    },
+                                    tx,
+                                )
+                            }
+                            Source::Queued(k) if d.clicks == 2 => s.act(A::Queue(*k), tx),
+                            Source::Queued(k) => s.select_queue(*k, mods),
+                            Source::Playlist(id) => {
+                                if let Some(p) = s.m.entries.iter().find(|p| &p.id == id) {
+                                    s.act(
+                                        A::Open(View::Playlist {
+                                            id: id.clone(),
+                                            name: p.name.clone(),
+                                        }),
+                                        tx,
+                                    )
+                                }
+                            }
+                            Source::Album(_, index) => {
+                                if let Some(&i) = index.as_ref() {
+                                    s.act(A::Select(i, mods.shift, mods.cmd || mods.ctrl), tx)
+                                }
+                            }
+                            Source::Track(id) => {
+                                if let Some(it) =
+                                    s.m.now
+                                        .as_ref()
+                                        .filter(|it| &it.id == id && !it.album_id.is_empty())
+                                {
+                                    s.act(
+                                        A::Open(View::Album {
+                                            id: it.album_id.clone(),
+                                            name: it.album.clone(),
+                                        }),
+                                        tx,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+    }
+    fn drag_title(&self, source: &Source) -> String {
+        let m = &self.m;
+        let item = match source {
+            Source::Rows(i) => {
+                if m.selected.rows.contains(i) && m.selected.rows.len() > 1 {
+                    return format!("{} songs", m.selected.rows.len());
+                }
+                m.item(*i)
+            }
+            Source::Queued(key) => {
+                let n = self.queue_keys(*key).len();
+                if n > 1 {
+                    return format!("{n} songs");
+                }
+                m.now
+                    .iter()
+                    .chain(&m.manual)
+                    .chain(&m.upcoming)
+                    .find(|it| it.key == *key)
+            }
+            Source::Track(_) => m.now.as_ref(),
+            Source::Album(_, Some(i)) => m.item(*i),
+            Source::Album(..) => return "Album".into(),
+            Source::Playlist(id) => {
+                return m
+                    .entries
+                    .iter()
+                    .find(|p| &p.id == id)
+                    .map_or_else(|| "Playlist".into(), |p| p.name.clone());
+            }
+        };
+        item.map_or_else(|| "Song".into(), |it| it.title.clone())
+    }
+
+    // Keep scrolling while the pointer is stationary at a list edge. Rune
+    // refreshes the hit list on each repeat, so the gap follows the rows.
+    fn scroll_drag(&self, x: f32, y: f32, tx: &mut Tx) {
+        let (x, y) = (x / self.zoom.get(), y / self.zoom.get());
+        let left = self.queue_left.get();
+        let (key, pos, top, footer) = if self.m.prefs.queue_open
+            && (left..left + QUEUE).contains(&x)
+            && (self.m.now.is_some()
+                || !self.m.manual_keys.is_empty()
+                || !self.m.upcoming.is_empty())
+        {
+            ("queue-scroll", self.queue_offset.get(), QUEUE_TOP, 0.)
+        } else if (NAV..left).contains(&x) && self.m.current_playlist().is_some_and(|p| !p.readonly)
+        {
+            ("viewport", self.offset.get(), TOP, PLAYER)
+        } else {
+            return;
+        };
+        let bottom = top + pos.viewport[1] - footer;
+        if !(top..bottom).contains(&y) {
+            return;
+        }
+        let delta = ((y + ROW - bottom).max(0.) - (top + ROW - y).max(0.)) * 0.25;
+        let next = (pos.offset[1] + delta).clamp(0., pos.max[1]);
+        if next != pos.offset[1] {
+            tx.scroll_to_instant(key, 0., next);
+            tx.drag_repeat_next_frame();
+        }
+    }
+
+    fn queue_drop(&mut self, source: &Source, before: Option<u64>) {
+        match source {
+            Source::Queued(key) => {
+                let keys = self.queue_keys(*key);
+                if keys.len() == self.manual_selection(*key).len() {
+                    self.m.act(A::MoveQueued(keys, before));
+                } else {
+                    self.m.enqueue_queued_before(keys, before);
+                }
+            }
+            Source::Album(id, _) => self.m.drop_album_before(id.clone(), before),
+            Source::Track(id) => self.m.drop_song_before(id.clone(), before),
+            Source::Playlist(id) => self.m.enqueue_playlist_before(id, before),
+            Source::Rows(i) => {
+                if !self.m.selected.rows.contains(i) {
+                    self.m.selected.select(*i, false, false);
+                }
+                self.m.enqueue_before(before)
+            }
+        }
+    }
+    pub(super) fn add_to(&mut self, source: &Source, playlist: Option<String>) {
+        if let Some(target) = playlist {
+            match source {
+                Source::Album(id, _) => self.m.drop_album(id.clone(), Some(target)),
+                Source::Track(id) => self.m.drop_song(id.clone(), Some(target)),
+                Source::Queued(k) => self.m.append_queued(self.queue_keys(*k), target),
+                Source::Playlist(_) => (),
+                Source::Rows(i) => {
+                    if !self.m.selected.rows.contains(i) {
+                        self.m.selected.select(*i, false, false);
+                    }
+                    self.m.act(A::Append(target));
+                }
+            }
+        } else {
+            self.queue_drop(source, None)
+        }
+    }
+    fn insert(&mut self, source: &Source, gap: usize) {
+        match source {
+            Source::Rows(i) => {
+                if !self.m.selected.rows.contains(i) {
+                    self.m.act(A::Select(*i, false, false));
+                }
+                self.m.act(A::MoveSongs(gap));
+            }
+            Source::Queued(k) => self.m.insert_queued(self.queue_keys(*k), gap),
+            Source::Track(id) => self.m.act(A::InsertSongs(gap, vec![id.clone()])),
+            Source::Playlist(id) => {
+                if matches!(&self.m.view, View::Playlist {id: target,..} if id != target)
+                    && let Some(p) = self.m.entries.iter().find(|p| &p.id == id)
+                {
+                    self.m.act(A::InsertSongs(gap, p.songs.clone()));
+                }
+            }
+            Source::Album(..) => (),
+        }
+    }
+}

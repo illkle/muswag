@@ -1,0 +1,669 @@
+//! Durable per-playlist outbox. The flattened Change remains readable by existing
+//! native profiles. An attempt freezes exactly what went over the wire, while
+//! later operations and the latest local view can still be saved during a write.
+use crate::{Change, Client, Library, Playlist};
+use anyhow::{Context, Result, bail, ensure};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+/// A server error response is distinct from losing a connection during a
+/// mutation. Only a definite refusal permits a new create without inspection.
+#[derive(Debug)]
+pub(crate) struct Refusal(pub String);
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Refusal {}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Operation {
+    Insert(usize, Vec<String>),
+    Move(Vec<usize>, usize),
+    Remove(Vec<usize>),
+}
+
+// The wire protocol has no entry IDs. Match duplicate IDs in encounter order.
+// Replay on two timelines: local edits use indices in the previous local view,
+// while server additions and removals must not shift those indices.
+fn replay(base: &[String], remote: &[String], ops: &[Operation]) -> Result<Vec<String>> {
+    let mut keys = HashMap::<&str, VecDeque<usize>>::new();
+    for (i, song) in base.iter().enumerate() {
+        keys.entry(song).or_default().push_back(i);
+    }
+    let mut local: Vec<_> = (0..base.len()).collect();
+    let mut next = base.len() + remote.len();
+    let mut result: Vec<_> = remote
+        .iter()
+        .enumerate()
+        .map(|(i, song)| {
+            let id = keys
+                .get_mut(song.as_str())
+                .and_then(VecDeque::pop_front)
+                .unwrap_or(base.len() + i);
+            (id, song.clone())
+        })
+        .collect();
+    for op in ops {
+        let (rows, gap) = match op {
+            Operation::Insert(at, songs) => {
+                let target = local
+                    .get(*at)
+                    .and_then(|k| result.iter().position(|(id, _)| id == k))
+                    .unwrap_or(result.len());
+                ensure!(*at <= local.len(), "Invalid playlist insertion");
+                local.splice(*at..*at, next..next + songs.len());
+                result.splice(target..target, (next..).zip(songs.iter().cloned()));
+                next += songs.len();
+                continue;
+            }
+            Operation::Move(rows, gap) => (rows, Some(*gap)),
+            Operation::Remove(rows) => (rows, None),
+        };
+        let mut selected = HashSet::with_capacity(rows.len());
+        for &row in rows {
+            selected.insert(*local.get(row).context("Invalid playlist edit")?);
+        }
+        let anchor = gap.and_then(|i| {
+            local
+                .get(i..)?
+                .iter()
+                .find(|k| !selected.contains(k))
+                .copied()
+        });
+        let local_items = local
+            .extract_if(.., |id| selected.contains(id))
+            .collect::<Vec<_>>();
+        let moving = result
+            .extract_if(.., |(id, _)| selected.contains(id))
+            .collect::<Vec<_>>();
+        if gap.is_some() {
+            let at = anchor
+                .and_then(|k| local.iter().position(|&id| k == id))
+                .unwrap_or(local.len());
+            local.splice(at..at, local_items);
+            let target = anchor
+                .and_then(|k| result.iter().position(|(id, _)| *id == k))
+                .unwrap_or(result.len());
+            result.splice(target..target, moving);
+        }
+    }
+    Ok(result.into_iter().map(|(_, song)| song).collect())
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Attempt {
+    expected: Option<Playlist>,
+    known_ids: Vec<String>,
+    confirmed: bool,
+    created_id: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Outbox {
+    #[serde(flatten)]
+    pub change: Change,
+    #[serde(default)]
+    ops: Vec<Operation>,
+    #[serde(default)]
+    attempt: Option<Attempt>,
+    #[serde(default)]
+    pub issue: Option<String>,
+}
+
+pub struct Remote {
+    pub known_ids: Vec<String>,
+    pub matches: Vec<Playlist>,
+}
+
+impl Client {
+    /// Only read the playlist being written. Before a create record all existing
+    /// IDs so a lost reply can never be resolved by name alone.
+    pub fn inspect_playlist(&self, outbox: &Outbox) -> Result<Remote> {
+        let ids = self.playlist_ids()?;
+        let mut matches = vec![];
+        if let Some(base) = &outbox.change.base {
+            if ids.contains(&base.id) {
+                matches.push(self.playlist(&base.id)?);
+            }
+        } else if let Some(a) = &outbox.attempt {
+            let wanted = a.expected.as_ref().context("Missing creation details")?;
+            let known: HashSet<_> = a.known_ids.iter().collect();
+            for id in &ids {
+                if known.contains(id) || a.created_id.as_ref().is_some_and(|created| created != id)
+                {
+                    continue;
+                }
+                let p = self.playlist(id)?;
+                if p.name == wanted.name && p.songs == wanted.songs && !p.readonly {
+                    matches.push(p)
+                }
+            }
+        }
+        Ok(Remote {
+            known_ids: ids,
+            matches,
+        })
+    }
+}
+
+pub enum Plan {
+    Write(Change),
+    Complete(Option<Playlist>),
+}
+
+impl Outbox {
+    fn new(change: Change) -> Self {
+        Self {
+            change,
+            ops: vec![],
+            attempt: None,
+            issue: None,
+        }
+    }
+
+    pub fn refused(&mut self, error: &anyhow::Error) -> bool {
+        if !error.is::<Refusal>() {
+            return false;
+        }
+        self.change.attempted = false;
+        self.attempt = None;
+        self.issue = Some(error.to_string());
+        true
+    }
+
+    pub fn confirmed(&mut self, created_id: Option<String>) -> Result<()> {
+        let attempt = self.attempt.as_mut().context("No pending playlist write")?;
+        attempt.confirmed = true;
+        attempt.created_id = created_id;
+        Ok(())
+    }
+
+    pub fn conflicts_with_creation(&self, other: &Self, p: &Playlist) -> bool {
+        self.change.id() != other.change.id()
+            && other.change.base.is_none()
+            && other.attempt.as_ref().is_some_and(|a| {
+                !a.known_ids.contains(&p.id)
+                    && a.created_id.as_ref().is_none_or(|id| id == &p.id)
+                    && a.expected
+                        .as_ref()
+                        .is_some_and(|wanted| wanted.name == p.name && wanted.songs == p.songs)
+            })
+    }
+
+    // Previous native versions stored only the attempted snapshot. Freeze
+    // that snapshot before accepting a new operation or interpreting a retry.
+    fn upgrade_attempt(&mut self) -> Result<()> {
+        if self.change.attempted && self.attempt.is_none() {
+            ensure!(
+                self.change.base.is_some(),
+                "Review the interrupted creation before saving a copy"
+            );
+            self.attempt = Some(Attempt {
+                expected: self.change.local.clone(),
+                known_ids: vec![],
+                confirmed: false,
+                created_id: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// Check an uncertain write before issuing any new mutation. A divergent
+    /// read-back is an explicit conflict, never grounds for blindly replaying.
+    pub fn plan(&mut self, mut state: Remote) -> Result<Plan> {
+        ensure!(
+            state.matches.len() <= 1,
+            "Several playlists match the interrupted creation"
+        );
+        let remote = state.matches.pop();
+        self.upgrade_attempt()?;
+        let base = self.change.base.as_ref();
+        let Some(remote) = remote else {
+            if self.attempt.is_some() && base.is_none() {
+                bail!("Creation was interrupted. Verify the server before making a copy");
+            }
+            if self.change.local.is_none() {
+                return Ok(Plan::Complete(None));
+            }
+            ensure!(base.is_none(), "This playlist was deleted on the server");
+            return self.freeze(None, self.change.local.clone(), state.known_ids);
+        };
+        ensure!(!remote.readonly, "This playlist is read-only");
+        let mut patch_create = false;
+        let previous = if let Some(attempt) = &self.attempt {
+            let expected = attempt.expected.as_ref();
+            if !attempt.confirmed && base == Some(&remote) && expected != base {
+                return Ok(Plan::Write(Change {
+                    base: base.cloned(),
+                    local: expected.cloned(),
+                    attempted: false,
+                }));
+            }
+            let expected = expected.context("Playlist changed during deletion")?;
+            ensure!(
+                (expected.songs == remote.songs || base.is_some_and(|b| b.songs == expected.songs))
+                    && (expected.name == remote.name
+                        || base.is_some_and(|b| b.name == expected.name)),
+                "The playlist changed during a write. Review your edits"
+            );
+            patch_create = base.is_none();
+            ensure!(
+                patch_create
+                    || expected.public == remote.public
+                    || base.is_some_and(|b| b.public == expected.public),
+                "Review the playlist visibility on the server"
+            );
+            ensure!(
+                patch_create
+                    || attempt.confirmed
+                    || expected.comment == remote.comment
+                    || base.is_some_and(|b| b.comment == expected.comment),
+                "Review the playlist description on the server"
+            );
+            expected
+        } else {
+            base.context("Unexpected playlist during creation")?
+        };
+        let local = if let Some(local) = &self.change.local {
+            let mut merged = remote.clone();
+            if previous.name != local.name {
+                merged.name.clone_from(&local.name);
+            }
+            if patch_create || previous.comment != local.comment {
+                merged.comment.clone_from(&local.comment);
+            }
+            if patch_create || previous.public != local.public {
+                merged.public = local.public;
+            }
+            if previous.songs == remote.songs {
+                merged.songs.clone_from(&local.songs);
+            } else if !self.ops.is_empty() {
+                ensure!(
+                    replay(&previous.songs, &previous.songs, &self.ops)? == local.songs,
+                    "Some local operations predate this version. Review the playlist"
+                );
+                merged.songs = replay(&previous.songs, &remote.songs, &self.ops)?;
+            } else {
+                ensure!(
+                    previous.songs == local.songs,
+                    "Cannot merge a legacy playlist reorder"
+                );
+            }
+            if merged == remote {
+                return Ok(Plan::Complete(Some(remote)));
+            }
+            Some(merged)
+        } else {
+            ensure!(
+                previous.songs == remote.songs
+                    && previous.name == remote.name
+                    && previous.comment == remote.comment
+                    && previous.public == remote.public,
+                "This playlist changed before deletion"
+            );
+            None
+        };
+        self.freeze(Some(remote), local, vec![])
+    }
+
+    fn freeze(
+        &mut self,
+        base: Option<Playlist>,
+        local: Option<Playlist>,
+        known_ids: Vec<String>,
+    ) -> Result<Plan> {
+        self.ops.clear();
+        self.attempt = Some(Attempt {
+            expected: local.clone(),
+            known_ids,
+            confirmed: false,
+            created_id: None,
+        });
+        self.change = Change {
+            base,
+            local,
+            attempted: true,
+        };
+        let mut send = self.change.clone();
+        send.attempted = false;
+        Ok(Plan::Write(send))
+    }
+}
+
+impl Library {
+    pub fn outbox(&self, id: &str) -> Result<Option<Outbox>> {
+        let json = self
+            .db
+            .query_row("SELECT data FROM edits WHERE id=?", [id], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?;
+        Ok(json.map(|v| serde_json::from_str(&v)).transpose()?)
+    }
+
+    /// Since one worker owns this connection, a single replacement durably
+    /// saves both the operation journal and the resulting local view.
+    pub fn enqueue_edit(&self, change: Change, op: Option<Operation>) -> Result<()> {
+        ensure!(
+            change.base.is_some() || change.local.is_some(),
+            "Empty playlist edit"
+        );
+        let id = change.id().to_owned();
+        ensure!(
+            !id.is_empty() && change.local.as_ref().is_none_or(|p| p.id == id),
+            "Invalid playlist edit"
+        );
+        ensure!(
+            !change.base.as_ref().is_some_and(|p| p.readonly),
+            "This playlist is read-only"
+        );
+        let mut pending = if let Some(mut pending) = self.outbox(&id)? {
+            ensure!(
+                change.base == pending.change.local,
+                "Playlist changed while editing"
+            );
+            if pending.change.base.is_none()
+                && pending.attempt.is_none()
+                && !pending.change.attempted
+                && change.local.is_none()
+            {
+                self.db.execute("DELETE FROM edits WHERE id=?", [&id])?;
+                return Ok(());
+            }
+            pending.upgrade_attempt()?;
+            ensure!(
+                pending.change.base.is_some() || change.local.is_some(),
+                "Wait for playlist creation to finish or discard the draft"
+            );
+            pending.change.local = change.local;
+            pending
+        } else {
+            Outbox::new(change)
+        };
+        if let Some(op) = op {
+            pending.ops.push(op);
+        }
+        self.save_outbox(&id, &pending)
+    }
+    pub fn save_outbox(&self, id: &str, pending: &Outbox) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO edits VALUES (?,?)",
+            params![id, serde_json::to_string(pending)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn finish_edit(
+        &mut self,
+        id: &str,
+        remote: Option<&Playlist>,
+        next: Option<&Outbox>,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM edits WHERE id=?", [id])?;
+        tx.execute("DELETE FROM playlists WHERE id=?", [id])?;
+        if let Some(p) = remote {
+            tx.execute(
+                "INSERT OR REPLACE INTO playlists VALUES (?,?)",
+                params![p.id, serde_json::to_string(p)?],
+            )?;
+        }
+        if let Some(p) = next {
+            tx.execute(
+                "INSERT INTO edits VALUES (?,?)",
+                params![p.change.id(), serde_json::to_string(p)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn review_edit(&mut self, expected: &Change, copy: bool) -> Result<()> {
+        let old = self
+            .outbox(expected.id())?
+            .context("Playlist already resolved")?;
+        ensure!(
+            old.change == *expected,
+            "Playlist changed. Review the latest edit"
+        );
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM edits WHERE id=?", [expected.id()])?;
+        if copy {
+            let mut draft = old.change.local.context("Cannot copy a deletion")?;
+            draft.id = format!("local-{:032x}", rand::random::<u128>());
+            draft.name.push_str(" (copy)");
+            draft.public = false;
+            draft.readonly = false;
+            draft.owner.clear();
+            let copy = Outbox::new(Change {
+                base: None,
+                local: Some(draft),
+                attempted: false,
+            });
+            tx.execute(
+                "INSERT INTO edits VALUES (?,?)",
+                params![copy.change.id(), serde_json::to_string(&copy)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Credentials;
+
+    fn playlist(ids: &str) -> Playlist {
+        Playlist {
+            id: "p".into(),
+            name: "Mix".into(),
+            songs: ids.chars().map(|c| c.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn edit(base: Option<Playlist>, local: Option<Playlist>) -> Change {
+        Change {
+            base,
+            local,
+            attempted: false,
+        }
+    }
+
+    fn listing(matches: &[Playlist]) -> Remote {
+        Remote {
+            known_ids: matches.iter().map(|p| p.id.clone()).collect(),
+            matches: matches.to_vec(),
+        }
+    }
+
+    #[test]
+    fn replays_occurrences_around_remote_additions_and_deletions() -> Result<()> {
+        let ops = [
+            Operation::Move(vec![2], 0),
+            Operation::Insert(2, vec!["x".into()]),
+            Operation::Remove(vec![1]),
+        ];
+        let base = playlist("abac");
+        assert_eq!(
+            replay(&base.songs, &base.songs, &ops)?,
+            ["a", "x", "b", "c"]
+        );
+        // Only one 'a' survived, so the move of the second occurrence is a no-op.
+        assert_eq!(
+            replay(&base.songs, &playlist("zabc").songs, &ops)?,
+            ["z", "x", "b", "c"]
+        );
+        // The deleted anchor 'b' means the insertion goes at the end.
+        assert_eq!(
+            replay(&base.songs, &playlist("zac").songs, &ops)?,
+            ["z", "c", "x"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn merges_local_details_with_remote_rename_and_added_songs() -> Result<()> {
+        let mut local = playlist("aba");
+        local.comment = "note".into();
+        let mut remote = playlist("zab");
+        remote.name = "Server rename".into();
+        let mut draft = Outbox::new(edit(Some(playlist("ab")), Some(local)));
+        draft.ops.push(Operation::Insert(2, vec!["a".into()]));
+        let Plan::Write(write) = draft.plan(listing(&[remote]))? else {
+            panic!()
+        };
+        let merged = write.local.unwrap();
+        assert_eq!(merged.name, "Server rename");
+        assert_eq!(merged.comment, "note");
+        assert_eq!(merged.songs, ["z", "a", "b", "a"]);
+        Ok(())
+    }
+
+    #[test]
+    fn newer_edits_survive_an_interrupted_write_refresh_and_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Library::open(dir.path(), None)?;
+        let base = playlist("ab");
+        let first = playlist("aba");
+        let second = playlist("ba");
+        db.enqueue_edit(
+            edit(Some(base.clone()), Some(first.clone())),
+            Some(Operation::Insert(2, vec!["a".into()])),
+        )?;
+        let mut draft = db.outbox("p")?.unwrap();
+        assert!(matches!(draft.plan(listing(&[base]))?, Plan::Write(_)));
+        db.save_outbox("p", &draft)?;
+        db.enqueue_edit(
+            edit(Some(first.clone()), Some(second.clone())),
+            Some(Operation::Remove(vec![0])),
+        )?;
+        db.replace_playlists(std::slice::from_ref(&first))?;
+        drop(db);
+
+        let mut db = Library::open(dir.path(), None)?;
+        assert_eq!(db.playlists()?, std::slice::from_ref(&second));
+        let mut draft = db.outbox("p")?.unwrap();
+        let Plan::Write(write) = draft.plan(listing(std::slice::from_ref(&first)))? else {
+            panic!()
+        };
+        assert_eq!(write, edit(Some(first), Some(second.clone())));
+        draft.confirmed(None)?;
+        assert!(
+            matches!(draft.plan(listing(std::slice::from_ref(&second)))?, Plan::Complete(Some(p)) if p==second)
+        );
+        db.finish_edit("p", Some(&second), None)?;
+        assert!(db.pending()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn ambiguous_creation_and_duplicate_claims_require_review() -> Result<()> {
+        let mut draft = Outbox::new(edit(None, Some(playlist("aa"))));
+        let Plan::Write(_) = draft.plan(listing(&[]))? else {
+            panic!()
+        };
+        assert!(draft.plan(listing(&[])).is_err());
+        let mut other = draft.clone();
+        other.change.local.as_mut().unwrap().id = "other".into();
+        let mut created = playlist("aa");
+        created.id = "new".into();
+        assert!(draft.conflicts_with_creation(&other, &created));
+        assert!(
+            draft
+                .plan(listing(&[created.clone(), created.clone()]))
+                .is_err()
+        );
+        assert!(matches!(draft.plan(listing(&[created]))?, Plan::Complete(Some(p)) if p.id=="new"));
+        Ok(())
+    }
+
+    #[test]
+    fn definite_refusal_allows_correction_and_an_unknown_outcome_does_not() -> Result<()> {
+        let mut draft = Outbox::new(edit(None, Some(playlist("a"))));
+        draft.plan(listing(&[]))?;
+        assert!(!draft.refused(&anyhow::anyhow!("timeout")));
+        assert!(draft.plan(listing(&[])).is_err());
+        assert!(draft.refused(&Refusal("Invalid playlist name".into()).into()));
+        draft.change.local.as_mut().unwrap().name = "New name".into();
+        assert!(matches!(draft.plan(listing(&[]))?, Plan::Write(_)));
+        Ok(())
+    }
+
+    #[test]
+    fn paused_conflict_keeps_server_version_and_makes_private_copy() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Library::open(dir.path(), None)?;
+        let mut local = playlist("aba");
+        local.public = true;
+        let change = edit(Some(playlist("ab")), Some(local));
+        let mut draft = Outbox::new(change.clone());
+        draft.plan(listing(&[playlist("ab")]))?;
+        let remote = playlist("abc");
+        let error = draft
+            .plan(listing(std::slice::from_ref(&remote)))
+            .err()
+            .unwrap();
+        draft.issue = Some(error.to_string());
+        db.finish_edit("p", Some(&remote), Some(&draft))?;
+        drop(db);
+        let mut db = Library::open(dir.path(), None)?;
+        assert!(db.outbox("p")?.unwrap().issue.is_some());
+        assert!(db.review_edit(&change, true).is_err());
+        db.review_edit(&draft.change, true)?;
+        let pending = db.pending()?;
+        let copy = pending[0].local.as_ref().unwrap();
+        assert_ne!(copy.id, "p");
+        assert!(!copy.public);
+        assert_eq!(copy.songs, ["a", "b", "a"]);
+        assert!(db.playlists()?.contains(&remote));
+        Ok(())
+    }
+
+    #[test]
+    fn refuse_deleting_an_unconfirmed_create_or_losing_edits_on_account_changes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Library::open(dir.path(), None)?;
+        db.login(&Credentials::new("http://127.0.0.1:1", "first", "fixture")?)?;
+        let p = playlist("a");
+        let change = edit(None, Some(p.clone()));
+        let mut draft = Outbox::new(change.clone());
+        draft.plan(listing(&[]))?;
+        db.save_outbox("p", &draft)?;
+        assert!(db.enqueue_edit(edit(Some(p), None), None).is_err());
+        assert!(db.logout().is_err());
+        assert!(db.logout_reviewed(&[change]).is_err());
+        assert!(
+            db.login(&Credentials::new(
+                "http://127.0.0.1:1",
+                "second",
+                "fixture"
+            )?)
+            .is_err()
+        );
+        assert_eq!(db.credentials()?.unwrap().username, "first");
+        db.logout_reviewed(&[draft.change])?;
+        assert!(db.credentials()?.is_none());
+        assert!(db.pending()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn reject_server_deleted_changed_or_readonly_targets() -> Result<()> {
+        let base = playlist("a");
+        let mut draft = Outbox::new(edit(Some(base.clone()), Some(playlist("ab"))));
+        assert!(draft.plan(listing(&[])).is_err());
+        let mut readonly = base.clone();
+        readonly.readonly = true;
+        assert!(draft.plan(listing(&[readonly])).is_err());
+        let mut deletion = Outbox::new(edit(Some(base), None));
+        assert!(deletion.plan(listing(&[playlist("ab")])).is_err());
+        assert!(matches!(deletion.plan(listing(&[]))?, Plan::Complete(None)));
+        Ok(())
+    }
+}

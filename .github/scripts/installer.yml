@@ -1,0 +1,20 @@
+appId: com.muswag.desktop
+productName: muswag
+# Required by the installer generator even with --prepackaged. No runtime is bundled.
+electronVersion: 44.8.0
+icon: icon.png
+win:
+  executableName: muswag
+  artifactName: muswag-Setup-${version}.${ext}
+  target: [nsis]
+linux:
+  executableName: muswag
+  category: AudioVideo
+  maintainer: illkle <kelolov@gmail.com>
+  artifactName: muswag-${version}-${arch}.${ext}
+  target: [AppImage, deb]
+publish:
+  provider: github
+  owner: illkle
+  repo: muswag
+  channel: nightly

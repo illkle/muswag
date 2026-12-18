@@ -5,6 +5,8 @@ version = "0.1.0"
 publish.workspace = true
 
 [dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "043b81c03dd188713ac37e26617c2924b6af5e3e" }
+rune-kit-core = { default-features = false, git = "https://github.com/anomalyco/rune", rev = "043b81c03dd188713ac37e26617c2924b6af5e3e" }
 muswag-library = { path = "../library" }
 async-channel = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
@@ -13,4 +15,14 @@ dirs = "6"
 md5 = "0.8"
 rand = "0.9"
 serde.workspace = true
-rune = { git = "https://github.com/anomalyco/rune", rev = "043b81c03dd188713ac37e26617c2924b6af5e3e" }
+serde_json.workspace = true
+ring = "0.17"
+semver = "1"
+ureq = { version = "3", features = ["json"] }
+tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[features]
+snap = []

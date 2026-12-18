@@ -1,22 +1,40 @@
 use anyhow::Result;
-use muswag_library::*;
+use muswag_library::{playlists::Plan, *};
 use std::env;
+#[path = "server/fixture.rs"]
+mod fixture;
 
 /// Use only with a disposable fixture server. This test creates and removes a playlist.
 #[test]
 #[ignore = "requires a disposable local Subsonic fixture"]
 fn server() -> Result<()> {
-    let url = env::var("MUSWAG_TEST_URL")?;
-    assert!(url.starts_with("http://localhost:") || url.starts_with("http://127.0.0.1:"));
-    let client = Client::new(Credentials::new(
-        &url,
-        &env::var("MUSWAG_TEST_USER")?,
-        &env::var("MUSWAG_TEST_PASSWORD")?,
-    )?)?;
+    let (_fixture, client) = if let Ok(server) = env::var("MUSWAG_TEST_SERVER") {
+        let (container, client, _) = fixture::start(&server)?;
+        (Some(container), client)
+    } else {
+        let url = env::var("MUSWAG_TEST_URL")?;
+        assert!(url.starts_with("http://localhost:") || url.starts_with("http://127.0.0.1:"));
+        (
+            None,
+            Client::new(Credentials::new(
+                &url,
+                &env::var("MUSWAG_TEST_USER")?,
+                &env::var("MUSWAG_TEST_PASSWORD")?,
+            )?)?,
+        )
+    };
     client.ping()?;
+    // Mimic a first launch from a signed login, without accessing a user's profile.
+    let old = tempfile::tempdir()?;
+    let mut legacy = Library::open(old.path(), None)?;
+    legacy.login(client.credentials())?;
+    legacy.save("preferences", &"legacy")?;
+    drop(legacy);
     let dir = tempfile::tempdir()?;
-    let mut db = Library::open(dir.path(), None)?;
-    db.login(client.credentials())?;
+    let mut db = Library::open(dir.path(), Some(&old.path().join("muswag.db")))?;
+    assert!(db.load::<String>("preferences")?.is_empty());
+    let client = Client::new(db.credentials()?.expect("signed login imported"))?;
+    client.ping()?;
     let data = client.sync(|_| {})?;
     println!(
         "{} artists, {} albums, {} songs",
@@ -25,7 +43,18 @@ fn server() -> Result<()> {
         data.songs.len()
     );
     assert!(data.songs.len() > 2 && !data.albums.is_empty() && !data.artists.is_empty());
-    db.replace(&data)?;
+    let mut writer = db.sync_connection()?;
+    assert!(writer.sync_from(&client, |_| {})?);
+    let read_all = std::cell::Cell::new(false);
+    let changed = writer.sync_from(&client, |message| {
+        if message.starts_with("Reading songs") {
+            read_all.set(true);
+        }
+    })?;
+    if let Ok(server) = env::var("MUSWAG_TEST_SERVER") {
+        assert!(!changed, "unchanged catalog was republished");
+        assert_eq!(read_all.get(), server != "navidrome");
+    }
     let page = db
         .song_page(SongOrder::parse("title"), FromSong::Offset(0), 100, true)?
         .unwrap();
@@ -64,47 +93,75 @@ fn server() -> Result<()> {
     drop(mpv);
     let song = &data.songs[0].id;
     let mut p = Playlist {
+        id: "local-fixture".into(),
         name: format!("muswag-test-{}", rand::random::<u64>()),
+        comment: "test creation metadata".into(),
         songs: vec![song.clone(), song.clone()],
         ..Default::default()
     };
-    client.apply(&Change {
-        base: None,
-        local: Some(p.clone()),
-        attempted: false,
-    })?;
-    let created = client
-        .playlists()?
-        .into_iter()
-        .find(|x| x.name == p.name)
-        .unwrap();
+    let created = roundtrip(&mut db, &client, None, Some(p.clone()), true)?.unwrap();
     assert_eq!(created.songs, p.songs);
-    p.id = created.id.clone();
+    assert!(!created.public);
+    p = created.clone();
     p.songs[0] = data.songs[1].id.clone();
     p.name.push_str("-edited");
-    let lost = Change {
-        base: Some(created.clone()),
-        local: Some(p.clone()),
-        attempted: true,
-    };
-    client.apply(&Change {
-        base: Some(created),
-        local: Some(p.clone()),
-        attempted: false,
-    })?;
-    let saved = client
-        .playlists()?
-        .into_iter()
-        .find(|x| x.id == p.id)
-        .unwrap();
+    let saved = roundtrip(&mut db, &client, Some(created), Some(p.clone()), false)?.unwrap();
     assert_eq!(saved, p);
-    let reconciled = client.reconcile(lost)?;
-    assert_eq!(reconciled.iter().find(|v| v.id == p.id), Some(&p));
-    client.apply(&Change {
-        base: Some(saved),
-        local: None,
-        attempted: false,
-    })?;
+    p.songs.push(song.clone());
+    let appended = roundtrip(&mut db, &client, Some(saved), Some(p.clone()), true)?.unwrap();
+    assert_eq!(appended, p);
+    p.songs.remove(0);
+    let trimmed = roundtrip(&mut db, &client, Some(appended), Some(p.clone()), false)?.unwrap();
+    assert_eq!(trimmed, p);
+    assert!(roundtrip(&mut db, &client, Some(trimmed), None, true)?.is_none());
     assert!(!client.playlists()?.iter().any(|x| x.id == p.id));
     Ok(())
+}
+
+// Simulate the worker and crash after a successful write, before recording
+// its response. The next inspection must not create a duplicate or append twice.
+fn roundtrip(
+    db: &mut Library,
+    client: &Client,
+    base: Option<Playlist>,
+    local: Option<Playlist>,
+    lose_reply: bool,
+) -> Result<Option<Playlist>> {
+    db.enqueue_edit(
+        Change {
+            base,
+            local,
+            attempted: false,
+        },
+        None,
+    )?;
+    for pass in 0..3 {
+        let pending = db.pending()?;
+        assert_eq!(pending.len(), 1);
+        let id = pending[0].id();
+        let mut outbox = db.outbox(id)?.unwrap();
+        let remote = client.inspect_playlist(&outbox)?;
+        match outbox.plan(remote)? {
+            Plan::Write(write) => {
+                if pass != 0 {
+                    let before = write.base.as_ref().unwrap();
+                    let after = write.local.as_ref().unwrap();
+                    assert_eq!(before.songs, after.songs, "repeated an entry write");
+                    assert_eq!(before.name, after.name);
+                }
+                db.finish_edit(id, outbox.change.base.as_ref(), Some(&outbox))?;
+                let created_id = client.write_playlist(&write)?;
+                if pass != 0 || !lose_reply {
+                    outbox.confirmed(created_id)?;
+                    db.save_outbox(outbox.change.id(), &outbox)?;
+                }
+            }
+            Plan::Complete(p) => {
+                db.finish_edit(id, p.as_ref(), None)?;
+                assert!(db.pending()?.is_empty());
+                return Ok(p);
+            }
+        }
+    }
+    anyhow::bail!("Playlist sync did not converge")
 }

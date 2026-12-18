@@ -4,20 +4,20 @@ use muswag_library::{Hit, Kind};
 #[derive(Default)]
 pub struct Search {
     pub focused: bool,
-    pub input: rune::TextEdit,
+    pub text: String,
     pub hits: Vec<(Item, View)>,
     pub cursor: Option<usize>,
     ready: bool,
 }
 impl Search {
     pub fn visible(&self) -> bool {
-        self.focused && !self.input.text.is_empty() && self.ready
+        self.focused && !self.text.is_empty() && self.ready
     }
     pub fn height(&self) -> f32 {
         (self.hits.len().max(1) as f32 * crate::ROW).min(360.) + 10.
     }
     pub fn set(&mut self, query: String, hits: Vec<Hit>) {
-        if query != self.input.text || !self.focused {
+        if query != self.text || !self.focused {
             return;
         }
         self.ready = true;
@@ -25,23 +25,23 @@ impl Search {
         self.hits = hits
             .into_iter()
             .map(|hit| {
-                let r = hit.record;
-                let mut item = Item::from(&r);
-                let name = r.title;
-                let id = r.id;
+                let count = hit.record.count;
+                let mut item = Item::from(hit.record);
+                let name = item.title.clone();
+                let id = item.id.clone();
                 let (kind, target) = match hit.kind {
-                    Kind::Song if !r.album_id.is_empty() => (
+                    Kind::Song if !item.album_id.is_empty() => (
                         "Song",
                         View::Album {
-                            id: r.album_id,
-                            name: r.album,
+                            id: item.album_id.clone(),
+                            name: item.album.clone(),
                         },
                     ),
-                    Kind::Song if !r.artist_id.is_empty() => (
+                    Kind::Song if !item.artist_id.is_empty() => (
                         "Song",
                         View::Artist {
-                            id: r.artist_id,
-                            name: r.artist,
+                            id: item.artist_id.clone(),
+                            name: item.artist.clone(),
                         },
                     ),
                     Kind::Song => ("Song", View::songs()),
@@ -51,7 +51,7 @@ impl Search {
                         ("Artist", View::Artist { id, name })
                     }
                     Kind::Playlist => {
-                        item.artist = format!("{} songs", r.count);
+                        item.artist = format!("{count} songs");
                         ("Playlist", View::Playlist { id, name })
                     }
                 };
@@ -66,14 +66,14 @@ impl Search {
     }
 }
 impl<I> Model<I> {
-    pub fn search_changed(&mut self) {
-        let s = &mut self.search;
-        s.focused = true;
-        s.cursor = None;
-        s.ready = false;
-        s.hits.clear();
-        if !s.input.text.is_empty() {
-            self.send(Request::Search(self.search.input.text.clone()))
+    pub fn search_changed(&mut self, text: String) {
+        self.search = Search {
+            focused: true,
+            text,
+            ..Default::default()
+        };
+        if !self.search.text.is_empty() {
+            self.send(Request::Search(self.search.text.clone()));
         }
     }
     pub(crate) fn search_key(&mut self, key: &str) -> bool {
@@ -97,5 +97,65 @@ impl<I> Model<I> {
             _ => return false,
         }
         true
+    }
+}
+
+// The search thread owns its connection and index. Only the newest pending
+// query matters when a fast typist gets ahead of a large catalog scan.
+use async_channel::Sender;
+use muswag_library::{Library, Playlist};
+use std::sync::Arc;
+
+type Query = (String, Arc<[Playlist]>);
+
+#[derive(Default)]
+pub(super) struct SearchWorker {
+    revision: u64,
+    queries: Option<Sender<Query>>,
+}
+impl SearchWorker {
+    pub fn invalidate(&mut self) {
+        self.revision += 1;
+        self.queries = None;
+    }
+
+    pub fn request(
+        &mut self,
+        db: &Library,
+        replies: &Sender<Request>,
+        query: Option<Query>,
+    ) -> anyhow::Result<()> {
+        if self.queries.is_none() {
+            let mut reader = db.search_reader()?;
+            let (send, receive) = async_channel::bounded::<Query>(1);
+            let revision = self.revision;
+            let tx = replies.downgrade();
+            std::thread::Builder::new()
+                .name("library-search".into())
+                .spawn(move || {
+                    reader.prepare_search();
+                    while let Ok((text, playlists)) = receive.recv_blocking() {
+                        let result = reader.search_with_playlists(&text, &playlists);
+                        if !receive.is_empty() {
+                            continue;
+                        }
+                        let Some(tx) = tx.upgrade() else { break };
+                        let _ = tx.try_send(Request::Searched(revision, text, playlists, result));
+                    }
+                })?;
+            self.queries = Some(send);
+        }
+        if let Some(q) = query {
+            self.queries
+                .as_ref()
+                .unwrap()
+                .force_send(q)
+                .map_err(|_| anyhow::anyhow!("Search stopped"))?;
+        }
+        Ok(())
+    }
+
+    pub fn current(&self, revision: u64) -> bool {
+        self.revision == revision
     }
 }

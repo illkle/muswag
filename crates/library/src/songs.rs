@@ -6,8 +6,8 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 const FIELDS: &str = "id,data";
 pub(super) fn song(row: &Row<'_>) -> Result<Record> {
-    let data: String = row.get(1)?;
-    serde_json::from_str(&data)
+    let data = row.get_ref(1)?.as_str()?;
+    serde_json::from_str(data)
         .map_err(|e| Error::FromSqlConversionFailure(1, Type::Text, Box::new(e)))
 }
 
@@ -145,6 +145,20 @@ impl Library {
         Ok(ids)
     }
 
+    /// Locate the exact occurrence after a catalog refresh, including tied sort keys.
+    pub fn song_offset(&self, order: SongOrder, id: &str) -> Result<Option<usize>> {
+        let column = order.column();
+        let op = if order.descending { ">" } else { "<" };
+        let sql = format!(
+            "SELECT (SELECT count(*) FROM songs WHERE ({column},id) {op} (anchor.{column},anchor.id))
+             FROM songs anchor WHERE anchor.id=?"
+        );
+        self.db
+            .prepare_cached(&sql)?
+            .query_row([id], |r| Ok(r.get::<_, u32>(0)? as usize))
+            .optional()
+    }
+
     pub fn song_position(&self, order: SongOrder, prefix: &str) -> Result<u32> {
         let mut boundary = sort_key(prefix);
         let op = if order.descending {
@@ -164,6 +178,9 @@ impl Library {
 
 // Match the desktop's NFKD keys, ECMAScript whitespace and UTF-16 private-use remapping.
 pub(crate) fn sort_key(text: &str) -> String {
+    if text.is_ascii() {
+        return text.trim().to_ascii_lowercase();
+    }
     let folded = text
         .nfkd()
         .filter(|&ch| !is_combining_mark(ch))
@@ -241,6 +258,7 @@ mod tests {
                 assert_eq!(page.total, Some(5));
                 assert_eq!(ids(page), expected[1..3]);
                 for (i, id) in expected.iter().enumerate() {
+                    assert_eq!(db.song_offset(order, id).unwrap(), Some(i));
                     let before = db
                         .song_page(order, FromSong::Before(id), 2, false)
                         .unwrap()

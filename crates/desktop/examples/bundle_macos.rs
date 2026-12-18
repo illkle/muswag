@@ -1,4 +1,4 @@
-//! Package the adjacent Cargo-built executable for local testing. No release signing.
+//! Package the adjacent executable. Only the nightly workflow builds the production identity.
 use anyhow::{Context, Result, ensure};
 use std::{env, fs, path::Path, process::Command};
 
@@ -11,7 +11,25 @@ fn main() -> Result<()> {
         .context("Expected a Cargo example under target")?;
     let source = target.join("muswag");
     ensure!(source.is_file(), "Build muswag in this Cargo profile first");
-    let bundle = target.join("muswag Rune.app/Contents");
+    let (identifier, version, directory) = match option_env!("MUSWAG_NIGHTLY_VERSION") {
+        Some(version) => {
+            ensure!(!cfg!(debug_assertions), "Nightlies require a release build");
+            ensure!(
+                semver::Version::parse(version)?
+                    .pre
+                    .as_str()
+                    .starts_with("nightly."),
+                "Expected a nightly version"
+            );
+            ("com.muswag.desktop", version, target.join("nightly"))
+        }
+        None => (
+            "com.muswag.desktop.preview",
+            env!("CARGO_PKG_VERSION"),
+            target.to_owned(),
+        ),
+    };
+    let bundle = directory.join("muswag.app/Contents");
     let resources = bundle.join("Resources");
     let bin = bundle.join("MacOS");
     fs::create_dir_all(&resources)?;
@@ -40,7 +58,9 @@ fn main() -> Result<()> {
     );
     fs::write(
         bundle.join("Info.plist"),
-        include_str!("../Info.plist").replace("@VERSION@", env!("CARGO_PKG_VERSION")),
+        include_str!("../Info.plist")
+            .replace("@IDENTIFIER@", identifier)
+            .replace("@VERSION@", version),
     )?;
     fs::copy(source, bin.join("muswag.new"))?;
     fs::rename(bin.join("muswag.new"), bin.join("muswag"))?;

@@ -14,15 +14,11 @@ The initial schema is `crates/library/src/schema.sql`. Add upgrades in the trans
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
+cargo test --locked -p muswag --features snap --bin muswag
 cargo test --locked -p muswag-library --lib player::tests -- --ignored
 ```
 
-The last test requires mpv and uses null audio. Rune debug builds can replay the scripts in `crates/desktop/scenes`. Use a disposable profile synced with a test server. Start with Songs and the queue closed. The detail scene needs `MUSWAG_VIEW=albums`, and the search scenes use a song named Cloud Cursor.
-
-```sh
-cargo build --locked -p muswag
-MUSWAG_HOME=/path/to/disposable/profile MUSWAG_AUDIO_DEVICE=null target/debug/muswag --realtime --script crates/desktop/scenes/navigation.json --at 4.5 --scale 1 --snap /tmp/muswag-rune.png
-```
+The last test requires mpv and uses null audio. The `snap` tests run on Rune’s headless runtime without a server. Debug builds can also replay the scripts in `crates/desktop/scenes` with `--realtime --script` and `--snap`. Use a disposable profile. See README.md for the native end-to-end checks with Rune’s stdin inspector.
 
 After changing Subsonic or sync behavior, check Navidrome, gonic and LMS separately. Use a disposable loopback fixture with artwork, a track longer than ten seconds, and a user who can manage playlists. Set `MUSWAG_TEST_URL`, `MUSWAG_TEST_USER` and `MUSWAG_TEST_PASSWORD` for that server. LMS takes an API key. The server test streams via mpv, creates a playlist, updates it and deletes it.
 
@@ -36,6 +32,8 @@ The Docker engine is shared. Copy fixtures into containers or use tmpfs. Avoid d
 
 ## Distribution
 
-CI checks the Rust workspace on macOS, Windows and Linux. The macOS bundler creates a local preview only. Never publish that bundle as a signed update.
+CI checks the Rust workspace on macOS, Windows and Linux. Local macOS builds create a preview. Never publish that bundle as a signed update. The nightly workflow builds the production app in a separate directory with `MUSWAG_NIGHTLY_VERSION`. It runs from master on demand and at 06:00 UTC when the commit changed. Windows and Linux use electron-builder only to wrap the prebuilt Rust executable in the original installer formats.
+
+Sign SHA256SUMS with the release identity and verify it against the public key in `crates/desktop/nightly-rsa.der`. To verify a draft on macOS, download its assets into a fresh directory, set `MUSWAG_UPDATE_FIXTURE` to that directory, and run `cargo test --locked -p muswag --bin muswag signed_nightly_replaces_only_the_fixture -- --ignored`.
 
 Preserve the existing macOS signing certificate for any future stable or nightly updates. Its SHA-1 fingerprint is `7341BDEE4BFD60D3F17072BE8F6A2038C67808F1`. The certificate is in 1Password and in `MACOS_SIGNING_P12` and `MACOS_SIGNING_PASSWORD` in the protected release environment. Existing installs require the original signing identity and production bundle ID `com.muswag.desktop`. Keep release credentials restricted to master and version tags.

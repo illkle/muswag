@@ -1,0 +1,118 @@
+use super::*;
+impl Music {
+    pub(super) fn sidebar(&self) -> El {
+        let m = &self.m;
+        let mut history = line()
+            .h(42.)
+            .pt(6.)
+            .justify_end()
+            .child(el().grow(1.).h_full().window_drag());
+        for (i, disabled, a) in [
+            (CaretLeftFill, m.back.is_empty(), A::Back),
+            (CaretRightFill, m.forward.is_empty(), A::Forward),
+        ] {
+            history = history.child(
+                click(format!("history-{i:?}"), a)
+                    .size(32., 32.)
+                    .center()
+                    .child(self.icon(i, if disabled { QUIET } else { INK })),
+            );
+        }
+        let mut links = col().gap(4.).pt(8.);
+        let link = |key: String, i, name: &str, on, a| {
+            let c = if on { INK } else { NAV_INK };
+            let d = click(key, a)
+                .px(8.)
+                .h(32.)
+                .gap(8.)
+                .child(self.icon(i, c))
+                .child(weight(name, 14., c, 440.).shrink());
+            if on { d.fill(rgb(PANEL)) } else { d }
+        };
+        for (i, name, on, a) in m.nav_items() {
+            let a = if name == "Songs" {
+                A::Open(self.history.songs.clone().unwrap_or_else(View::songs))
+            } else {
+                a
+            };
+            links = links.child(link(name.into(), i, name, on, a))
+        }
+        let head = line()
+            .h(32.)
+            .pl(8.)
+            .gap(2.)
+            .child(weight("Playlists", 12., QUIET, 500.).grow(1.))
+            .child(
+                click("refresh", A::ReloadPlaylists)
+                    .size(32., 32.)
+                    .center()
+                    .child(self.icon(ArrowsClockwise, INK)),
+            )
+            .child(
+                click("create", A::Create)
+                    .size(32., 32.)
+                    .center()
+                    .child(self.icon(Plus, INK)),
+            );
+        let mut playlists = col()
+            .key("playlists")
+            .grow(1.)
+            .min_h(0.)
+            .scroll(ScrollSpec::default())
+            .gap(4.)
+            .pt(4.);
+        for (i, p) in m.entries.iter().enumerate() {
+            let (id, name) = (&p.id, &p.name);
+            let on = matches!(&m.view,View::Playlist{id:k,..} if k==id);
+            playlists = playlists.child(
+                self.draggable(
+                    link(
+                        format!("playlist-{i}"),
+                        if on { PlaylistFill } else { Playlist },
+                        name,
+                        on,
+                        A::Open(View::Playlist {
+                            id: id.clone(),
+                            name: name.clone(),
+                        }),
+                    )
+                    .data(DropTarget::Playlist(id.clone())),
+                    Source::Playlist(id.clone()),
+                ),
+            )
+        }
+        let footer = click("server", A::Settings)
+            .px(8.)
+            .gap(10.)
+            .h(56.)
+            .child(self.icon(HardDrives, NAV_INK))
+            .child(weight(&m.server, 14., NAV_INK, 500.).grow(1.).shrink())
+            .child(self.icon(CaretUpDown, NAV_INK));
+        let mut sidebar = col()
+            .w(NAV)
+            .pl(8.)
+            .pr(9.)
+            .fill(rgb(SIDE))
+            .child(history)
+            .child(links)
+            .child(el().h(16.))
+            .child(head)
+            .child(playlists.scroll_bar_styled(bar_style()));
+        if !m.progress.is_empty() {
+            sidebar = sidebar.child(label(&m.progress, 12., DIM).px(8.))
+        }
+        if !m.pending_changes.is_empty() {
+            sidebar = sidebar.child(
+                click("pending", A::Settings)
+                    .label("Changes pending")
+                    .child(label("Review playlist edits", 13., ACCENT)),
+            )
+        }
+        sidebar.child(footer).child(
+            el().absolute(NAV - 1., 0.)
+                .w(1.)
+                .h_full()
+                .fill(rgb(0x1e1e1e)),
+        )
+    }
+}

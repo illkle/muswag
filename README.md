@@ -1,6 +1,12 @@
-# muswag for Rune
+# muswag
 
-A native Rust music player for Subsonic servers. [Rune](https://github.com/anomalyco/rune) draws the desktop, SQLite stores the local library and mpv plays the original streams. No JavaScript runtime or development server is needed.
+A native Rust music player for Subsonic servers. Rune draws the desktop, SQLite stores the local library and mpv plays the original streams. No JavaScript runtime or development server is needed.
+
+## Nightly updates
+
+Electron installations on the **Nightly** channel receive the native application through their existing updater. Sync edits before quitting Electron. The upgrade replaces the app and leaves the old profile on disk. Stable remains on Electron. The standalone Rust canary has no updater, so install the nightly from [GitHub Releases](https://github.com/illkle/muswag/releases) if you only have the canary.
+
+Nightly checks at launch and automatically downloads newer signed nightlies. Quit normally or use **Updates → Install and restart**. Debian installs need confirmation through the system installer. The Apple silicon app uses the project's original certificate without Apple notarization. Windows installers have no Authenticode signature. The Rust updater authenticates all packages against the project's pinned RSA key.
 
 ## Run
 
@@ -15,29 +21,86 @@ On macOS, create a local preview app after building the release executable.
 ```sh
 cargo build --locked --release -p muswag
 cargo run --locked --release -p muswag --example bundle_macos
-open 'target/release/muswag Rune.app'
+open target/release/muswag.app
 ```
 
-The Rune preview has its own bundle identifier and can run alongside the GPUI preview. Keep the signed app installed until native releases and updates are available.
+The local preview has a separate bundle identifier and automatic updates are disabled. It shares the native profile with the nightly unless you set `MUSWAG_HOME`.
 
 ## First launch
 
-The Rune profile lives in `muswag/rune` under the OS configuration directory. On first launch, Rune looks for a signed login in the GPUI profile at `muswag/native/muswag.db`. If that file does not exist, it checks the Electron profile at `muswag/library.db`. A signed-out GPUI profile stays signed out. Rune copies only the server URL, username, salt and token, then fetches the library and playlists from the server. If no login is available, enter the server URL, username and password. LMS uses an API key in the password field.
+The native profile lives in the `muswag/native` directory under the OS configuration directory. On first launch only, muswag looks for a signed login in the previous installation's `muswag/library.db`. It reads the server URL, username, salt and token, then fetches the library and playlists from the server. If no login is available, enter the server URL, username and password. LMS uses an API key in the password field.
 
-Finish syncing pending edits in the old app before switching. Local playlist edits, queue, playback position, preferences and artwork from the old installation stay there. Signing out of Rune clears its saved session and library. It will never automatically reimport the login into that profile.
+Finish syncing pending edits in the old app before switching. Local playlist edits, queue, playback position, preferences and artwork from the old installation stay there. Signing out of the native app clears its saved session and library. It will never automatically reimport the login into that profile.
 
 For an isolated development profile, set `MUSWAG_HOME` to a new directory. This disables automatic login import unless `MUSWAG_IMPORT_DB` also points to a source database. A separate local profile still uses the real server. Playlist edits affect that account.
 
 ## Controls
 
-- Click Title, Artist or Album to sort. Type in Songs to jump to a prefix. Double-click or press Enter to play. Space pauses or resumes.
-- Use Shift and Command or Ctrl for selection. Drag songs into a sidebar playlist or the queue. Command or Ctrl with Enter adds the selection to the queue.
-- Use Command or Ctrl with F for search, N for a playlist, R for sync and comma for settings. Tab cycles form fields and Escape closes a dialog.
-- The server button opens account, theme, sync and playback settings. Set a custom mpv path or audio device there. The environment overrides are `MUSWAG_MPV` and `MUSWAG_AUDIO_DEVICE`.
-- After an interrupted playlist write, review pending edits in server settings. Retry checks the server first. **Use server** discards the local edit.
+- Click Title, Artist or Album to sort. Type in Songs to jump to a prefix. Double-click a track, click its play icon or press Enter to play. Space pauses or resumes.
+- Use Shift and Command or Ctrl for selection. Command or Ctrl with the arrow keys moves the cursor without changing the selection. Command or Ctrl with Enter toggles the current row. Add Shift to that shortcut to enqueue the selection.
+- Right-click a track or use Shift+F10 to add the selection to an existing playlist, a new playlist or the queue. Right-click a sidebar playlist to edit or delete it.
+- Drag songs, albums, playlists or the current track to the queue. The insertion line shows where they will land. Select multiple tracks in **Next in queue** to move them together or press Delete to remove them. **Clear** stops playback and clears the whole queue.
+- Drag selected songs within a playlist to reorder them. Drop onto a writable sidebar playlist to append songs. Escape cancels a drag.
+- Use Command or Ctrl with F for search, N for a playlist, R for sync and comma for settings. Zoom with Command or Ctrl and +, − or 0. Tab cycles through controls and Escape closes a dialog.
+- In Albums, open the sort menu to switch between year, artist and recently added or change cover size. Click a credit to open that artist, or click the current title or cover to open the album. Back restores your place in the list or grid.
+- Open **Playback settings** to check mpv, choose a binary or set an audio device. The app checks for mpv 0.38 or newer. When available, **Copy & open terminal** puts the install command on the clipboard and opens a terminal for you to review and run it. `MUSWAG_MPV_PATH` (or `MUSWAG_MPV`) and `MUSWAG_AUDIO_DEVICE` override saved choices.
 
-## Preview limits
+## Sync and offline edits
 
-Sync refreshes the full catalog and publishes it in one transaction. Local browsing works while offline. Streaming requires the server. Search uses accent-insensitive matching and ordered character matching. Playlist conflicts use explicit review and a single pending edit per playlist. The preview uses Rune text fields and has a smaller set of menus and drag interactions than the Electron app. Signed installers, stable and nightly updates, and desktop verification on Windows and Linux remain open.
+Click the server name to open the account menu. Use **Periodic sync** to set the refresh interval. New profiles sync on first launch and default to a week between automatic refreshes. The refresh button beside Playlists checks playlists independently.
 
-See [the development notes](AGENTS.md) for tests and release requirements.
+Browsing, search and playlist edits work offline. Streaming requires the server. Search matches song titles, artists, albums, years and playlist names, including accent-insensitive matches and common typos. When the server supplies a matching scan identifier, the catalog refresh can skip reading unchanged albums’ tracks. Servers without that support require a full read.
+
+Pending playlist edits survive restart and catalog refresh. After an interrupted write, muswag checks the server before retrying. Review unresolved changes in the account menu. **Save as copy** keeps a separate playlist and **Use server** discards your pending edit. During logout you can sync or explicitly discard remaining edits.
+
+## Verification and preview limits
+
+The headless Rune tests use a disconnected model. They exercise keyboard and pointer input, selection, focus, scroll restoration and rendering during playback.
+
+```sh
+cargo test --locked -p muswag --features snap --bin muswag
+```
+
+Rune debug builds also replay the scripts in `crates/desktop/scenes`. Use a disposable profile synced with a test server. Start in Songs with the queue closed. The detail script needs `MUSWAG_VIEW=albums` and the search scripts look for “cloud”.
+
+```sh
+MUSWAG_HOME=/path/to/test-profile MUSWAG_AUDIO_DEVICE=null cargo run --locked -p muswag -- --realtime --script crates/desktop/scenes/navigation.json --at 4.5 --scale 1 --snap navigation.png
+```
+
+With Docker, ffmpeg and mpv installed, run the disposable server tests separately for each backend. These create and delete playlists inside the test containers.
+
+```sh
+for server in navidrome gonic lms; do
+  MUSWAG_TEST_SERVER="$server" MUSWAG_AUDIO_DEVICE=null cargo test --locked -p muswag-library --test server -- --ignored
+done
+```
+
+### Native end-to-end checks
+
+Use a debug build on macOS or Linux with Docker, ffmpeg and mpv on PATH. The runner starts its own loopback server and desktop process, uses a temporary profile and plays to null audio. It ignores account and profile overrides. The runner uses Rune’s JSON-RPC inspector over stdin. The inspector is disabled in release builds.
+
+```sh
+cargo build --locked -p muswag -p muswag-e2e
+target/debug/muswag-e2e navidrome
+```
+
+Replace `navidrome` with `gonic` or `lms` to run the same journey against another implementation. On Linux use `xvfb-run -a target/debug/muswag-e2e navidrome` with Mesa Vulkan installed. The runner captures frames through Rune’s inspector on both platforms. Rebuild both binaries after editing the app or the runner.
+
+The journey logs in, searches the synced catalog, plays through a transient stream failure, seeks while paused, then advances and queues a song. It checks playlist order directly on the server, edits offline, restarts, verifies cached artwork and checks that the server eventually receives the edit. A second profile imports the signed login, resyncs and stays signed out after logout and restart.
+
+Keep new assertions focused on user outcomes. Locate controls by accessible label or stable ID, wait for observable changes and derive drag positions from row bounds. The album screenshots check for the fixture artwork and the selected theme at different window sizes. They tolerate changes in typography and spacing. No images are retained after the run.
+
+On macOS, run this after the debug build to test the packaged executable. At the minimum window size, it checks that Command-A and replacement typing change both the value and the visible text of the login field. The GitHub-hosted runner also checks Command-C against the system pasteboard. Local runs leave the clipboard alone.
+
+```sh
+cargo run --locked -p muswag --example bundle_macos
+target/debug/muswag-e2e --bundle-smoke
+```
+
+The [Rust desktop workflow](.github/workflows/rust.yml) runs all three native journeys on Linux for pushes to `rust-rune` and `master`, pull requests and the nightly build. Each run lists per-server elapsed times in the job summary. The desktop jobs run headless interaction tests on all three platforms and the packaged app check on macOS.
+
+### Preview limits
+
+Subsonic servers can accept another client’s write between the final check and a playlist update. Keep a copy of important edits when resolving a conflict. Windows and Linux still need hands-on desktop testing.
+
+See [the development notes](AGENTS.md) for other checks and release requirements.

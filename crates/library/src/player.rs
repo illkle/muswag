@@ -17,6 +17,8 @@ pub enum Update {
     Position(f64),
     Duration(f64),
     Pause(bool),
+    Loaded,
+    Buffering(bool),
     Ended,
     Error,
     Exited,
@@ -24,6 +26,79 @@ pub enum Update {
 pub struct Player {
     child: Child,
     pipe: Pipe,
+    generation: u64,
+}
+
+/// A replacement can acknowledge before mpv finishes announcing the old
+/// file's end. Keep the two streams of events separate. A prefetched successor
+/// belongs to the same load generation but has its own mpv playlist entry.
+#[derive(Default)]
+struct Decoder {
+    generation: u64,
+    expected: Option<i64>,
+    current: Option<i64>,
+    stalled: bool,
+    seeking: bool,
+}
+impl Decoder {
+    fn decode(&mut self, message: &Value) -> Option<Update> {
+        let data = &message["data"];
+        if let Some(request) = message["request_id"].as_u64().filter(|n| *n > 0) {
+            self.generation = request;
+            self.expected = data["playlist_entry_id"].as_i64();
+            self.current = None;
+            self.stalled = false;
+            self.seeking = false;
+            return (message["error"] != "success").then_some(Update::Error);
+        }
+        let entry = message["playlist_entry_id"].as_i64();
+        match message["event"].as_str()? {
+            "start-file" if self.expected.is_none() || self.expected == entry => {
+                self.expected = None;
+                self.current = entry;
+                self.stalled = false;
+                self.seeking = false;
+                Some(Update::Buffering(true))
+            }
+            "end-file" if entry.is_some() && self.current == entry => {
+                self.current = None;
+                match message["reason"].as_str()? {
+                    "eof" => Some(Update::Ended),
+                    "error" => Some(Update::Error),
+                    _ => None,
+                }
+            }
+            _ if self.current.is_none() => None,
+            "file-loaded" => Some(Update::Loaded),
+            "playback-restart" => {
+                self.seeking = false;
+                Some(Update::Buffering(self.stalled))
+            }
+            "property-change" => match message["name"].as_str()? {
+                "time-pos" => data
+                    .as_f64()
+                    .filter(|p| p.is_finite() && *p >= 0.)
+                    .map(Update::Position),
+                "duration" => data
+                    .as_f64()
+                    .filter(|d| d.is_finite() && *d > 0.)
+                    .map(Update::Duration),
+                "pause" => data.as_bool().map(Update::Pause),
+                "paused-for-cache" | "seeking" => {
+                    let before = self.stalled || self.seeking;
+                    if message["name"] == "paused-for-cache" {
+                        self.stalled = data.as_bool().unwrap_or(false);
+                    } else {
+                        self.seeking = data.as_bool().unwrap_or(false);
+                    }
+                    let buffering = self.stalled || self.seeking;
+                    (before != buffering).then_some(Update::Buffering(buffering))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -66,18 +141,18 @@ impl Player {
         audio: &str,
         notify: impl Fn(Update) + Send + 'static,
     ) -> Result<Self> {
-        let path = std::env::var_os("MUSWAG_MPV").unwrap_or_else(|| {
-            if !executable.is_empty() {
-                return executable.into();
-            }
-            #[cfg(target_os = "macos")]
-            for p in ["/opt/homebrew/bin/mpv", "/usr/local/bin/mpv"] {
-                if std::path::Path::new(p).exists() {
-                    return p.into();
-                }
-            }
-            "mpv".into()
-        });
+        Self::with_path_scoped(executable, audio, move |_, update| notify(update))
+    }
+    pub fn with_path_scoped(
+        executable: &str,
+        audio: &str,
+        notify: impl Fn(u64, Update) + Send + 'static,
+    ) -> Result<Self> {
+        let path = if executable.is_empty() {
+            crate::engine::discover("", "")?.path
+        } else {
+            std::path::PathBuf::from(executable)
+        };
         let mut cmd = Command::new(path);
         cmd.args([
             "--no-config",
@@ -85,6 +160,7 @@ impl Player {
             "--no-video",
             "--no-terminal",
             "--no-ytdl",
+            "--network-timeout=120",
             "--audio-display=no",
             "--gapless-audio=weak",
             "--prefetch-playlist=yes",
@@ -98,48 +174,33 @@ impl Player {
         }
         let (child, pipe) =
             spawn(&mut cmd).context("Could not start mpv. Install mpv or set MUSWAG_MPV")?;
-        let mut player = Self { child, pipe };
+        let mut player = Self {
+            child,
+            pipe,
+            generation: 0,
+        };
         let reader = BufReader::new(player.pipe.try_clone()?);
         thread::spawn(move || {
+            let mut decoder = Decoder::default();
             for line in reader.lines().map_while(Result::ok) {
-                let Ok(v) = serde_json::from_str::<Value>(&line) else {
-                    continue;
-                };
-                let data = &v["data"];
-                if v["error"].as_str().is_some_and(|e| e != "success") && v["request_id"] == 1 {
-                    notify(Update::Error);
-                    continue;
-                }
-                match v["event"].as_str() {
-                    Some("property-change") => match v["name"].as_str() {
-                        Some("time-pos") => {
-                            if let Some(pos) = data.as_f64() {
-                                notify(Update::Position(pos))
-                            }
-                        }
-                        Some("duration") => {
-                            if let Some(n) = data.as_f64() {
-                                notify(Update::Duration(n))
-                            }
-                        }
-                        Some("pause") => {
-                            if let Some(p) = data.as_bool() {
-                                notify(Update::Pause(p))
-                            }
-                        }
-                        _ => (),
-                    },
-                    Some("end-file") => match v["reason"].as_str() {
-                        Some("eof") => notify(Update::Ended),
-                        Some("error") => notify(Update::Error),
-                        _ => (),
-                    },
-                    _ => (),
+                if let Ok(message) = serde_json::from_str::<Value>(&line)
+                    && let Some(update) = decoder.decode(&message)
+                {
+                    notify(decoder.generation, update);
                 }
             }
-            notify(Update::Exited);
+            notify(decoder.generation, Update::Exited);
         });
-        for (n, key) in ["time-pos", "duration", "pause"].iter().enumerate() {
+        for (n, key) in [
+            "time-pos",
+            "duration",
+            "pause",
+            "paused-for-cache",
+            "seeking",
+        ]
+        .iter()
+        .enumerate()
+        {
             player.command(json!(["observe_property", n, key]))?;
         }
         Ok(player)
@@ -148,12 +209,25 @@ impl Player {
         writeln!(self.pipe, "{}", json!({"command":cmd})).context("mpv disconnected")
     }
     pub fn load(&mut self, url: &str, start: f64) -> Result<()> {
+        self.load_at(url, start, false)
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+    pub fn load_at(&mut self, url: &str, start: f64, paused: bool) -> Result<()> {
         if !start.is_finite() || start < 0. {
             bail!("Invalid playback position")
         }
-        let request = json!({"request_id":1,"command":["loadfile",url,"replace",-1,{"start":start.to_string()}]});
+        self.generation += 1;
+        if paused {
+            self.pause(true)?
+        }
+        let request = json!({"request_id":self.generation,"command":["loadfile",url,"replace",-1,{"start":start.to_string()}]});
         writeln!(self.pipe, "{request}").context("mpv disconnected")?;
-        self.pause(false)
+        if !paused {
+            self.pause(false)?
+        }
+        Ok(())
     }
     /// Keep a single successor in mpv. On EOF it opens this stream itself.
     pub fn prefetch(&mut self, url: Option<&str>) -> Result<()> {
@@ -188,6 +262,73 @@ impl Drop for Player {
 mod tests {
     use super::*;
     #[test]
+    fn old_stream_events_cannot_advance_replacement_and_stalls_overlap() {
+        let mut d = Decoder::default();
+        for entry in [1, 2] {
+            d.decode(
+                &json!({"request_id":entry,"error":"success","data":{"playlist_entry_id":entry}}),
+            );
+            assert!(
+                d.decode(&json!({"event":"end-file","reason":"eof","playlist_entry_id":1}))
+                    .is_none()
+            );
+            assert!(matches!(
+                d.decode(&json!({"event":"start-file","playlist_entry_id":entry})),
+                Some(Update::Buffering(true))
+            ));
+        }
+        let change = |name, data| json!({"event":"property-change","name":name,"data":data});
+        assert!(matches!(
+            d.decode(&change("seeking", true)),
+            Some(Update::Buffering(true))
+        ));
+        assert!(d.decode(&change("paused-for-cache", true)).is_none());
+        assert!(d.decode(&change("seeking", false)).is_none());
+        assert!(matches!(
+            d.decode(&change("paused-for-cache", false)),
+            Some(Update::Buffering(false))
+        ));
+        let end = json!({"event":"end-file","playlist_entry_id":2,"reason":"eof"});
+        assert!(matches!(d.decode(&end), Some(Update::Ended)));
+        assert!(d.decode(&end).is_none());
+    }
+    #[test]
+    #[ignore = "requires mpv"]
+    fn replacing_an_opening_track_can_hold_the_successor_paused() -> Result<()> {
+        let (send, recv) = std::sync::mpsc::channel();
+        let mut player = Player::with_path_scoped("", "null", move |generation, update| {
+            let _ = send.send((generation, update));
+        })?;
+        player.load("av://lavfi:sine=frequency=300:duration=2", 0.)?;
+        player.load_at("av://lavfi:sine=frequency=400:duration=2", 0., true)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        let mut loaded = false;
+        let mut ready = false;
+        loop {
+            let (generation, update) =
+                recv.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))?;
+            if generation != player.generation() {
+                continue;
+            }
+            match update {
+                Update::Loaded => loaded = true,
+                Update::Buffering(false) if loaded && !ready => {
+                    ready = true;
+                    player.pause(false)?;
+                }
+                Update::Position(pos) if pos > 0.1 => {
+                    assert!(ready);
+                    return Ok(());
+                }
+                Update::Ended | Update::Error | Update::Exited => {
+                    bail!("Replacement unexpectedly ended")
+                }
+                _ => (),
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires mpv"]
     fn playback() -> Result<()> {
         let (send, recv) = std::sync::mpsc::channel();
@@ -207,7 +348,9 @@ mod tests {
                 Update::Position(pos) if pos > 0. => playing = true,
                 Update::Ended => {
                     ended += 1;
-                    if ended == 2 {
+                    if ended == 1 {
+                        p.prefetch(Some("av://lavfi:sine=frequency=900:duration=1"))?;
+                    } else if ended == 3 {
                         break;
                     }
                 }

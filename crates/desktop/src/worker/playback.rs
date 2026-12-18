@@ -1,0 +1,477 @@
+use super::*;
+
+const MAX_SKIPS: u8 = 3;
+const EARLY_FAILURE: Duration = Duration::from_secs(20);
+
+#[derive(Default)]
+pub(super) struct Attempt {
+    started: Option<Instant>,
+    backward: bool,
+    retried: bool,
+    skipped: u8,
+}
+
+impl Attempt {
+    fn start(backward: bool) -> Self {
+        Self {
+            started: Some(Instant::now()),
+            backward,
+            ..Default::default()
+        }
+    }
+
+    fn loaded(&mut self) {
+        self.started = None;
+        self.skipped = 0;
+        self.backward = false;
+    }
+
+    // Only skip a track that never started playing. A slow connection, a
+    // mid-track interruption, or a broken player must not consume the queue.
+    fn failed_early(&self) -> bool {
+        self.started.is_some_and(|at| at.elapsed() <= EARLY_FAILURE)
+    }
+}
+
+impl State {
+    fn rows(&self, slots: Vec<&Occurrence>) -> Result<Vec<Item>> {
+        let mut available = self
+            .db
+            .tracks(slots.iter().map(|s| &s.id))?
+            .into_iter()
+            .peekable();
+        Ok(slots
+            .into_iter()
+            .map(|s| {
+                let mut item = if let Some(song) = available.next_if(|song| song.id == s.id) {
+                    Item::from(song)
+                } else {
+                    Item {
+                        id: s.id.clone(),
+                        title: "Unavailable song".into(),
+                        unavailable: true,
+                        ..Default::default()
+                    }
+                };
+                item.key = s.key;
+                item
+            })
+            .collect())
+    }
+
+    pub(super) fn manual_page(&self, start: usize) -> Result<Vec<Item>> {
+        self.rows(self.queue.manual().iter().skip(start).take(PAGE).collect())
+    }
+
+    pub(super) fn transport(&mut self) -> Result<()> {
+        if self
+            .manual_keys
+            .iter()
+            .copied()
+            .ne(self.queue.manual().iter().map(|o| o.key))
+        {
+            self.manual_keys = self.queue.manual().iter().map(|o| o.key).collect();
+        }
+        self.emit(Event::Transport(Box::new(Transport {
+            now: self.rows(self.queue.current.iter().collect())?.pop(),
+            manual: self.manual_page(0)?,
+            manual_keys: self.manual_keys.clone(),
+            source_name: self.queue.source_name.clone(),
+            has_more: self.queue.window.as_ref().is_some_and(|w| w.has_more)
+                || self.queue.upcoming().nth(PAGE).is_some(),
+            buffering: self.buffering,
+            recovering: self.recovering,
+            upcoming: self.rows(self.queue.upcoming().take(PAGE).collect())?,
+            shuffled: self.queue.shuffled,
+            playing: self.playing,
+            volume: self.volume,
+            muted: self.muted,
+            position: self.position,
+        })));
+        Ok(())
+    }
+    pub(super) fn prefetch(&mut self) -> Result<()> {
+        if self.player.is_none() || self.queue.current.is_none() {
+            return Ok(());
+        }
+        let next = self
+            .queue
+            .manual()
+            .front()
+            .or_else(|| self.queue.upcoming().next());
+        let key = next.map(|i| i.key);
+        if key != self.prefetched {
+            let url = next.map(|i| self.client()?.stream(&i.id)).transpose()?;
+            if let Some(p) = &mut self.player {
+                p.prefetch(url.as_deref())?
+            }
+            self.prefetched = key;
+        }
+        Ok(())
+    }
+    pub(super) fn restart_player(&mut self) -> Result<()> {
+        if self.player.take().is_some() {
+            self.session += 1;
+            self.attempt = Default::default();
+            self.begin(!self.playing)?;
+            self.transport()?;
+        }
+        Ok(())
+    }
+    fn begin(&mut self, paused: bool) -> Result<()> {
+        self.attempt.retried = false;
+        self.recovering = false;
+        let replacing = self.player.is_some();
+        if let Err(error) = self.play(paused) {
+            if replacing {
+                // A disconnected pipe can surface before the asynchronous
+                // exit event. Retry the requested occurrence in a new player.
+                self.playing = !paused;
+                return self.recover(false);
+            }
+            self.playing = false;
+            self.buffering = false;
+            self.player = None;
+            self.transport()?;
+            return Err(error);
+        }
+        Ok(())
+    }
+    fn play(&mut self, paused: bool) -> Result<()> {
+        self.prefetched = None;
+        let Some(current) = &self.queue.current else {
+            self.player = None;
+            self.playing = false;
+            self.buffering = false;
+            return Ok(());
+        };
+        let url = self.client()?.stream(&current.id)?;
+        if self.player.is_none() {
+            self.session += 1;
+            let tx = self.tx.clone();
+            let generation = self.session;
+            let audio = std::env::var("MUSWAG_AUDIO_DEVICE")
+                .unwrap_or_else(|_| self.prefs.audio_device.clone());
+            self.player = Some(Player::with_path_scoped(
+                self.engine
+                    .as_ref()
+                    .context("Open Playback engine to check mpv")?
+                    .path
+                    .to_str()
+                    .context("Invalid mpv path")?,
+                &audio,
+                move |load, update| {
+                    let _ = tx.try_send(Request::Playback(generation, load, update));
+                },
+            )?);
+        }
+        let player = self.player.as_mut().unwrap();
+        player.volume(self.volume, self.muted)?;
+        player.load_at(&url, self.position, paused)?;
+        self.playing = !paused;
+        self.buffering = true;
+        self.prefetch()
+    }
+
+    /// Retry this same occurrence once, including its seek position and pause
+    /// state. Duplicate end-file / exit events are filtered by session.
+    fn recover(&mut self, stream_error: bool) -> Result<()> {
+        self.player = None;
+        self.session += 1;
+        let failed_twice = self.attempt.retried;
+        if !failed_twice && self.queue.current.is_some() {
+            self.attempt.retried = true;
+            self.recovering = true;
+            if self.play(!self.playing).is_ok() {
+                return self.transport();
+            }
+        }
+        self.player = None;
+        if failed_twice && stream_error && self.playing && self.attempt.failed_early() {
+            if let Some(item) = &self.queue.current {
+                self.emit(Event::Unplayable(item.id.clone(), true));
+            }
+            let skip = self.attempt.skipped < MAX_SKIPS
+                && if self.attempt.backward {
+                    self.queue.previous()
+                } else {
+                    self.queue.advance()
+                };
+            if skip {
+                self.attempt.skipped += 1;
+                self.attempt.started = Some(Instant::now());
+                self.position = 0.;
+                self.refresh_source(false)?;
+                self.persist()?;
+                self.begin(false)?;
+                return self.transport();
+            }
+        }
+        self.buffering = false;
+        self.playing = false;
+        self.recovering = false;
+        self.transport()?;
+        bail!("Playback failed after retrying. Check mpv and your server connection")
+    }
+    pub(super) fn playback(&mut self, u: Update) -> Result<()> {
+        match u {
+            Update::Position(pos) => {
+                self.position = pos;
+                if self.last_save.elapsed() > Duration::from_secs(3) {
+                    self.db.save("position", &pos)?;
+                    self.last_save = Instant::now();
+                }
+            }
+            Update::Pause(p) => self.playing = !p && self.queue.current.is_some(),
+            Update::Loaded => {
+                self.attempt.loaded();
+                self.recovering = false;
+                if let Some(item) = &self.queue.current {
+                    self.emit(Event::Unplayable(item.id.clone(), false));
+                }
+            }
+            Update::Buffering(value) => self.buffering = value,
+            Update::Ended => {
+                if !self.queue.advance() {
+                    self.player = None;
+                    self.playing = false;
+                    self.buffering = false;
+                    self.position = 0.;
+                    self.persist()?;
+                    return self.transport();
+                }
+                self.attempt = Attempt::start(false);
+                self.refresh_source(false)?;
+                self.position = 0.;
+                let next = self.queue.current.as_ref().map(|o| o.key);
+                if next.is_some() && next == self.prefetched.take() {
+                    self.playing = true;
+                    self.attempt.retried = false;
+                    self.recovering = false;
+                    self.buffering = true;
+                    self.prefetch()?;
+                } else {
+                    self.begin(false)?
+                }
+                self.persist()?;
+                return self.transport();
+            }
+            Update::Exited | Update::Error => return self.recover(matches!(u, Update::Error)),
+            _ => (),
+        }
+        self.emit(Event::Player(u));
+        Ok(())
+    }
+    pub(super) fn control(&mut self, c: Control) -> Result<()> {
+        use Control::*;
+        let paused = matches!(c, Next | Previous) && self.queue.current.is_some() && !self.playing;
+        let mut load = false;
+        let mut backward = false;
+        match c {
+            Start(v, index) => {
+                self.start_source(v, index)?;
+                load = true;
+            }
+            Toggle => {
+                if self.queue.current.is_none() {
+                    if !self.queue.advance() {
+                        return Ok(());
+                    }
+                    load = true
+                } else if let Some(p) = &mut self.player {
+                    p.pause(self.playing)?;
+                    self.playing = !self.playing;
+                    self.emit(Event::Player(Update::Pause(!self.playing)));
+                    return Ok(());
+                } else {
+                    self.attempt = Default::default();
+                    self.begin(false)?;
+                    return self.transport();
+                }
+            }
+            Next => {
+                if !self.queue.advance() {
+                    return Ok(());
+                }
+                load = true
+            }
+            Previous => {
+                if self.queue.current.is_none() {
+                    return Ok(());
+                }
+                if self.position > 5. || !self.queue.previous() {
+                    return self.control(Seek(0.));
+                }
+                backward = true;
+                load = true
+            }
+            Select(key) => {
+                if self
+                    .queue
+                    .current
+                    .as_ref()
+                    .is_some_and(|item| item.key == key)
+                {
+                    self.control(Seek(0.))?;
+                    if !self.playing {
+                        return self.control(Toggle);
+                    }
+                    return Ok(());
+                }
+                if !self.queue.select(key) {
+                    return Ok(());
+                }
+                load = true
+            }
+            Seek(seconds) => {
+                if let Some(p) = &mut self.player {
+                    p.seek(seconds)?
+                }
+                self.position = seconds;
+                self.db.save("position", &seconds)?;
+                self.last_save = Instant::now();
+                self.emit(Event::Player(Update::Position(seconds)));
+                return Ok(());
+            }
+            Volume(n, muted) => {
+                self.volume = n;
+                self.muted = muted;
+                if let Some(p) = &mut self.player {
+                    p.volume(n, muted)?
+                }
+                self.db.save("volume", &(n, muted))?;
+                self.emit(Event::Volume(n, muted));
+                return Ok(());
+            }
+            Enqueue(ids, before) => self.queue.insert_before(ids, before),
+            Remove(keys) => self.queue.remove_queued(&keys),
+            Move(keys, before) => self.queue.move_queued(&keys, before),
+            Shuffle(on) => self.shuffle_source(on)?,
+            Clear => {
+                self.queue.clear();
+                self.shuffled_source = None;
+                self.emit(Event::ClearUnplayable);
+                load = true;
+            }
+        }
+        if load {
+            self.attempt = Attempt::start(backward);
+            self.position = 0.;
+            self.refresh_source(false)?;
+            self.begin(paused)?;
+        } else if self.prefetch().is_err() {
+            self.persist()?;
+            return self.recover(false);
+        }
+        self.persist()?;
+        self.transport()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::state;
+    use super::*;
+
+    #[test]
+    fn large_queue_resolves_pages_and_selections_by_occurrence() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut s, events) = state(dir.path())?;
+        let songs = (0..301)
+            .map(|i| Record {
+                id: i.to_string(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        let mut ids = songs.iter().map(|song| song.id.clone()).collect::<Vec<_>>();
+        ids[200] = "missing".into();
+        s.db.replace(&Snapshot {
+            songs,
+            ..Default::default()
+        })?;
+        s.control(Control::Enqueue(ids, None))?;
+        let Event::Transport(t) = events.try_recv()? else {
+            panic!()
+        };
+        assert_eq!(t.manual.len(), PAGE);
+        assert_eq!(t.manual_keys.len(), 301);
+        let keys = t.manual_keys;
+        s.handle(Request::ManualPage(keys.clone(), 200))?;
+        let Event::ManualPage(_, _, page) = events.try_recv()? else {
+            panic!()
+        };
+        assert!(page[0].unavailable);
+        assert_eq!((page[1].key, page[1].id.as_str()), (keys[201], "201"));
+        s.handle(Request::DuplicateQueued(vec![keys[300], keys[201]], None))?;
+        let Event::Transport(t) = events.try_recv()? else {
+            panic!()
+        };
+        assert_eq!(t.manual_keys.len(), 303);
+        assert_eq!(s.queue.selected_ids(&t.manual_keys[301..]), ["201", "300"]);
+        s.handle(Request::ManualPage(keys, 200))?;
+        assert!(events.try_recv().is_err());
+        s.control(Control::Clear)?;
+        assert!(s.db.load_queue()?.manual().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn retries_do_not_skip_slow_or_already_playing_streams() {
+        let mut a = Attempt::start(true);
+        assert!(a.failed_early());
+        a.started = Some(Instant::now() - EARLY_FAILURE - Duration::from_secs(1));
+        assert!(!a.failed_early());
+        a.started = Some(Instant::now());
+        a.retried = true;
+        a.loaded();
+        assert!(!a.failed_early() && !a.backward && a.retried);
+    }
+
+    #[test]
+    #[ignore = "requires mpv"]
+    fn failed_stream_retries_once_then_skips_only_three_tracks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut s, events) = state(dir.path())?;
+        let (tx, rx) = unbounded();
+        s.tx = tx;
+        let port = std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .port();
+        let auth = Credentials::new(&format!("http://127.0.0.1:{port}"), "fixture", "fixture")?;
+        s.client = Some(Client::new(auth)?);
+        s.engine = Some(engine::discover("", "")?);
+        s.prefs.audio_device = "null".into();
+        s.control(Control::Enqueue(
+            (0..6).map(|i| i.to_string()).collect(),
+            None,
+        ))?;
+        s.control(Control::Toggle)?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            ensure!(Instant::now() < deadline, "mpv test timed out");
+            if let Ok(request) = rx.try_recv() {
+                if let Err(error) = s.handle(request) {
+                    assert!(error.to_string().contains("failed after retrying"));
+                    break;
+                }
+            } else {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let mut retries = Vec::new();
+        let mut failures = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            match event {
+                Event::Transport(t) if t.recovering => retries.push(t.now.unwrap().id),
+                Event::Unplayable(id, true) => failures.push(id),
+                _ => (),
+            }
+        }
+        assert_eq!(retries, ["0", "1", "2", "3"]);
+        assert_eq!(failures, retries);
+        assert_eq!(s.queue.current.as_ref().unwrap().id, "3");
+        assert_eq!(s.queue.manual().len(), 2);
+        assert!(!s.playing && !s.buffering && !s.recovering);
+        Ok(())
+    }
+}

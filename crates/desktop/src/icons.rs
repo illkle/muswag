@@ -35,6 +35,23 @@ pub enum Icon {
     SpeakerLowFill,
     SpeakerXFill,
     QueueFill,
+    GearSix,
+    Waveform,
+    SignOut,
+    CircleHalf,
+    Package,
+    Sun,
+    Laptop,
+    Moon,
+    FolderOpen,
+    WarningCircle,
+    CheckCircle,
+    Copy,
+    ArrowSquareOut,
+    ArrowCounterClockwise,
+    PencilSimple,
+    Trash,
+    Check,
 }
 
 pub struct Icons<I> {
