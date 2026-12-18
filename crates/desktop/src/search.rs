@@ -99,3 +99,63 @@ impl<I> Model<I> {
         true
     }
 }
+
+// The search thread owns its connection and index. Only the newest pending
+// query matters when a fast typist gets ahead of a large catalog scan.
+use async_channel::Sender;
+use muswag_library::{Library, Playlist};
+use std::sync::Arc;
+
+type Query = (String, Arc<[Playlist]>);
+
+#[derive(Default)]
+pub(super) struct SearchWorker {
+    revision: u64,
+    queries: Option<Sender<Query>>,
+}
+impl SearchWorker {
+    pub fn invalidate(&mut self) {
+        self.revision += 1;
+        self.queries = None;
+    }
+
+    pub fn request(
+        &mut self,
+        db: &Library,
+        replies: &Sender<Request>,
+        query: Option<Query>,
+    ) -> anyhow::Result<()> {
+        if self.queries.is_none() {
+            let mut reader = db.search_reader()?;
+            let (send, receive) = async_channel::bounded::<Query>(1);
+            let revision = self.revision;
+            let tx = replies.downgrade();
+            std::thread::Builder::new()
+                .name("library-search".into())
+                .spawn(move || {
+                    reader.prepare_search();
+                    while let Ok((text, playlists)) = receive.recv_blocking() {
+                        let result = reader.search_with_playlists(&text, &playlists);
+                        if !receive.is_empty() {
+                            continue;
+                        }
+                        let Some(tx) = tx.upgrade() else { break };
+                        let _ = tx.try_send(Request::Searched(revision, text, playlists, result));
+                    }
+                })?;
+            self.queries = Some(send);
+        }
+        if let Some(q) = query {
+            self.queries
+                .as_ref()
+                .unwrap()
+                .force_send(q)
+                .map_err(|_| anyhow::anyhow!("Search stopped"))?;
+        }
+        Ok(())
+    }
+
+    pub fn current(&self, revision: u64) -> bool {
+        self.revision == revision
+    }
+}

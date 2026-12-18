@@ -39,3 +39,20 @@ pub fn color(c: u32) -> u32 {
 pub fn rgb(c: u32) -> gpui::Rgba {
     gpui::rgb(color(c))
 }
+
+thread_local! {static ZOOM:Cell<f32>=const{Cell::new(1.)};}
+pub fn zoom() -> f32 {
+    ZOOM.get()
+}
+pub fn set_zoom(steps: i8, w: &mut gpui::Window, queue: bool) {
+    // At small widths reserve room for the transport and both sidebars.
+    let minimum = NAV + if queue { QUEUE } else { 0. } + 356.;
+    let factor = (1. + steps.clamp(-3, 5) as f32 * 0.1)
+        .min(f32::from(w.viewport_size().width) / minimum)
+        .max(0.7);
+    ZOOM.set(factor);
+    let rem = gpui::px(16. * factor);
+    if w.rem_size() != rem {
+        w.set_rem_size(rem);
+    }
+}

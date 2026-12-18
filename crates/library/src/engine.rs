@@ -1,5 +1,7 @@
 //! mpv discovery runs on a worker. Playback uses the exact executable we checked.
+mod install;
 use anyhow::{Context, Result, bail, ensure};
+pub use install::{Installers, Manager};
 use std::{
     env,
     io::Read,

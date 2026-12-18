@@ -2,7 +2,7 @@ use super::*;
 use gpui::Focusable;
 use gpui::{Entity, KeyDownEvent, MouseButton};
 use gpui_kit::base::{
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{Input, InputAccessibility, InputEvent, InputState, Textarea, TextareaState},
     slider::{Slider, SliderEvent, SliderIndicator, SliderState, SliderTrack},
 };
 
@@ -23,11 +23,19 @@ impl Widgets {
     }
 
     pub fn new(w: &mut Window, cx: &mut Ctx) -> Self {
-        let search = cx.new(|cx| InputState::new(w, cx).placeholder("Search"));
+        let search = cx.new(|cx| {
+            let mut field = InputState::new(w, cx).placeholder("Search");
+            field.set_accessibility(
+                InputAccessibility::new(Some(gpui::Role::SearchInput))
+                    .with_label(Some("Search music".into())),
+            );
+            field
+        });
         cx.subscribe(&search, |s, field, event: &InputEvent, cx| {
             match event {
                 InputEvent::Change => s.m.search_changed(field.read(cx).value().to_string()),
                 InputEvent::Focus => s.m.search.focused = true,
+                InputEvent::Blur => s.m.search.focused = false,
                 _ => return,
             }
             cx.notify();
@@ -83,13 +91,17 @@ impl Music {
             ui.dialog = m.dialog;
             ui.fields.clear();
             ui.description = None;
-            for (i, (_, initial)) in m.form.fields.iter().enumerate() {
+            for (i, (name, initial)) in m.form.fields.iter().enumerate() {
                 if i == 1 && matches!(m.dialog, Some(Dialog::Create | Dialog::Edit)) {
                     let description = cx.new(|cx| {
-                        TextareaState::new(w, cx)
+                        let mut field = TextareaState::new(w, cx)
                             .rows(3)
                             .placeholder("Optional")
-                            .default_value(initial.clone())
+                            .default_value(initial.clone());
+                        field.set_accessibility(
+                            InputAccessibility::new(None).with_label(Some((*name).into())),
+                        );
+                        field
                     });
                     cx.subscribe(&description, |s, field, event: &InputEvent, cx| {
                         if matches!(event, InputEvent::Change)
@@ -104,7 +116,8 @@ impl Music {
                     continue;
                 }
                 let field = cx.new(|cx| {
-                    InputState::new(w, cx)
+                    let secret = i == 2 && m.dialog == Some(Dialog::Login);
+                    let mut field = InputState::new(w, cx)
                         .default_value(initial.clone())
                         .placeholder(if i == 0 && m.dialog == Some(Dialog::Login) {
                             "music.example.com"
@@ -113,7 +126,13 @@ impl Music {
                         } else {
                             ""
                         })
-                        .masked(i == 2 && m.dialog == Some(Dialog::Login))
+                        .masked(secret);
+                    field.set_accessibility(
+                        InputAccessibility::new(secret.then_some(gpui::Role::PasswordInput))
+                            .with_label(Some((*name).into()))
+                            .with_value_exposed(!secret),
+                    );
+                    field
                 });
                 cx.subscribe(&field, move |s, field, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change)
@@ -132,6 +151,8 @@ impl Music {
             }
             if let Some(first) = ui.fields.get(m.form.focus) {
                 first.update(cx, |field, cx| field.focus(w, cx));
+            } else if m.dialog.is_some() {
+                self.modal_focus.focus(w, cx)
             } else {
                 self.focus.focus(w, cx)
             }
@@ -184,27 +205,40 @@ impl Music {
             cx.stop_propagation();
             return;
         }
+        // Tab and activation of focused controls belong to GPUI Kit.
+        if key == "tab"
+            || (matches!(key, "enter" | " ")
+                && !cmd
+                && !self.focus.is_focused(w)
+                && !self.modal_focus.is_focused(w)
+                && !self.m.search.focused
+                && !self
+                    .ui
+                    .fields
+                    .iter()
+                    .any(|f| f.focus_handle(cx).is_focused(w)))
+        {
+            return;
+        }
         if let Some(dialog) = self.m.dialog {
             match key {
-                "tab" if !self.ui.fields.is_empty() => {
-                    if let Some(desc) = &self.ui.description {
-                        if desc.focus_handle(cx).is_focused(w) {
-                            self.ui.fields[0].update(cx, |v, cx| v.focus(w, cx));
-                        } else {
-                            desc.update(cx, |v, cx| v.focus(w, cx));
-                        }
-                        cx.stop_propagation();
-                        return;
+                "down" | "up"
+                    if matches!(
+                        dialog,
+                        Dialog::TrackMenu(..)
+                            | Dialog::SidebarMenu(..)
+                            | Dialog::Settings
+                            | Dialog::AlbumMenu
+                    ) =>
+                {
+                    if key == "down" {
+                        w.focus_next(cx);
+                    } else {
+                        w.focus_prev(cx);
                     }
-                    let n = self.ui.fields.len();
-                    let i = self
-                        .ui
-                        .fields
-                        .iter()
-                        .position(|f| f.focus_handle(cx).is_focused(w))
-                        .unwrap_or(0);
-                    self.ui.fields[(i + if k.modifiers.shift { n - 1 } else { 1 }) % n]
-                        .update(cx, |f, cx| f.focus(w, cx));
+                    if !self.modal_focus.contains_focused(w, cx) {
+                        self.modal_focus.focus(w, cx);
+                    }
                 }
                 "escape" => self.m.act(A::Cancel),
                 "enter"
@@ -219,7 +253,11 @@ impl Music {
                 "enter"
                     if !matches!(
                         dialog,
-                        Dialog::Logout | Dialog::Delete | Dialog::Settings | Dialog::TrackMenu(..)
+                        Dialog::Logout
+                            | Dialog::Delete
+                            | Dialog::Settings
+                            | Dialog::TrackMenu(..)
+                            | Dialog::SidebarMenu(..)
                     ) =>
                 {
                     self.action(A::Submit, w, cx)
@@ -229,7 +267,22 @@ impl Music {
         } else if self.m.search.focused && !matches!(key, "up" | "down" | "enter" | "escape") {
             // Let GPUI Kit own editing, including Cmd+A, paste and composition.
             return;
-        } else if !self.m.key(key, k.modifiers.shift, cmd) {
+        } else if !self.m.search.focused
+            && (key == "contextmenu" || (key == "f10" && k.modifiers.shift))
+        {
+            self.keyboard_menu(w, cx);
+        } else if !(self.m.prefs.queue_open
+            && !self.m.search.focused
+            && self.queue_key(key, k.modifiers.shift, cmd)
+            || self.album_key(key, k.modifiers.shift, cmd)
+            || self.m.key_in_view(
+                key,
+                k.modifiers.shift,
+                cmd,
+                self.first_visible(),
+                ((logical(w.viewport_size().height) - TOP - PLAYER) / ROW - 1.).max(1.) as usize,
+            ))
+        {
             return;
         }
         if let Some(i) = self.m.search.cursor {

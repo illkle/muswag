@@ -22,7 +22,7 @@ impl Library {
         )?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 2, "This library requires a newer Muswag");
+        ensure!(version <= 3, "This library requires a newer Muswag");
         if version == 0 {
             tx.execute_batch(SCHEMA)?;
             if let Some(path) = legacy
@@ -45,6 +45,10 @@ impl Library {
             tx.execute_batch(include_str!("indexes.sql"))?;
             tx.pragma_update(None, "user_version", 2)?;
         }
+        if version < 3 {
+            tx.execute_batch("CREATE INDEX IF NOT EXISTS credit_song_lookup ON credits(song);")?;
+            tx.pragma_update(None, "user_version", 3)?;
+        }
         tx.commit()?;
         Ok(Self {
             db,
@@ -58,6 +62,10 @@ impl Library {
     pub fn login(&mut self, auth: &Credentials) -> Result<()> {
         let tx = self.db.transaction()?;
         if read_auth(&tx)?.is_some_and(|a| a.url != auth.url || a.username != auth.username) {
+            ensure!(
+                crate::catalog::pending(&tx)?.is_empty(),
+                "Resolve pending playlist edits before changing accounts"
+            );
             clear(&tx)?;
             self.search_keys = Default::default();
         }
@@ -66,7 +74,14 @@ impl Library {
         Ok(())
     }
     pub fn logout(&mut self) -> Result<()> {
+        self.logout_reviewed(&[])
+    }
+    pub fn logout_reviewed(&mut self, expected: &[crate::Change]) -> Result<()> {
         let tx = self.db.transaction()?;
+        ensure!(
+            crate::catalog::pending(&tx)? == expected,
+            "Review the latest playlist edits before signing out"
+        );
         clear(&tx)?;
         tx.execute("DELETE FROM credentials", [])?;
         self.search_keys = Default::default();
@@ -146,7 +161,7 @@ mod tests {
         assert_eq!(
             db.db
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))?,
-            2
+            3
         );
         assert!(
             db.db
@@ -158,6 +173,8 @@ mod tests {
                 .prepare("SELECT 1 FROM songs INDEXED BY song_artist_lookup WHERE artist='artist'")?
                 .exists([])?
         );
+        db.db
+            .prepare("SELECT song FROM credits INDEXED BY credit_song_lookup WHERE song='s'")?;
         drop(db);
         Library::open(dir.path(), None)?;
         Ok(())

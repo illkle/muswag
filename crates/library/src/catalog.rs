@@ -1,5 +1,5 @@
 use crate::{
-    Change, Library, Playlist, Snapshot,
+    Change, Library, Playlist,
     api::text,
     songs::{song, sort_key},
 };
@@ -28,6 +28,34 @@ pub struct Record {
     pub disc: Option<usize>,
     pub count: usize,
 }
+// Keep the sortable date at the precision the server actually supplied.
+// An original date can refine the release, but must never override a reissue.
+fn release_date(v: &Value) -> String {
+    fn parts(date: &Value) -> Option<(u64, Option<u64>, Option<u64>)> {
+        let year = text(date, "year").parse().ok().filter(|y| *y > 0)?;
+        let month = date["month"].as_u64().filter(|m| (1..=12).contains(m));
+        let day = month.and_then(|_| date["day"].as_u64().filter(|d| (1..=31).contains(d)));
+        Some((year, month, day))
+    }
+    let release = parts(&v["releaseDate"]);
+    let original = parts(&v["originalReleaseDate"]);
+    let Some((year, mut month, mut day)) = release.or(original) else {
+        let year = text(v, "year");
+        return if year == "0" { String::new() } else { year };
+    };
+    if let Some((y, m, d)) = original
+        && year == y
+        && (month.is_none() || month == m)
+    {
+        month = month.or(m);
+        day = day.or(d);
+    }
+    match (month, day) {
+        (Some(m), Some(d)) => format!("{year}-{m:02}-{d:02}"),
+        (Some(m), None) => format!("{year}-{m:02}"),
+        _ => year.to_string(),
+    }
+}
 impl Record {
     pub(crate) fn parse(v: &Value) -> Result<Self> {
         let id = text(v, "id");
@@ -53,18 +81,7 @@ impl Record {
             } else {
                 text(v, "artist")
             };
-        let date = &v["originalReleaseDate"];
-        let mut release = text(date, "year");
-        if release.is_empty() {
-            release = text(v, "year");
-        }
-        for key in ["month", "day"] {
-            if let Some(n) = date[key].as_u64() {
-                release.push_str(&format!("-{n:02}"))
-            } else {
-                break;
-            }
-        }
+        let release = release_date(v);
         let number = |k: &str| v[k].as_u64().map(|n| n as usize);
         Ok(Self {
             id,
@@ -109,16 +126,21 @@ fn values<T: serde::de::DeserializeOwned>(db: &Connection, sql: &str) -> Result<
         .map(|v| Ok(serde_json::from_str(&v?)?))
         .collect()
 }
-fn replace_playlists(db: &Connection, playlists: &[Playlist]) -> Result<()> {
-    db.execute("DELETE FROM playlists", [])?;
-    let mut add = db.prepare("INSERT INTO playlists VALUES (?,?)")?;
+pub(crate) fn pending(db: &Connection) -> Result<Vec<Change>> {
+    values(db, "SELECT data FROM edits ORDER BY rowid")
+}
+pub(crate) fn replace_playlists(db: &Connection, playlists: &[Playlist]) -> Result<()> {
+    let ids = playlists.iter().map(|p| &p.id).collect::<Vec<_>>();
+    db.execute(
+        "DELETE FROM playlists WHERE id NOT IN (SELECT value FROM json_each(?))",
+        [serde_json::to_string(&ids)?],
+    )?;
+    let mut add = db.prepare("INSERT INTO playlists VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data WHERE data<>excluded.data")?;
     for p in playlists {
         add.execute(params![p.id, serde_json::to_string(p)?])?;
     }
     Ok(())
 }
-// Removing songs one by one would scan credits for every cascading
-// delete. Both callers replace the entire catalog in a transaction.
 pub(crate) fn clear_catalog(db: &Connection) -> Result<()> {
     db.execute_batch(
         "DELETE FROM credits; DELETE FROM songs; DELETE FROM albums; DELETE FROM artists;",
@@ -135,59 +157,10 @@ pub struct PlaylistLayout {
 }
 
 impl Library {
-    /// A failed or partial download must not empty the offline library.
-    pub fn replace(&mut self, catalog: &Snapshot) -> Result<()> {
+    pub fn replace_playlists(&mut self, remote: &[Playlist]) -> Result<()> {
         let tx = self.db.transaction()?;
-        clear_catalog(&tx)?;
-        {
-            let mut add = tx.prepare("INSERT INTO songs VALUES(?,?,?,?,?,?,?,?,?)")?;
-            let mut credit = tx.prepare("INSERT OR IGNORE INTO credits VALUES(?,?)")?;
-            for s in &catalog.songs {
-                let num = |n: Option<usize>| n.map(|i| format!("{i:06}")).unwrap_or_default();
-                let album = format!(
-                    "{}\x01{}\x01{}\x01{}",
-                    sort_key(&s.album),
-                    s.album_id,
-                    num(s.disc),
-                    num(s.track)
-                );
-                let artist = format!("{}\x01{album}", sort_key(&s.artist));
-                add.execute(params![
-                    s.id,
-                    serde_json::to_string(s)?,
-                    s.album_id,
-                    s.artist_id,
-                    s.disc.map(|i| i as i64),
-                    s.track.map(|i| i as i64),
-                    sort_key(&s.title),
-                    artist,
-                    album
-                ])?;
-                for id in &s.credits {
-                    credit.execute(params![id, s.id])?;
-                }
-            }
-        }
-        {
-            let mut album = tx.prepare("INSERT INTO albums VALUES(?,?,?,?,?,?)")?;
-            for a in &catalog.albums {
-                album.execute(params![
-                    a.id,
-                    serde_json::to_string(a)?,
-                    a.artist_id,
-                    sort_key(&a.artist),
-                    a.release,
-                    a.added
-                ])?;
-            }
-            let mut artist = tx.prepare("INSERT OR REPLACE INTO artists VALUES(?,?,?)")?;
-            for a in &catalog.artists {
-                artist.execute(params![a.id, serde_json::to_string(a)?, sort_key(&a.title)])?;
-            }
-        }
-        replace_playlists(&tx, &catalog.playlists)?;
+        replace_playlists(&tx, remote)?;
         tx.commit()?;
-        self.search_keys = Default::default();
         Ok(())
     }
     pub fn albums(&self, order: &str, offset: usize, limit: usize) -> Result<(Vec<Record>, usize)> {
@@ -303,20 +276,14 @@ impl Library {
         Ok(items)
     }
     pub fn pending(&self) -> Result<Vec<Change>> {
-        values(&self.db, "SELECT data FROM edits ORDER BY rowid")
+        pending(&self.db)
     }
-    pub fn stage(&self, edit: &Change) -> Result<()> {
+    #[cfg(test)]
+    pub(crate) fn stage(&self, edit: &Change) -> Result<()> {
         self.db.execute(
             "INSERT OR REPLACE INTO edits VALUES(?,?)",
             params![edit.id(), serde_json::to_string(edit)?],
         )?;
-        Ok(())
-    }
-    pub fn resolve(&mut self, id: &str, remote: &[Playlist]) -> Result<()> {
-        let tx = self.db.transaction()?;
-        replace_playlists(&tx, remote)?;
-        tx.execute("DELETE FROM edits WHERE id=?", [id])?;
-        tx.commit()?;
         Ok(())
     }
 }
@@ -324,6 +291,18 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Snapshot;
+    #[test]
+    fn release_precision_respects_reissues() {
+        use serde_json::json;
+        let mut v = json!({"year":2000,"releaseDate":{"year":2002},"originalReleaseDate":{"year":2001,"month":6,"day":3}});
+        assert_eq!(release_date(&v), "2002");
+        v["releaseDate"]["year"] = json!(2001);
+        assert_eq!(release_date(&v), "2001-06-03");
+        v["releaseDate"]["month"] = json!(5);
+        assert_eq!(release_date(&v), "2001-05");
+        assert_eq!(release_date(&json!({"year":1999})), "1999");
+    }
     #[test]
     fn artist_combines_album_track_and_guest_matches_once_in_release_order() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -421,7 +400,7 @@ mod tests {
         let mut db = Library::open(root.path(), None)?;
         assert_eq!(db.playlists()?, [local]);
         assert!(db.pending()?[0].attempted);
-        db.resolve("a", &data.playlists)?;
+        db.review_edit(&db.pending()?[0], false)?;
         assert!(db.pending()?.is_empty());
         assert_eq!(db.playlists()?, data.playlists);
         Ok(())

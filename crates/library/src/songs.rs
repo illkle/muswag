@@ -145,6 +145,20 @@ impl Library {
         Ok(ids)
     }
 
+    /// Locate the exact occurrence after a catalog refresh, including tied sort keys.
+    pub fn song_offset(&self, order: SongOrder, id: &str) -> Result<Option<usize>> {
+        let column = order.column();
+        let op = if order.descending { ">" } else { "<" };
+        let sql = format!(
+            "SELECT (SELECT count(*) FROM songs WHERE ({column},id) {op} (anchor.{column},anchor.id))
+             FROM songs anchor WHERE anchor.id=?"
+        );
+        self.db
+            .prepare_cached(&sql)?
+            .query_row([id], |r| Ok(r.get::<_, u32>(0)? as usize))
+            .optional()
+    }
+
     pub fn song_position(&self, order: SongOrder, prefix: &str) -> Result<u32> {
         let mut boundary = sort_key(prefix);
         let op = if order.descending {
@@ -244,6 +258,7 @@ mod tests {
                 assert_eq!(page.total, Some(5));
                 assert_eq!(ids(page), expected[1..3]);
                 for (i, id) in expected.iter().enumerate() {
+                    assert_eq!(db.song_offset(order, id).unwrap(), Some(i));
                     let before = db
                         .song_page(order, FromSong::Before(id), 2, false)
                         .unwrap()

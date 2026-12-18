@@ -12,7 +12,7 @@ pub(super) enum Source {
     Rows(usize),
     Album(String),
     Track(String),
-    Queued(u64, String),
+    Queued(u64),
     Playlist(String),
 }
 #[derive(Clone)]
@@ -65,22 +65,20 @@ impl Music {
         cx: &mut Ctx,
     ) {
         let d = e.drag(cx);
-        let source = match &d.source {
-            Source::Rows(_) | Source::Track(_) => DropList::Playlist,
-            Source::Queued(..) => DropList::Queue,
-            Source::Playlist(id) if matches!(&self.m.view, View::Playlist {id: target,..} if id != target) => {
-                DropList::Playlist
+        let allow_playlist = match &d.source {
+            Source::Playlist(id) => {
+                matches!(&self.m.view, View::Playlist {id: target,..} if id != target)
             }
-            _ => return,
+            Source::Album(_) => false,
+            _ => true,
         };
-        self.list_drag = Some((d.generation, source));
+        self.list_drag = Some((d.generation, allow_playlist));
         cx.notify();
     }
 
     pub(super) fn drop_marker(&self, window: &Window, list: DropList) -> Option<Div> {
-        let (generation, source) = self.list_drag?;
-        if generation != self.m.generation || (list == DropList::Queue && source != DropList::Queue)
-        {
+        let (generation, allow_playlist) = self.list_drag?;
+        if generation != self.m.generation || (list == DropList::Playlist && !allow_playlist) {
             return None;
         }
         let (_, y) = self.drop_gap(window, list, true)?;
@@ -100,39 +98,55 @@ impl Music {
     }
 
     pub(super) fn drop_queue(&mut self, d: &Drag, w: &mut Window, cx: &mut Ctx) {
-        if let Source::Queued(key, _) = d.source {
-            if d.generation == self.m.generation
-                && let Some((gap, _)) = self.drop_gap(w, DropList::Queue, false)
-            {
-                self.m.act(A::MoveBefore(
-                    key,
-                    self.m.manual.get(gap).map(|item| item.key),
-                ));
-                cx.notify();
+        if d.generation != self.m.generation {
+            return;
+        }
+        let before = self
+            .drop_gap(w, DropList::Queue, false)
+            .and_then(|(i, _)| self.m.manual_keys.get(i).copied());
+        self.queue_drop(&d.source, before);
+        cx.notify();
+    }
+    fn queue_drop(&mut self, source: &Source, before: Option<u64>) {
+        match source {
+            Source::Queued(key) => {
+                let keys = self.queue_keys(*key);
+                if keys.len() == self.manual_selection(*key).len() {
+                    self.m.act(A::MoveQueued(keys, before));
+                } else {
+                    self.m.enqueue_queued_before(keys, before);
+                }
             }
-        } else {
-            self.drop_tracks(d, None, cx);
+            Source::Album(id) => self.m.drop_album_before(id.clone(), before),
+            Source::Track(id) => self.m.drop_song_before(id.clone(), before),
+            Source::Playlist(id) => self.m.enqueue_playlist_before(id, before),
+            Source::Rows(i) => {
+                if !self.m.selected.rows.contains(i) {
+                    self.m.selected.select(*i, false, false);
+                }
+                self.m.enqueue_before(before)
+            }
         }
     }
-
     pub(super) fn drop_tracks(&mut self, d: &Drag, playlist: Option<String>, cx: &mut Ctx) {
         if self.m.generation != d.generation {
             return;
         }
-        match &d.source {
-            Source::Album(id) => self.m.drop_album(id.clone(), playlist),
-            Source::Track(id) | Source::Queued(_, id) => self.m.drop_song(id.clone(), playlist),
-            Source::Playlist(id) => {
-                if playlist.is_none() {
-                    self.m.enqueue_playlist(id)
+        if let Some(target) = playlist {
+            match &d.source {
+                Source::Album(id) => self.m.drop_album(id.clone(), Some(target)),
+                Source::Track(id) => self.m.drop_song(id.clone(), Some(target)),
+                Source::Queued(k) => self.m.append_queued(self.queue_keys(*k), target),
+                Source::Playlist(_) => return,
+                Source::Rows(i) => {
+                    if !self.m.selected.rows.contains(i) {
+                        self.m.selected.select(*i, false, false);
+                    }
+                    self.m.act(A::Append(target));
                 }
             }
-            Source::Rows(i) => {
-                if !self.m.selected.rows.contains(i) {
-                    self.m.act(A::Select(*i, false, false));
-                }
-                self.m.act(playlist.map_or(A::Add, A::Append));
-            }
+        } else {
+            self.queue_drop(&d.source, None)
         }
         cx.notify();
     }
@@ -154,8 +168,8 @@ impl Music {
             let preceding = if self.m.now.is_some() { 2 } else { 0 };
             (
                 &self.queue_scroll,
-                (preceding + 1) as f32 * ROW,
-                self.m.manual.len(),
+                (preceding + usize::from(!self.m.manual_keys.is_empty())) as f32 * ROW,
+                self.m.manual_keys.len(),
                 0.,
             )
         } else {
@@ -201,9 +215,8 @@ impl Music {
                     }
                     s.m.act(A::MoveSongs(gap));
                 }
-                Source::Track(id) | Source::Queued(_, id) => {
-                    s.m.act(A::InsertSongs(gap, vec![id.clone()]))
-                }
+                Source::Queued(k) => s.m.insert_queued(s.queue_keys(*k), gap),
+                Source::Track(id) => s.m.act(A::InsertSongs(gap, vec![id.clone()])),
                 Source::Playlist(id) => {
                     if matches!(&s.m.view, View::Playlist {id: target,..} if id != target)
                         && let Some(p) = s.m.entries.iter().find(|p| &p.id == id)

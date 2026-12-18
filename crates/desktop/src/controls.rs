@@ -72,11 +72,4 @@ impl<I> Model<I> {
             ),
         ]
     }
-    pub fn queue_sections(&self) -> [(&'static str, &[Item]); 3] {
-        [
-            ("Now playing", self.now.as_slice()),
-            ("Next in queue", &self.manual),
-            ("Next from source", &self.upcoming),
-        ]
-    }
 }

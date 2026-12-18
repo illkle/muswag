@@ -53,19 +53,25 @@ fn ago(at: u64) -> String {
         _ => format!("{}d ago", seconds / 86400),
     }
 }
-fn install_command() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "brew install mpv"
-    } else if cfg!(windows) {
-        "winget install mpv-player.mpv-CI.MSVC"
-    } else {
-        "sudo apt install mpv"
-    }
-}
 impl Music {
     pub fn action(&mut self, a: A, w: &mut Window, cx: &mut Ctx) {
-        if matches!(self.m.dialog, Some(Dialog::TrackMenu(..))) {
+        if matches!(
+            self.m.dialog,
+            Some(Dialog::TrackMenu(..) | Dialog::SidebarMenu(..))
+        ) {
             self.m.dialog = None;
+        }
+        if matches!(
+            a,
+            A::Open(..)
+                | A::ShowQueue
+                | A::ClearQueue
+                | A::FocusSearch
+                | A::Back
+                | A::Forward
+                | A::RemoveQueued(_)
+        ) {
+            self.queue_selection.clear();
         }
         match a {
             A::Submit if self.m.dialog == Some(Dialog::Login) => {
@@ -97,8 +103,37 @@ impl Music {
                 .detach();
             }
             A::Install => cx.open_url("https://mpv.io/installation/"),
-            A::CopyInstall => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(install_command().into()))
+            A::InstallGuide => {
+                if let Some(url) = self.m.installers.prerequisite {
+                    cx.open_url(url);
+                }
+            }
+            A::Installer(index) => {
+                self.m.installer = index;
+                self.m.copied_install = false;
+            }
+            A::CopyInstall | A::CopyAndOpenTerminal => {
+                if let Some(method) = self.m.installers.methods.get(self.m.installer) {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(method.command().into()));
+                    if !self.m.copied_install {
+                        self.m.copied_install = true;
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(1500))
+                                .await;
+                            let _ = this.update(cx, |s, cx| {
+                                s.m.copied_install = false;
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }
+                    if matches!(a, A::CopyAndOpenTerminal)
+                        && let Err(e) = self.m.installers.open_terminal()
+                    {
+                        self.m.error = e.to_string();
+                    }
+                }
             }
             A::FocusSearch | A::ClearSearch => {
                 if matches!(a, A::ClearSearch) {
@@ -237,7 +272,7 @@ impl Music {
                             } else {
                                 "Syncing…"
                             },
-                            A::ReloadPlaylists,
+                            A::SyncLibrary,
                         )
                         .flex_1()
                         .child(label(
@@ -343,16 +378,92 @@ impl Music {
             ));
         }
         if matches!(m.engine, Some(Err(_))) {
-            panel = panel
-                .child(rule())
-                .child(label("Install mpv, then check again", 14., INK))
-                .child(
-                    line()
-                        .gap_2()
-                        .child(label(install_command(), 13., DIM).flex_1())
-                        .child(button(cx, "copy", "Copy", A::CopyInstall, false))
-                        .child(button(cx, "install", "Install guide", A::Install, false)),
-                );
+            panel = panel.child(rule()).child(
+                line()
+                    .child(label("Install mpv, then check again", 14., INK).flex_1())
+                    .child(button(cx, "install", "Install guide", A::Install, false)),
+            );
+            if let Some(&method) = m.installers.methods.get(m.installer) {
+                let mut options = stack().gap_2().flex_shrink_0();
+                if m.installers.prerequisite.is_some() {
+                    options = options.child(
+                        line()
+                            .child(
+                                label(format!("Install {} first", method.name()), 13., DIM)
+                                    .flex_1(),
+                            )
+                            .child(button(
+                                cx,
+                                "get-manager",
+                                method.name(),
+                                A::InstallGuide,
+                                false,
+                            )),
+                    );
+                } else if m.installers.methods.len() > 1 {
+                    options = options.child(
+                        line().gap_1().flex_wrap().children(
+                            m.installers
+                                .methods
+                                .iter()
+                                .enumerate()
+                                .map(|(i, candidate)| {
+                                    button(
+                                        cx,
+                                        ("method", i),
+                                        candidate.name(),
+                                        A::Installer(i),
+                                        i == m.installer,
+                                    )
+                                    .h(px(26.))
+                                    .px_2()
+                                }),
+                        ),
+                    );
+                }
+                let hint = if method == muswag_library::engine::Manager::Chocolatey {
+                    "Paste this in an administrator terminal."
+                } else {
+                    "Paste this command in your terminal."
+                };
+                options = options
+                    .child(
+                        prose(method.command())
+                            .text_size(px(13.))
+                            .line_height(px(19.))
+                            .text_color(rgb(INK))
+                            .bg(rgb(SELECT))
+                            .rounded_md()
+                            .px_2()
+                            .py_1(),
+                    )
+                    .child(
+                        line()
+                            .gap_2()
+                            .child(button(
+                                cx,
+                                "copy",
+                                if m.copied_install { "Copied" } else { "Copy" },
+                                A::CopyInstall,
+                                false,
+                            ))
+                            .when(
+                                m.installers.has_terminal()
+                                    && method != muswag_library::engine::Manager::Chocolatey,
+                                |line| {
+                                    line.child(button(
+                                        cx,
+                                        "terminal",
+                                        "Copy & open terminal",
+                                        A::CopyAndOpenTerminal,
+                                        true,
+                                    ))
+                                },
+                            ),
+                    )
+                    .child(label(hint, 12., DIM));
+                panel = panel.child(options);
+            }
         }
         let ready = matches!(m.engine, Some(Ok(_)));
         panel = panel.child(rule()).child(
@@ -465,7 +576,7 @@ impl Music {
             .gap_3()
             .child(
                 line().child(row("Library", &status)).child(
-                    button(cx, "sync-now", "Sync now", A::ReloadPlaylists, false)
+                    button(cx, "sync-now", "Sync now", A::SyncLibrary, false)
                         .gap_2()
                         .child(self.icon(ArrowsClockwise, INK)),
                 ),
@@ -617,51 +728,16 @@ impl Music {
                     ),
             )
     }
-    pub fn panel(&self, d: Dialog, cx: &Ctx) -> Div {
+    pub fn panel(&self, d: Dialog, w: &Window, cx: &Ctx) -> Div {
         let m = &self.m;
-        let logout_title;
+        let dialog_title;
         let (heading, submit) = match d {
             Dialog::Login if m.url.is_empty() => return self.onboarding(cx, false),
             Dialog::Setup => return self.onboarding(cx, true),
             Dialog::Settings => return self.server_menu(cx),
             Dialog::AlbumMenu => return self.album_menu(cx),
-            Dialog::TrackMenu(x, y) => {
-                let menu = stack()
-                    .id("track-menu")
-                    .absolute()
-                    .left(px(x as f32))
-                    .top(px(y as f32))
-                    .w(px(200.))
-                    .p_1()
-                    .bg(rgb(PANEL))
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .rounded(px(9.))
-                    .shadow_lg()
-                    .occlude()
-                    .child(
-                        click(cx, "add-queue", A::Add)
-                            .h(px(32.))
-                            .px_2()
-                            .gap_2()
-                            .child(self.icon(Queue, INK))
-                            .child(label("Add to queue", 14., INK)),
-                    )
-                    .child(rule())
-                    .child(
-                        click(cx, "remove-tracks", A::RemoveSongs)
-                            .h(px(32.))
-                            .px_2()
-                            .gap_2()
-                            .child(self.icon(Trash, 0xffaaaa))
-                            .child(label("Remove from playlist", 14., 0xffaaaa)),
-                    )
-                    .on_mouse_down_out(cx.listener(|s, _, _, cx| {
-                        s.m.act(A::Cancel);
-                        cx.notify()
-                    }));
-                return div().absolute().inset_0().occlude().child(menu);
-            }
+            Dialog::SidebarMenu(x, y) => return self.sidebar_menu(x, y, w, cx),
+            Dialog::TrackMenu(x, y) => return self.track_menu(x, y, w, cx),
             Dialog::Login => ("Update login", "Log in"),
             Dialog::Playback => ("Playback engine", ""),
             Dialog::Sync => ("Library sync", ""),
@@ -669,11 +745,22 @@ impl Music {
             Dialog::Audio => ("Audio device", "Save"),
             Dialog::Create => ("New playlist", "Create"),
             Dialog::Edit => ("Edit playlist", "Save"),
-            Dialog::Logout => {
-                logout_title = format!("Log out of {}?", m.server);
-                (logout_title.as_str(), "Log out")
+            Dialog::Logout if !m.pending_changes.is_empty() || m.logging_out => {
+                ("Log out with pending edits?", "")
             }
-            Dialog::Delete => ("Delete playlist?", "Delete"),
+            Dialog::Logout => {
+                dialog_title = format!("Log out of {}?", m.server);
+                (dialog_title.as_str(), "Log out")
+            }
+            Dialog::Delete => {
+                dialog_title = m
+                    .form
+                    .original
+                    .as_ref()
+                    .map(|p| format!("Delete “{}”?", p.name))
+                    .unwrap_or_else(|| "Delete playlist?".into());
+                (dialog_title.as_str(), "Delete")
+            }
         };
         let mut panel = stack()
             .p_6()
@@ -707,6 +794,13 @@ impl Music {
             );
         match d {
             Dialog::Playback => panel = panel.child(self.engine_panel(cx)),
+            Dialog::Logout if m.logging_out => panel=panel.child(prose("Finishing playlist changes…")),
+            Dialog::Logout if !m.pending_changes.is_empty() => {
+                panel=panel.child(prose("Some playlist edits are only on this computer. Sync before logging out to keep them. If syncing fails, you will stay logged in."))
+                    .child(button(cx,"sync-logout","Sync and log out",A::SyncLogout,true))
+                    .child(button(cx,"discard-logout","Discard edits and log out",A::DiscardLogout,false).hover(|v|v.bg(gpui::rgba(0xef444433))))
+                    .child(button(cx,"cancel","Cancel",A::Cancel,false));
+            }
             Dialog::Logout => panel = panel.child(prose(concat!(
                 "Stops playback and clears the library and queue on this computer. ",
                 "Your music and playlists stay on the server and sync again when you log back in."
@@ -738,25 +832,14 @@ impl Music {
                         .gap_2();
                     for (i, c) in m.pending_changes.iter().enumerate() {
                         let p = c.local.as_ref().or(c.base.as_ref()).unwrap();
-                        pending = pending.child(
-                            line()
-                                .gap_2()
-                                .child(label(&p.name, 14., INK).flex_1())
-                                .child(button(
-                                    cx,
-                                    ("retry", i),
-                                    "Retry",
-                                    A::Retry(c.id().into()),
-                                    false,
-                                ))
-                                .child(button(
-                                    cx,
-                                    ("discard", i),
-                                    "Use server",
-                                    A::Discard(c.id().into()),
-                                    false,
-                                )),
-                        );
+                        let issue=m.playlist_issues.get(c.id());
+                        pending=pending.child(stack().flex_shrink_0().gap_1()
+                            .child(label(&p.name,14.,INK))
+                            .child(prose(issue.map_or("Waiting to sync",String::as_str)).text_size(px(13.)).line_height(px(18.)))
+                            .child(line().gap_2()
+                                .child(button(cx,("retry",i),"Retry",A::Retry(c.id().into()),false))
+                                .when(c.local.is_some(),|v| v.child(button(cx,("copy-edit",i),"Save as copy",A::CopyPlaylist(c.id().into()),false)))
+                                .child(button(cx,("discard",i),"Use server",A::Discard(c.id().into()),false))));
                     }
                     panel = panel
                         .child(label(

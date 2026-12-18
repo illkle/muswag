@@ -13,7 +13,12 @@ pub fn schedule(window: &Window, cx: &Context<Music>) {
     cx.spawn_in(window, async move |this, cx| {
         let delayed_drag = matches!(
             scenario.as_str(),
-            "queue-move" | "reorder" | "insert-playlist" | "album-thumb" | "cancel-reorder"
+            "queue-move"
+                | "queue-block"
+                | "reorder"
+                | "insert-playlist"
+                | "album-thumb"
+                | "cancel-reorder"
         );
         let frames: usize = if scenario == "sync" {
             160
@@ -53,7 +58,7 @@ pub fn schedule(window: &Window, cx: &Context<Music>) {
                         app,
                     );
                 }
-                if frame == 4 && scenario == "queue-move" {
+                if frame == 4 && matches!(scenario.as_str(), "queue-move" | "queue-block") {
                     this.update(app, |s, cx| {
                         if !s.m.prefs.queue_open {
                             s.m.act(super::A::ShowQueue);
@@ -61,6 +66,44 @@ pub fn schedule(window: &Window, cx: &Context<Music>) {
                         s.m.act(super::A::Select(0, false, false));
                         s.m.act(super::A::Select(2, true, false));
                         s.m.act(super::A::Add);
+                        cx.notify();
+                    })
+                    .unwrap();
+                }
+                if scenario == "queue-block" && frame == 8 {
+                    let position = point(px(1030.), px(110.));
+                    window.dispatch_event(
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            button: MouseButton::Left,
+                            position,
+                            click_count: 1,
+                            ..Default::default()
+                        }),
+                        app,
+                    );
+                    window.dispatch_event(
+                        PlatformInput::MouseUp(MouseUpEvent {
+                            button: MouseButton::Left,
+                            position,
+                            click_count: 1,
+                            ..Default::default()
+                        }),
+                        app,
+                    );
+                    window.dispatch_keystroke(Keystroke::parse("shift-down").unwrap(), app);
+                }
+                if scenario == "back-grid" && matches!(frame, 5 | 8 | 11) {
+                    this.update(app, |s, cx| {
+                        match frame {
+                            5 => s
+                                .scroll
+                                .0
+                                .borrow()
+                                .base_handle
+                                .set_offset(point(px(0.), px(-875.))),
+                            8 => s.m.act(super::A::Activate(4)),
+                            _ => s.m.act(super::A::Back),
+                        }
                         cx.notify();
                     })
                     .unwrap();
@@ -169,7 +212,7 @@ pub fn schedule(window: &Window, cx: &Context<Music>) {
                     "insert-playlist" => Some(((94., 258.), (495., 539.))),
                     "reorder" => Some(((435., 374.), (495., 539.))),
                     "cancel-reorder" => Some(((435., 374.), (495., 665.))),
-                    "queue-move" => Some(((1025., 113.), (1035., 251.))),
+                    "queue-move" | "queue-block" => Some(((1025., 113.), (1035., 251.))),
                     "album-thumb" => Some(((1173., 122.), (1173., 744.))),
                     "enqueue" | "drag-preview" => Some(((430., 273.), (1030., 143.))),
                     "cover-drop" => Some(((368., 145.), (1030., 143.))),
@@ -225,6 +268,19 @@ pub fn schedule(window: &Window, cx: &Context<Music>) {
                             assert!(added > 0);
                             assert_eq!(s.m.selected.rows, (5..5 + added).collect());
                             assert_eq!(s.m.pending_changes.len(), 1);
+                        }
+                        "queue-block" => {
+                            assert_eq!(s.m.manual.len(), 3);
+                            for (i, index) in [2, 0, 1].into_iter().enumerate() {
+                                assert_eq!(s.m.manual[i].id, s.m.item(index).unwrap().id);
+                            }
+                        }
+                        "back-grid" => {
+                            assert!(s.m.view == super::View::Albums);
+                            assert!(
+                                (s.scroll.0.borrow().base_handle.offset().y + px(875.)).abs()
+                                    < px(1.)
+                            );
                         }
                         "queue-move" => {
                             assert_eq!(s.m.manual.len(), 3);

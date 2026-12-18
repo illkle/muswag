@@ -3,14 +3,16 @@ mod api;
 mod catalog;
 pub mod engine;
 pub mod player;
+pub mod playlists;
 mod profile;
 mod queue;
 mod search;
 mod songs;
+mod sync;
 
 pub use api::{Change, Client, Credentials, Playlist, Snapshot};
 pub use catalog::{Hit, Kind, PlaylistLayout, Record};
-pub use queue::{Occurrence, Queue};
+pub use queue::{Occurrence, Queue, SourceRef, SourceWindow};
 pub use songs::{FromSong, SongField, SongOrder, SongPage};
 
 pub struct Library {

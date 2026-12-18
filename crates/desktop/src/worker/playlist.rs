@@ -1,0 +1,346 @@
+//! Only this worker mutates playlist state. Network threads receive immutable plans,
+// never the live queue of local edits. Playback and browsing remain available.
+use super::*;
+use muswag_library::playlists::{Operation, Plan, Remote};
+
+#[derive(Default)]
+pub(super) struct Writes {
+    pub(super) running: Option<String>,
+    queued: bool,
+    pauses: HashMap<String, Retry>,
+    wakeup: Option<Instant>,
+    logout: bool,
+}
+
+struct Retry {
+    attempts: u32,
+    at: Instant,
+    message: String,
+}
+
+impl State {
+    pub(super) fn schedule_edits(&mut self) -> Result<()> {
+        let mut issues = HashMap::new();
+        let pending = self.db.pending()?;
+        self.writes.queued = !pending.is_empty() || self.writes.logout;
+        for edit in pending {
+            let id = edit.id();
+            if let Some(issue) = self.db.outbox(id)?.and_then(|b| b.issue) {
+                issues.insert(id.into(), issue);
+            } else if let Some(retry) = self.writes.pauses.get(id) {
+                issues.insert(id.into(), retry.message.clone());
+            }
+        }
+        self.emit(Event::PlaylistIssues(issues));
+        Ok(())
+    }
+
+    pub(super) fn edit(&mut self, change: Change) -> Result<()> {
+        self.order(change, None)
+    }
+
+    pub(super) fn order(&mut self, change: Change, operation: Option<Operation>) -> Result<()> {
+        ensure!(
+            self.client.is_some() && !self.writes.logout,
+            "Sign in before editing playlists"
+        );
+        ensure!(
+            self.playlists.iter().find(|p| p.id == change.id()) == change.base.as_ref(),
+            "Playlist changed while editing. Try again"
+        );
+        self.db.enqueue_edit(change, operation)?;
+        self.playlists()
+    }
+
+    pub(super) fn append(&mut self, id: String, ids: Vec<String>) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let p = self
+            .playlists
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+            .context("Playlist missing")?;
+        let mut local = p.clone();
+        let gap = p.songs.len();
+        local.songs.extend_from_slice(&ids);
+        self.order(
+            Change {
+                base: Some(p),
+                local: Some(local),
+                attempted: false,
+            },
+            Some(Operation::Insert(gap, ids)),
+        )
+    }
+
+    pub(super) fn flush_edits(&mut self) -> Result<()> {
+        if !self.writes.queued
+            || self.writes.running.is_some()
+            || self.busy
+            || self.reading_playlists
+            || self.client.is_none()
+        {
+            return Ok(());
+        }
+        self.writes.queued = false;
+        let pending = self.db.pending()?;
+        let now = Instant::now();
+        let mut next_retry = None;
+        for edit in &pending {
+            let id = edit.id().to_owned();
+            if let Some(retry) = self.writes.pauses.get(&id)
+                && retry.at > now
+            {
+                next_retry = Some(retry.at.min(next_retry.unwrap_or(retry.at)));
+                continue;
+            }
+            let outbox = self.db.outbox(&id)?.context("Missing pending edit")?;
+            if outbox.issue.is_some() {
+                continue;
+            }
+            let client = self.client()?;
+            let tx = self.tx.clone();
+            self.writes.running = Some(id.clone());
+            thread::spawn(move || {
+                let _ = tx.try_send(Request::Inspected(id, client.inspect_playlist(&outbox)));
+            });
+            return Ok(());
+        }
+        // Coalesce retries across all pending playlists. A long offline
+        // session must not require one sleeping thread per playlist.
+        if let Some(at) = next_retry
+            && self.writes.wakeup.is_none_or(|t| t <= now || t > at)
+        {
+            self.writes.wakeup = Some(at);
+            let weak = self.tx.downgrade();
+            thread::spawn(move || {
+                thread::sleep(at.saturating_duration_since(Instant::now()));
+                if let Some(tx) = weak.upgrade() {
+                    let _ = tx.try_send(Request::FlushEdits);
+                }
+            });
+        }
+        if self.writes.logout {
+            self.cancel_sync_logout();
+            ensure!(
+                pending.is_empty(),
+                "Resolve unsynced playlist edits before logging out"
+            );
+            self.handle(Request::Logout)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn inspected(&mut self, id: String, result: Result<Remote>) -> Result<()> {
+        self.writes.running = None;
+        self.writes.queued = true;
+        let Some(mut outbox) = self.db.outbox(&id)? else {
+            return Ok(());
+        };
+        let remote = match result {
+            Ok(r) => r,
+            Err(e) => return self.failed_write(id, e),
+        };
+        let observed = remote.matches.first();
+        let contested = if outbox.change.base.is_none()
+            && let Some(candidate) = observed
+        {
+            let mut claimed = false;
+            for edit in self.db.pending()? {
+                if let Some(other) = self.db.outbox(edit.id())? {
+                    claimed |= outbox.conflicts_with_creation(&other, candidate);
+                }
+            }
+            claimed
+        } else {
+            false
+        };
+        let snapshot = observed.cloned();
+        let plan = if contested {
+            Err(anyhow::anyhow!(
+                "Several drafts could match the same newly created playlist"
+            ))
+        } else {
+            outbox.plan(remote)
+        };
+        match plan {
+            Err(error) => {
+                self.writes.pauses.remove(&id);
+                outbox.issue = Some(error.to_string());
+                if outbox.change.base.is_some() {
+                    self.db.finish_edit(&id, snapshot.as_ref(), Some(&outbox))?;
+                } else {
+                    self.db.save_outbox(&id, &outbox)?;
+                }
+                self.playlists()
+            }
+            Ok(Plan::Complete(playlist)) => {
+                let old = id.clone();
+                self.db.finish_edit(&id, playlist.as_ref(), None)?;
+                self.writes.pauses.remove(&id);
+                if let Some(p) = playlist
+                    && p.id != old
+                {
+                    self.rename_source(&old, &p.id)?;
+                    self.emit(Event::PlaylistRenamed(old, p.id));
+                }
+                self.playlists()
+            }
+            Ok(Plan::Write(write)) => {
+                // Commit the attempt first, including any new server ID obtained
+                // during creation. A crash now will be reconciled by reading.
+                let next_id = outbox.change.id().to_owned();
+                self.db
+                    .finish_edit(&id, outbox.change.base.as_ref(), Some(&outbox))?;
+                if id != next_id {
+                    self.writes.pauses.remove(&id);
+                    self.rename_source(&id, &next_id)?;
+                    self.emit(Event::PlaylistRenamed(id, next_id.clone()));
+                }
+                self.playlists()?;
+                let client = self.client()?;
+                let tx = self.tx.clone();
+                self.writes.running = Some(next_id.clone());
+                thread::spawn(move || {
+                    let _ = tx.try_send(Request::Saved(next_id, client.write_playlist(&write)));
+                });
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn saved(&mut self, id: String, result: Result<Option<String>>) -> Result<()> {
+        self.writes.running = None;
+        self.writes.queued = true;
+        match result {
+            Err(e) => {
+                let mut outbox = self.db.outbox(&id)?.context("Missing playlist write")?;
+                if !outbox.refused(&e) {
+                    return self.failed_write(id, e);
+                }
+                self.db.save_outbox(&id, &outbox)?;
+                self.writes.pauses.remove(&id);
+                self.playlists()
+            }
+            Ok(created) => {
+                let mut outbox = self.db.outbox(&id)?.context("Missing playlist write")?;
+                outbox.confirmed(created)?;
+                self.db.save_outbox(&id, &outbox)?;
+                self.writes.pauses.remove(&id);
+                Ok(())
+            }
+        }
+    }
+
+    fn failed_write(&mut self, id: String, error: anyhow::Error) -> Result<()> {
+        let attempts = self
+            .writes
+            .pauses
+            .get(&id)
+            .map_or(0, |retry| retry.attempts);
+        let seconds = (5_u64 << attempts.min(6)).min(300);
+        self.writes.pauses.insert(
+            id,
+            Retry {
+                attempts: attempts.saturating_add(1),
+                at: Instant::now() + Duration::from_secs(seconds),
+                message: format!("{error}. Retrying automatically."),
+            },
+        );
+        self.schedule_edits()
+    }
+
+    pub(super) fn resolve_edit(&mut self, expected: Change, copy: bool) -> Result<()> {
+        ensure!(
+            self.writes.running.as_deref() != Some(expected.id()),
+            "Playlist write still running"
+        );
+        self.db.review_edit(&expected, copy)?;
+        self.writes.pauses.remove(expected.id());
+        self.playlists()
+    }
+
+    pub(super) fn retry_edit(&mut self, id: String) -> Result<()> {
+        ensure!(
+            self.writes.running.as_deref() != Some(&id),
+            "Playlist write still running"
+        );
+        if let Some(mut edit) = self.db.outbox(&id)? {
+            edit.issue = None;
+            self.db.save_outbox(&id, &edit)?;
+            self.writes.pauses.remove(&id);
+        }
+        self.schedule_edits()
+    }
+
+    pub(super) fn cancel_sync_logout(&mut self) {
+        if std::mem::take(&mut self.writes.logout) {
+            self.emit(Event::LoggingOut(false));
+        }
+    }
+
+    pub(super) fn sync_logout(&mut self) -> Result<()> {
+        ensure!(self.client.is_some(), "Sign in before syncing playlists");
+        self.writes.logout = true;
+        self.emit(Event::LoggingOut(true));
+        self.writes.pauses.clear();
+        self.writes.queued = true;
+        Ok(())
+    }
+
+    pub(super) fn logout(&mut self, expected: Vec<Change>) -> Result<()> {
+        ensure!(
+            !self.busy && !self.reading_playlists && self.writes.running.is_none(),
+            "Please wait for sync to finish"
+        );
+        self.db.logout_reviewed(&expected)?;
+        self.db.save("preferences", &self.prefs)?;
+        self.restore()
+    }
+}
+
+#[test]
+fn edits_continue_during_a_refresh_and_failed_signout_keeps_the_outbox() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Library::open(dir.path(), None)?;
+    let auth = Credentials::new("http://127.0.0.1:1", "fixture", "fixture")?;
+    db.login(&auth)?;
+    let p = Playlist {
+        id: "p".into(),
+        name: "Mix".into(),
+        ..Default::default()
+    };
+    db.replace_playlists(std::slice::from_ref(&p))?;
+    let (events, rx) = unbounded();
+    let mut state = State::new(db, events, unbounded().0, unbounded().0);
+    state.client = Some(Client::new(auth)?);
+    state.library()?;
+    state.reading_playlists = true;
+    state.append("p".into(), vec!["a".into()])?;
+    let stale = state.db.pending()?;
+    state.append("p".into(), vec!["b".into(), "a".into()])?;
+    state.flush_edits()?;
+    assert!(state.writes.running.is_none());
+    state.reading_playlists = false;
+    state.db.replace_playlists(&[p])?;
+    state.playlists()?;
+    assert_eq!(state.playlists[0].songs, ["a", "b", "a"]);
+    assert!(state.logout(stale).is_err());
+    state.sync_logout()?;
+    state.failed_write("p".into(), anyhow::anyhow!("offline"))?;
+    assert!(state.flush_edits().is_err());
+    assert!(!state.writes.logout && state.writes.running.is_none());
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|event| matches!(event, Event::LoggingOut(false)))
+    );
+    assert!(state.db.credentials()?.is_some());
+    let latest = state.db.pending()?;
+    assert_eq!(latest.len(), 1);
+    state.logout(latest)?;
+    assert!(state.db.pending()?.is_empty());
+    assert!(state.db.credentials()?.is_none());
+    Ok(())
+}

@@ -1,5 +1,5 @@
 use crate::{Action as A, Model, Request, View};
-use muswag_library::{Change, Credentials, Playlist};
+use muswag_library::{Change, Credentials, Playlist, playlists::Operation};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Dialog {
@@ -7,6 +7,7 @@ pub enum Dialog {
     Settings,
     AlbumMenu,
     TrackMenu(i32, i32),
+    SidebarMenu(i32, i32),
     Playback,
     Sync,
     Audio,
@@ -17,6 +18,12 @@ pub enum Dialog {
     Delete,
     Logout,
 }
+enum Seed {
+    Selected(u64, Vec<std::ops::Range<u32>>),
+    Songs(Vec<String>),
+    Queued(Vec<u64>),
+}
+
 #[derive(Default)]
 pub struct Form {
     pub fields: Vec<(&'static str, String)>,
@@ -24,7 +31,8 @@ pub struct Form {
     pub public: bool,
     pub unit: usize,
     pub choosing_unit: bool,
-    original: Option<Playlist>,
+    pub original: Option<Playlist>,
+    seed: Option<Seed>,
 }
 pub const SYNC_UNITS: [(&str, u64); 4] =
     [("minute", 1), ("hour", 60), ("day", 1440), ("week", 10080)];
@@ -48,17 +56,13 @@ impl<I> Model<I> {
         }
         true
     }
-    fn current_playlist(&self) -> Option<&Playlist> {
+    pub fn current_playlist(&self) -> Option<&Playlist> {
         let View::Playlist { id, .. } = &self.view else {
             return None;
         };
         self.entries.iter().find(|p| p.id == *id)
     }
     fn change(&mut self, base: Option<Playlist>, local: Option<Playlist>) {
-        if !self.progress.is_empty() {
-            self.error = "Wait for sync to finish".into();
-            return;
-        }
         self.send(Request::Change(Change {
             base,
             local,
@@ -116,20 +120,29 @@ impl<I> Model<I> {
                 };
                 self.dialog = Some(Login);
             }
-            A::Create | A::Edit | A::Delete => {
-                let dialog = match a {
-                    A::Create => Create,
-                    A::Edit => Edit,
-                    _ => Delete,
+            A::Create
+            | A::CreateSelected
+            | A::CreateWithSongs(_)
+            | A::CreateQueued(_)
+            | A::Edit(_)
+            | A::Delete(_) => {
+                let (dialog, id) = match &a {
+                    A::Delete(id) => (Delete, Some(id)),
+                    A::Edit(id) => (Edit, Some(id)),
+                    _ => (Create, None),
                 };
-                let original = if dialog == Create {
-                    None
-                } else {
-                    let Some(current) = self.current_playlist() else {
+                let original = if let Some(id) = id {
+                    let Some(current) = self.entries.iter().find(|p| &p.id == id) else {
                         self.error = "Playlist no longer available".into();
                         return;
                     };
+                    if current.readonly {
+                        self.error = "This playlist is read-only".into();
+                        return;
+                    }
                     Some(current.clone())
+                } else {
+                    None
                 };
                 let mut form = Form::default();
                 if dialog != Delete {
@@ -143,6 +156,14 @@ impl<I> Model<I> {
                     ];
                 }
                 form.original = original;
+                form.seed = match a {
+                    A::CreateSelected => {
+                        Some(Seed::Selected(self.generation, self.selected.ranges()))
+                    }
+                    A::CreateWithSongs(ids) => Some(Seed::Songs(ids)),
+                    A::CreateQueued(keys) => Some(Seed::Queued(keys)),
+                    _ => None,
+                };
                 self.form = form;
                 self.dialog = Some(dialog);
             }
@@ -150,8 +171,17 @@ impl<I> Model<I> {
                 self.form = Form::default();
                 self.dialog = Some(Logout);
             }
+            A::SyncLogout | A::DiscardLogout
+                if self.dialog == Some(Logout) && !self.logging_out =>
+            {
+                self.send(if matches!(a, A::SyncLogout) {
+                    Request::SyncLogout
+                } else {
+                    Request::DiscardLogout(self.pending_changes.clone())
+                });
+            }
             A::Cancel => {
-                if !self.url.is_empty() {
+                if !self.logging_out && !self.url.is_empty() {
                     self.dialog = None;
                     self.form = Form::default()
                 }
@@ -186,8 +216,11 @@ impl<I> Model<I> {
                     }
                 }
                 Some(Edit | Delete)
-                    if self.form.original.is_none()
-                        || self.form.original.as_ref() != self.current_playlist() =>
+                    if self
+                        .form
+                        .original
+                        .as_ref()
+                        .is_none_or(|original| !self.entries.contains(original)) =>
                 {
                     self.error =
                         "This playlist changed. Reopen it to review the latest version.".into();
@@ -206,16 +239,48 @@ impl<I> Model<I> {
                     p.name = f[0].1.trim().into();
                     p.comment = f[1].1.clone();
                     p.public = self.form.public;
-                    self.change(base, Some(p));
+                    match self.form.seed.as_ref() {
+                        Some(Seed::Selected(generation, ranges)) => {
+                            if *generation != self.generation {
+                                self.error = "The selection changed. Select tracks again.".into();
+                                return;
+                            }
+                            self.send(Request::CreateSelected(
+                                p,
+                                self.view.clone(),
+                                ranges.clone(),
+                                self.prefs.album_order.clone(),
+                            ));
+                        }
+                        Some(Seed::Queued(keys)) => {
+                            self.send(Request::CreateQueued(p, keys.clone()))
+                        }
+                        songs => {
+                            if let Some(Seed::Songs(ids)) = songs {
+                                p.songs.clone_from(ids);
+                            }
+                            self.change(base, Some(p));
+                            return;
+                        }
+                    }
+                    self.dialog = None;
+                    self.form = Form::default();
                 }
                 Some(Delete) => self.change(self.form.original.clone(), None),
-                Some(Logout) => self.send(Request::Logout),
+                Some(Logout) if !self.logging_out && self.pending_changes.is_empty() => {
+                    self.send(Request::Logout)
+                }
+                Some(Logout) => (),
                 _ => self.dialog = None,
             },
             A::MoveSongs(_) | A::InsertSongs(..) | A::RemoveSongs => {
                 let Some(base) = self.current_playlist() else {
                     return;
                 };
+                if base.readonly {
+                    self.error = "This playlist is read-only".into();
+                    return;
+                }
                 if self.total != base.songs.len() {
                     self.error =
                         "Some tracks are unavailable. Sync the library before editing".into();
@@ -223,30 +288,46 @@ impl<I> Model<I> {
                 }
                 let mut local = base.clone();
                 let rows = &self.selected.rows;
-                let placement = match a {
-                    A::MoveSongs(gap) if gap <= self.total && !rows.is_empty() => {
-                        Some(move_selection(&mut local.songs, rows, gap))
-                    }
+                let (placement, operation) = match a {
+                    A::MoveSongs(gap) if gap <= self.total && !rows.is_empty() => (
+                        Some(move_selection(&mut local.songs, rows, gap)),
+                        Operation::Move(rows.iter().copied().collect(), gap),
+                    ),
                     A::InsertSongs(gap, songs) if gap <= self.total && !songs.is_empty() => {
                         let range = gap..gap + songs.len();
-                        local.songs.splice(gap..gap, songs);
-                        Some(range)
+                        local.songs.splice(gap..gap, songs.iter().cloned());
+                        (Some(range), Operation::Insert(gap, songs))
                     }
                     A::RemoveSongs => {
                         take_rows(&mut local.songs, rows);
-                        None
+                        (None, Operation::Remove(rows.iter().copied().collect()))
                     }
                     _ => return,
                 };
                 if local != *base {
                     let base = base.clone();
-                    if self.progress.is_empty() {
-                        self.pending_placement = placement.map(|r| (local.songs.clone(), r));
+                    if matches!(self.dialog, Some(TrackMenu(..))) {
+                        self.dialog = None;
                     }
-                    self.change(Some(base), Some(local))
+                    self.pending_placement = placement.map(|r| (local.songs.clone(), r));
+                    self.send(Request::Order(
+                        Change {
+                            base: Some(base),
+                            local: Some(local),
+                            attempted: false,
+                        },
+                        operation,
+                    ));
                 }
             }
-            A::Discard(id) => self.send(Request::Discard(id)),
+            A::Discard(ref id) | A::CopyPlaylist(ref id) => {
+                if let Some(change) = self.pending_changes.iter().find(|c| c.id() == id) {
+                    self.send(Request::Resolve(
+                        change.clone(),
+                        matches!(a, A::CopyPlaylist(_)),
+                    ));
+                }
+            }
             A::Retry(id) => self.send(Request::Retry(id)),
             _ => (),
         }

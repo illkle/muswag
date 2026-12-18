@@ -30,17 +30,39 @@ For an isolated development profile, set `MUSWAG_HOME` to a new directory. This 
 
 ## Controls
 
-- Click Title, Artist or Album to sort. Type in Songs to jump to a prefix. Double-click or press Enter to play. Space pauses or resumes.
-- Use Shift and Command or Ctrl for selection. Drag songs, album covers or the current track into a sidebar playlist or the queue. Command or Ctrl with Enter adds the selection to the queue.
-- Drag selected songs within a playlist to reorder them. The line marks where they will land. Right-click or press Delete to remove them. Drag individual tracks in **Next in queue** to reorder the queue. Escape cancels a drag.
-- Use Command or Ctrl with F for search, N for a playlist, R for sync and comma for settings. Tab cycles form fields and Escape closes a dialog.
-- In Albums, open the sort menu to switch between year, artist and recently added or change cover size. Click a credit to open that artist, or click the current title or cover to open the album.
-- Click the server name to open the account menu. The gear beside **Sync library** controls the refresh interval. New profiles sync on first launch and default to a week between automatic refreshes. Use **Sync library** to refresh immediately.
-- Open **Playback engine** to check mpv, choose a binary or set an audio device. The app checks for mpv 0.38 or newer. `MUSWAG_MPV_PATH` (or `MUSWAG_MPV`) and `MUSWAG_AUDIO_DEVICE` override the saved choices.
-- After an interrupted playlist write, review pending edits in server settings. Retry checks the server first. **Use server** discards the local edit.
+- Click Title, Artist or Album to sort. Type in Songs to jump to a prefix. Double-click a track, click its play icon or press Enter to play. Space pauses or resumes.
+- Use Shift and Command or Ctrl for selection. Command or Ctrl with the arrow keys moves the cursor without changing the selection. Command or Ctrl with Enter toggles the current row. Add Shift to that shortcut to enqueue the selection.
+- Right-click a track or use Shift+F10 to add the selection to an existing playlist, a new playlist or the queue. Right-click a sidebar playlist to edit or delete it.
+- Drag songs, albums, playlists or the current track to the queue. The insertion line shows where they will land. Select multiple tracks in **Next in queue** to move them together or press Delete to remove them. **Clear** stops playback and clears the whole queue.
+- Drag selected songs within a playlist to reorder them. Drop onto a writable sidebar playlist to append songs. Escape cancels a drag.
+- Use Command or Ctrl with F for search, N for a playlist, R for sync and comma for settings. Zoom with Command or Ctrl and +, − or 0. Tab cycles through controls and Escape closes a dialog.
+- In Albums, open the sort menu to switch between year, artist and recently added or change cover size. Click a credit to open that artist, or click the current title or cover to open the album. Back restores your place in the list or grid.
+- Open **Playback engine** to check mpv, choose a binary or set an audio device. The app checks for mpv 0.38 or newer. When available, **Copy & open terminal** puts the install command on the clipboard and opens a terminal for you to review and run it. `MUSWAG_MPV_PATH` (or `MUSWAG_MPV`) and `MUSWAG_AUDIO_DEVICE` override saved choices.
 
-## Preview limits
+## Sync and offline edits
 
-Sync refreshes the full catalog and publishes it in one transaction. Local browsing works while offline. Streaming requires the server. Search uses accent-insensitive matching and ordered character matching. Playlist conflicts use explicit review and a single pending edit per playlist. The preview still has a smaller set of context menus and drag interactions. Signed installers, stable and nightly updates, and desktop verification on Windows and Linux remain open.
+Click the server name to open the account menu. The gear beside **Sync library** controls the refresh interval. New profiles sync on first launch and default to a week between automatic refreshes. The refresh button beside Playlists checks playlists independently.
 
-See [the development notes](AGENTS.md) for tests and release requirements.
+Browsing, search and playlist edits work offline. Streaming requires the server. Search matches song titles, artists, albums, years and playlist names, including accent-insensitive matches and common typos. When the server supplies a matching scan identifier, the catalog refresh can skip reading unchanged albums’ tracks. Servers without that support require a full read.
+
+Pending playlist edits survive restart and catalog refresh. After an interrupted write, muswag checks the server before retrying. Review unresolved changes in sync settings. **Save as copy** keeps a separate playlist and **Use server** discards your pending edit. During logout you can sync or explicitly discard remaining edits.
+
+## Verification and preview limits
+
+The GPUI tests use a disconnected model. They exercise keyboard and pointer input, selection, focus, scroll restoration and rendering during playback.
+
+```sh
+cargo test --locked -p muswag --features snap --bin muswag
+```
+
+With Docker, ffmpeg and mpv installed, run the disposable server tests separately for each backend. These create and delete playlists inside the test containers.
+
+```sh
+for server in navidrome gonic lms; do
+  MUSWAG_TEST_SERVER="$server" MUSWAG_AUDIO_DEVICE=null cargo test --locked -p muswag-library --test server -- --ignored
+done
+```
+
+Subsonic servers can accept another client’s write between the final check and a playlist update. Keep a copy of important edits when resolving a conflict. Signed installers and stable and nightly updates remain deferred. Windows and Linux still need hands-on desktop testing.
+
+See [the development notes](AGENTS.md) for other checks and release requirements.

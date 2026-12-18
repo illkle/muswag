@@ -35,6 +35,7 @@ pub enum Theme {
 #[serde(default)]
 pub struct Preferences {
     pub theme: Theme,
+    pub zoom_steps: i8,
     pub mpv_path: String,
     pub audio_device: String,
     pub interval: u64,
@@ -47,6 +48,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: Theme::System,
+            zoom_steps: 0,
             mpv_path: String::new(),
             audio_device: String::new(),
             interval: 10080,
@@ -95,6 +97,7 @@ pub struct Item {
     pub credits: Vec<(String, String)>,
     pub cover: String,
     pub portrait: bool,
+    pub unavailable: bool,
     pub release_info: String,
     pub hide_credit: bool,
     pub time: String,
@@ -104,8 +107,15 @@ pub struct Item {
     pub seconds: f64,
 }
 pub fn time(seconds: f64) -> String {
-    let t = seconds as u32;
-    format!("{}:{:02}", t / 60, t % 60)
+    if !seconds.is_finite() {
+        return "-".into();
+    }
+    let t = seconds as u64;
+    if t >= 3600 {
+        format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60)
+    } else {
+        format!("{}:{:02}", t / 60, t % 60)
+    }
 }
 impl From<Record> for Item {
     fn from(r: Record) -> Self {
@@ -193,6 +203,7 @@ pub enum Action {
     Mute,
     Volume(f64),
     ReloadPlaylists,
+    SyncLibrary,
     Settings,
     PlaybackSettings,
     SyncSettings,
@@ -200,19 +211,28 @@ pub enum Action {
     Discover(Option<String>),
     About,
     Install,
+    InstallGuide,
+    Installer(usize),
     CopyInstall,
+    CopyAndOpenTerminal,
     PickEngine,
     FinishSetup,
 
     Appearance(Theme),
     SignIn,
     Logout,
+    SyncLogout,
+    DiscardLogout,
     Submit,
     Cancel,
 
     Create,
-    Edit,
-    Delete,
+    CreateSelected,
+    CreateWithSongs(Vec<String>),
+    CreateQueued(Vec<u64>),
+    CopyPlaylist(String),
+    Edit(String),
+    Delete(String),
     Append(String),
     RemoveSongs,
     MoveSongs(usize),
@@ -227,8 +247,8 @@ pub enum Action {
     Next,
     Previous,
     Queue(u64),
-    Remove(u64),
-    MoveBefore(u64, Option<u64>),
+    MoveQueued(Vec<u64>, Option<u64>),
+    RemoveQueued(Vec<u64>),
     Seek(f64),
 }
 #[derive(Default)]
@@ -238,7 +258,7 @@ pub struct Selection {
     anchor: Option<usize>,
 }
 impl Selection {
-    fn select(&mut self, i: usize, shift: bool, toggle: bool) {
+    pub fn select(&mut self, i: usize, shift: bool, toggle: bool) {
         if shift {
             let a = *self.anchor.get_or_insert(i);
             self.rows = (a.min(i)..=a.max(i)).collect();
@@ -284,8 +304,13 @@ pub struct Model<I> {
     pub form: Form,
     pub entries: Arc<[Playlist]>,
     pub pending_changes: Vec<Change>,
+    pub playlist_issues: HashMap<String, String>,
+    pub logging_out: bool,
     pub prefs: Preferences,
     pub engine: Option<Result<muswag_library::engine::Engine, String>>,
+    pub installers: muswag_library::engine::Installers,
+    pub installer: usize,
+    pub copied_install: bool,
     pub synced_at: u64,
     pub shuffle: bool,
     pub volume: f32,
@@ -303,6 +328,14 @@ pub struct Model<I> {
     pending_placement: Option<(Vec<String>, Range<usize>)>,
     pub now: Option<Item>,
     pub manual: Vec<Item>,
+    pub manual_keys: Arc<[u64]>,
+    pub unplayable: HashSet<String>,
+    manual_pages: HashMap<usize, Vec<Item>>,
+    manual_pending: RefCell<HashSet<usize>>,
+    pub source_name: String,
+    pub has_more: bool,
+    pub buffering: bool,
+    pub recovering: bool,
     pub upcoming: Vec<Item>,
     pub playing: bool,
     pub pos: f64,
@@ -329,6 +362,23 @@ impl<I> Model<I> {
         model.load(0);
         (model, events)
     }
+    /// Disconnected view model for GPUI input and rendering tests.
+    #[cfg(feature = "snap")]
+    pub fn scene_fixture(rows: Vec<Item>) -> Self {
+        let (worker, _) = worker::test_worker();
+        let mut model = Self::with_worker(worker);
+        model.view = View::songs();
+        model.online = true;
+        model.url = "http://127.0.0.1:1".into();
+        model.loading = false;
+        model.total = rows.len();
+        model.pages.insert(0, rows);
+        model
+    }
+    #[cfg(feature = "snap")]
+    pub fn rendered_frames(&self) -> u64 {
+        self.frame
+    }
     fn with_worker(worker: Worker) -> Self {
         Self {
             worker,
@@ -352,8 +402,13 @@ impl<I> Model<I> {
             form: Form::default(),
             entries: Arc::default(),
             pending_changes: vec![],
+            playlist_issues: Default::default(),
+            logging_out: false,
             prefs: Preferences::default(),
             engine: None,
+            installers: Default::default(),
+            installer: 0,
+            copied_install: false,
             synced_at: 0,
             shuffle: false,
             volume: 0.,
@@ -371,6 +426,14 @@ impl<I> Model<I> {
             pending_placement: None,
             now: None,
             manual: vec![],
+            manual_keys: Arc::default(),
+            unplayable: HashSet::new(),
+            manual_pages: HashMap::new(),
+            manual_pending: RefCell::default(),
+            source_name: String::new(),
+            has_more: false,
+            buffering: false,
+            recovering: false,
             upcoming: vec![],
             playing: false,
             pos: 0.,
@@ -592,6 +655,19 @@ impl<I> Model<I> {
             self.recent
                 .retain(|(v, _)| !matches!(v, View::Playlist { .. }));
         }
+        // Renamed and removed playlists must also update browser-style history.
+        for history in [&mut self.back, &mut self.forward] {
+            history.retain_mut(|view| {
+                let View::Playlist { id, name } = view else {
+                    return true;
+                };
+                let Some(p) = playlists.iter().find(|p| p.id == *id) else {
+                    return false;
+                };
+                name.clone_from(&p.name);
+                true
+            });
+        }
         let mut reload = catalog_changed;
         let mut placement = None;
         let mut view = self.view.clone();
@@ -614,6 +690,9 @@ impl<I> Model<I> {
             }
         }
         self.entries = playlists;
+        if self.search.focused && !self.search.text.is_empty() {
+            self.send(Request::Search(self.search.text.clone()));
+        }
         self.pending_changes = edits;
         // The initial request is already in flight, with the restored sort order.
         if reload && !(self.generation == 0 && self.pending.get_mut().contains(&0)) {
@@ -664,6 +743,11 @@ impl<I> Model<I> {
         let mut removed = vec![];
         match event {
             Event::EnginePath(path) => self.prefs.mpv_path = path,
+            Event::Installers(options) => {
+                self.installers = options;
+                self.installer = 0;
+                self.copied_install = false;
+            }
             Event::Engine(value) => {
                 self.engine = value.map(|r| r.map_err(|e| e.to_string()));
                 if matches!(self.engine, Some(Ok(_)))
@@ -692,7 +776,26 @@ impl<I> Model<I> {
                     self.prefs.queue_open = true;
                 }
             }
+            Event::PlaylistRenamed(old, new) => {
+                for view in self
+                    .back
+                    .iter_mut()
+                    .chain(&mut self.forward)
+                    .chain([&mut self.view])
+                {
+                    if let View::Playlist { id, .. } = view
+                        && *id == old
+                    {
+                        id.clone_from(&new);
+                    }
+                }
+            }
+            Event::PlaylistIssues(issues) => self.playlist_issues = issues,
+            Event::LoggingOut(active) => self.logging_out = active,
             Event::Session(url, user) => {
+                self.unplayable.clear();
+                self.playlist_issues.clear();
+                self.logging_out = false;
                 self.session += 1;
                 self.recent.clear();
                 self.pages.clear();
@@ -751,6 +854,18 @@ impl<I> Model<I> {
                 }
             }
             Event::Playlists(playlists, edits) => self.update_playlists(playlists, edits, false),
+            Event::InsertQueued(generation, gap, songs) if generation == self.generation => {
+                self.act(Action::InsertSongs(gap, songs))
+            }
+            Event::ManualPage(keys, start, rows) if Arc::ptr_eq(&keys, &self.manual_keys) => {
+                self.manual_pending.get_mut().remove(&start);
+                self.manual_pages.insert(start, rows);
+                if self.manual_pages.len() > 8
+                    && let Some(&far) = self.manual_pages.keys().max_by_key(|i| i.abs_diff(start))
+                {
+                    self.manual_pages.remove(&far);
+                }
+            }
             Event::Transport(t) => {
                 self.shuffle = t.shuffled;
                 // Keep mpv's measured duration when only the queue changed.
@@ -760,16 +875,35 @@ impl<I> Model<I> {
                     self.duration = t.now.as_ref().map_or(0., |i| i.seconds);
                 }
                 self.now = t.now;
+                if !Arc::ptr_eq(&self.manual_keys, &t.manual_keys) {
+                    self.manual_keys = t.manual_keys;
+                    self.manual_pending.get_mut().clear();
+                    self.manual_pages.clear();
+                }
                 self.manual = t.manual;
+                self.source_name = t.source_name;
+                self.has_more = t.has_more;
+                self.buffering = t.buffering;
+                self.recovering = t.recovering;
                 self.upcoming = t.upcoming;
                 self.playing = t.playing;
                 self.volume = t.volume as f32 / 100.;
                 self.muted = t.muted;
                 self.pos = t.position;
             }
+            Event::Unplayable(id, failed) => {
+                if failed {
+                    self.unplayable.insert(id);
+                } else {
+                    self.unplayable.remove(&id);
+                }
+            }
+            Event::ClearUnplayable => self.unplayable.clear(),
             Event::Player(u) => match u {
                 Update::Position(p) => self.pos = p,
                 Update::Duration(d) => self.duration = d,
+                Update::Buffering(buffering) => self.buffering = buffering,
+                Update::Loaded => self.recovering = false,
                 Update::Pause(p) => self.playing = !p && self.now.is_some(),
                 _ => (),
             },
@@ -828,6 +962,14 @@ impl<I> Model<I> {
             ""
         }
     }
+    pub fn change_zoom(&mut self, step: i8) {
+        self.prefs.zoom_steps = if step == 0 {
+            0
+        } else {
+            self.prefs.zoom_steps.saturating_add(step).clamp(-3, 5)
+        };
+        self.save_preferences();
+    }
     fn save_preferences(&self) {
         self.send(Request::Preferences(self.prefs.clone()))
     }
@@ -868,7 +1010,8 @@ impl<I> Model<I> {
                 self.save_preferences();
                 self.dialog = None;
             }
-            Action::ReloadPlaylists => self.send(Request::Sync),
+            Action::ReloadPlaylists => self.send(Request::RefreshPlaylists),
+            Action::SyncLibrary => self.send(Request::Sync),
             Action::Shuffle => self.control(Control::Shuffle(!self.shuffle)),
             Action::ShuffleSource => self.control(Control::Start(self.view.clone(), None)),
             Action::Mute => self.control(Control::Volume(
@@ -913,6 +1056,10 @@ impl<I> Model<I> {
             }
             Action::Activate(i) => {
                 if let Some(row) = self.item(i) {
+                    if row.unavailable {
+                        self.error = "This song is unavailable".into();
+                        return;
+                    }
                     if self.view == View::Albums {
                         self.navigate(View::Album {
                             id: row.id.clone(),
@@ -923,35 +1070,73 @@ impl<I> Model<I> {
                     }
                 }
             }
-            Action::Add => self.add(None),
-            Action::Append(id) => self.add(Some(id)),
+            Action::Add => self.add(None, None),
+            Action::Append(id) => self.add(Some(id), None),
             Action::Toggle => self.control(Control::Toggle),
             Action::Next => self.control(Control::Next),
             Action::Previous => self.control(Control::Previous),
             Action::Queue(key) => self.control(Control::Select(key)),
-            Action::MoveBefore(key, before) => self.control(Control::Move(key, before)),
-            Action::Remove(key) => self.control(Control::Remove(key)),
+            Action::MoveQueued(keys, before) => self.control(Control::Move(keys, before)),
+            Action::RemoveQueued(keys) => self.control(Control::Remove(keys)),
             Action::ClearQueue => self.control(Control::Clear),
             Action::Seek(f) => self.control(Control::Seek(f.clamp(0., 0.999) * self.duration)),
             other => self.dialog_action(other),
         }
     }
+    pub fn manual_item(&self, index: usize) -> Option<&Item> {
+        if index < PAGE {
+            return self.manual.get(index);
+        }
+        if index >= self.manual_keys.len() {
+            return None;
+        }
+        let start = index / PAGE * PAGE;
+        if let Some(page) = self.manual_pages.get(&start) {
+            return page.get(index - start);
+        }
+        if self.manual_pending.borrow_mut().insert(start) {
+            self.send(Request::ManualPage(self.manual_keys.clone(), start));
+        }
+        None
+    }
+    pub fn enqueue_queued(&self, keys: Vec<u64>) {
+        self.enqueue_queued_before(keys, None);
+    }
+    pub fn enqueue_queued_before(&self, keys: Vec<u64>, before: Option<u64>) {
+        self.send(Request::DuplicateQueued(keys, before));
+    }
+    pub fn insert_queued(&self, keys: Vec<u64>, gap: usize) {
+        self.send(Request::InsertQueued(self.generation, keys, gap));
+    }
+    pub fn append_queued(&self, keys: Vec<u64>, playlist: String) {
+        self.send(Request::AppendQueued(keys, playlist));
+    }
     pub fn drop_album(&self, album: String, playlist: Option<String>) {
-        self.send(Request::AddAlbum(album, playlist));
+        self.send(Request::AddAlbum(album, playlist, None));
+    }
+    pub fn drop_album_before(&self, album: String, before: Option<u64>) {
+        self.send(Request::AddAlbum(album, None, before));
     }
     pub fn enqueue_playlist(&self, id: &str) {
-        if let Some(p) = self.entries.iter().find(|p| p.id == id) {
-            self.control(Control::Enqueue(p.songs.clone()));
-        }
+        self.enqueue_playlist_before(id, None);
+    }
+    pub fn enqueue_playlist_before(&self, id: &str, before: Option<u64>) {
+        self.send(Request::EnqueuePlaylist(id.to_owned(), before));
     }
     pub fn drop_song(&self, song: String, playlist: Option<String>) {
         if let Some(id) = playlist {
             self.send(Request::Append(id, vec![song]))
         } else {
-            self.control(Control::Enqueue(vec![song]))
+            self.drop_song_before(song, None)
         }
     }
-    fn add(&self, playlist: Option<String>) {
+    pub fn drop_song_before(&self, song: String, before: Option<u64>) {
+        self.control(Control::Enqueue(vec![song], before))
+    }
+    pub fn enqueue_before(&self, before: Option<u64>) {
+        self.add(None, before)
+    }
+    fn add(&self, playlist: Option<String>, before: Option<u64>) {
         if self.selected.rows.is_empty() {
             return;
         }
@@ -960,12 +1145,14 @@ impl<I> Model<I> {
                 self.prefs.album_order.clone(),
                 self.selected.ranges(),
                 playlist,
+                before,
             ));
         } else if matches!(self.view, View::Playlist { .. } | View::Songs(_)) {
             self.send(Request::Selection(
                 self.view.clone(),
                 self.selected.ranges(),
                 playlist,
+                before,
             ));
         } else {
             let ids = self
@@ -977,11 +1164,21 @@ impl<I> Model<I> {
             if let Some(id) = playlist {
                 self.send(Request::Append(id, ids))
             } else {
-                self.control(Control::Enqueue(ids))
+                self.control(Control::Enqueue(ids, before))
             }
         }
     }
     pub fn key(&mut self, key: &str, shift: bool, cmd: bool) -> bool {
+        self.key_in_view(key, shift, cmd, 0, 10)
+    }
+    pub fn key_in_view(
+        &mut self,
+        key: &str,
+        shift: bool,
+        cmd: bool,
+        first: usize,
+        page: usize,
+    ) -> bool {
         if !self.online {
             return false;
         }
@@ -991,16 +1188,19 @@ impl<I> Model<I> {
         if self.search.focused {
             return self.search_key(key);
         }
-        if cmd {
+        if cmd && !matches!(key, "up" | "down" | "home" | "end" | "pageup" | "pagedown") {
             match key {
                 "f" => self.act(Action::FocusSearch),
                 "," => self.act(Action::Settings),
-                "r" => self.act(Action::ReloadPlaylists),
+                "r" => self.act(Action::SyncLibrary),
                 "n" => self.act(Action::Create),
-                "enter" => self.act(Action::Add),
-                "a" if self.view != View::Albums && self.total > 0 => {
-                    self.selected.select(0, false, false)
+                "enter" if shift => self.act(Action::Add),
+                "enter" => {
+                    if let Some(i) = self.selected.cursor {
+                        self.selected.select(i, false, true);
+                    }
                 }
+                "a" if self.total > 0 => self.selected.select(0, false, false),
                 _ => return false,
             }
             if key == "a" {
@@ -1010,6 +1210,7 @@ impl<I> Model<I> {
         }
         let typing = !self.prefix.is_empty() && self.last_key.elapsed() < Duration::from_secs(1);
         match key {
+            "escape" if !self.selected.rows.is_empty() => self.selected = Selection::default(),
             "escape" => match self.view {
                 View::Album { .. } | View::Artist { .. } => self.act(Action::Back),
                 _ => {
@@ -1033,16 +1234,23 @@ impl<I> Model<I> {
             {
                 let at = self.selected.cursor.unwrap_or(0);
                 let i = match key {
+                    "up" | "down" | "pageup" | "pagedown" if self.selected.cursor.is_none() => {
+                        first
+                    }
                     "up" => at.saturating_sub(1),
-                    "down" => at + usize::from(self.selected.cursor.is_some()),
+                    "down" => at + 1,
                     "home" => 0,
                     "end" => self.total - 1,
-                    "pageup" => at.saturating_sub(10),
-                    _ => at + 10,
+                    "pageup" => at.saturating_sub(page),
+                    _ => at + page,
                 }
                 .min(self.total - 1);
                 self.find_id += 1;
-                self.selected.select(i, shift, false);
+                if cmd {
+                    self.selected.cursor = Some(i);
+                } else {
+                    self.selected.select(i, shift, false);
+                }
                 self.scroll = Some(i);
             }
             _ if key.chars().count() == 1 || key == "backspace" => match &self.view {
@@ -1076,6 +1284,13 @@ mod tests {
         model.online = true;
         model.view = View::songs();
         (model, requests)
+    }
+    #[test]
+    fn lengths_display_hours_and_drop_partial_seconds() {
+        assert_eq!(time(59.94), "0:59");
+        assert_eq!(time(3725.5), "1:02:05");
+        assert_eq!(time(94500.), "26:15:00");
+        assert_eq!(time(f64::NAN), "-");
     }
     fn playlist() -> Playlist {
         Playlist {
@@ -1147,7 +1362,7 @@ mod tests {
         m.selected.select(0, false, false);
         m.selected.select(499, true, false);
         m.act(Action::Add);
-        let Request::Selection(view, ranges, None) = requests.try_recv().unwrap() else {
+        let Request::Selection(view, ranges, None, None) = requests.try_recv().unwrap() else {
             panic!()
         };
         assert_eq!(view, v);
@@ -1173,7 +1388,7 @@ mod tests {
         assert!(requests.is_empty());
         m.act(Action::Select(120, false, true));
         m.act(Action::MoveSongs(250));
-        let Request::Change(change) = requests.try_recv().unwrap() else {
+        let Request::Order(change, _) = requests.try_recv().unwrap() else {
             panic!()
         };
         assert_eq!(change.base.as_ref(), Some(&p));
@@ -1205,14 +1420,82 @@ mod tests {
         m.act(Action::MoveSongs(3));
         assert!(requests.is_empty());
         m.act(Action::InsertSongs(1, vec!["b".into(), "c".into()]));
-        let Request::Change(change) = requests.try_recv().unwrap() else {
+        let Request::Order(change, _) = requests.try_recv().unwrap() else {
             panic!()
         };
         assert_eq!(change.local.unwrap().songs, ["a", "b", "c", "b"]);
     }
     #[test]
+    fn playlist_creation_captures_the_selection_when_the_dialog_opens() {
+        let (mut model, requests) = model();
+        model.total = 500;
+        model.act(Action::Select(2, false, false));
+        model.act(Action::Select(300, false, true));
+        model.act(Action::CreateSelected);
+        model.form.fields[0].1 = "Long mix".into();
+        model.selected = Selection::default();
+        model.act(Action::Submit);
+        let Request::CreateSelected(p, _, ranges, _) = requests.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(p.name, "Long mix");
+        assert_eq!(ranges, [2..3, 300..301]);
+        assert!(model.dialog.is_none());
+    }
+
+    #[test]
+    fn logout_requires_an_explicit_choice_for_pending_edits() {
+        let (mut model, requests) = model();
+        model.pending_changes = vec![Change {
+            base: None,
+            local: Some(playlist()),
+            attempted: false,
+        }];
+        model.act(Action::Logout);
+        model.act(Action::Submit);
+        assert!(requests.is_empty());
+        model.act(Action::SyncLogout);
+        assert!(matches!(requests.try_recv(), Ok(Request::SyncLogout)));
+        model.update(Event::LoggingOut(true), |_| ());
+        model.act(Action::DiscardLogout);
+        model.act(Action::Cancel);
+        assert!(model.dialog == Some(Dialog::Logout));
+        assert!(requests.is_empty());
+        model.update(Event::LoggingOut(false), |_| ());
+        model.act(Action::DiscardLogout);
+        assert!(
+            matches!(requests.try_recv(),Ok(Request::DiscardLogout(expected)) if expected == model.pending_changes)
+        );
+    }
+
+    #[test]
+    fn readonly_playlists_reject_keyboard_and_menu_edits() {
+        let (mut model, requests) = model();
+        let mut p = playlist();
+        p.readonly = true;
+        p.songs = vec!["track".into()];
+        model.view = View::Playlist {
+            id: p.id.clone(),
+            name: p.name.clone(),
+        };
+        model.entries = vec![p].into();
+        model.total = 1;
+        model.act(Action::Select(0, false, false));
+        for action in [
+            Action::Edit("mix".into()),
+            Action::Delete("mix".into()),
+            Action::RemoveSongs,
+        ] {
+            model.act(action);
+            assert!(model.error.contains("read-only"));
+            assert!(model.dialog.is_none());
+        }
+        assert!(requests.is_empty());
+    }
+
+    #[test]
     fn stale_playlist_dialog_cannot_write_after_refresh() {
-        for action in [Action::Edit, Action::Delete] {
+        for action in [Action::Edit("mix".into()), Action::Delete("mix".into())] {
             for deleted in [false, true] {
                 let (mut m, requests) = model();
                 let mut p = playlist();
