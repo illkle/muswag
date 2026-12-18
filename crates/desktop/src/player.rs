@@ -1,11 +1,16 @@
 use super::*;
 impl Music {
+    fn elapsed(&self) -> f64 {
+        self.seeking
+            .filter(|(key, _)| self.m.now.as_ref().is_some_and(|it| it.key == *key))
+            .map_or(self.m.pos, |(_, fraction)| fraction * self.m.duration)
+    }
     fn slider(&self, volume: bool) -> El {
         let m = &self.m;
         let progress = if volume {
             if m.muted { 0. } else { m.volume }
         } else {
-            (m.pos / m.duration.max(1.)).clamp(0., 1.) as f32
+            (self.elapsed() / m.duration.max(1.)).clamp(0., 1.) as f32
         };
         let d = col()
             .key(if volume { "volume" } else { "seek" })
@@ -15,30 +20,60 @@ impl Music {
                 "Playback position"
             })
             .role("slider")
+            .hover_group_pointer()
             .range_value(progress as f64, 0., 1.)
             .h(16.)
             .justify_center()
             .cursor(Cursor::Pointer)
             .child(
-                row()
-                    .h(4.)
-                    .radius(2.)
-                    .fill(rgb(TRACK))
-                    .child(el().h_full().radius(2.).w_frac(progress).fill(rgb(INK))),
+                row().h(4.).radius(2.).fill(rgb(TRACK)).child(
+                    el().h_full()
+                        .radius(2.)
+                        .w_frac(progress)
+                        .fill(rgb(INK))
+                        .child(
+                            el().pin(None, Some(-4.), Some(-6.), None)
+                                .size(12., 12.)
+                                .radius(6.)
+                                .fill(rgb(INK))
+                                .group_opacity(0., 1.),
+                        ),
+                ),
             )
             .on_drag(move |s: &mut Self, d, tx| {
-                if !d.cancelled() && (volume || matches!(d.phase, Phase::Up)) {
-                    let f = (d.x / d.w.max(1.)) as f64;
-                    s.act(if volume { A::Volume(f) } else { A::Seek(f) }, tx)
+                let f = (d.x / d.w.max(1.)).clamp(0., 1.) as f64;
+                if d.cancelled() {
+                    s.seeking = None;
+                } else if volume {
+                    s.m.act(A::Volume(f));
+                } else if let Some(it) = &s.m.now {
+                    if d.phase == Phase::Down {
+                        s.seeking = Some((it.key, f));
+                    } else if matches!(d.phase, Phase::Up) {
+                        if s.seeking.take().is_some_and(|(key, _)| key == it.key) {
+                            s.m.act(A::Seek(f));
+                        }
+                    } else if let Some((_, value)) = &mut s.seeking {
+                        *value = f;
+                    }
                 }
+                tx.instant();
             });
-        if volume { d.w(112.) } else { d.grow(1.) }
+        if volume {
+            d.w(112.)
+        } else {
+            d.grow(1.).disabled(m.duration <= 0.)
+        }
     }
     pub(super) fn player(&self, l: Layout, h: f32) -> El {
         let m = &self.m;
         let time_width = if m.duration >= 3600. { 58. } else { 36. };
         let width = l.main - 2. * l.player_inset;
-        let side = (width - 18. - 152.) / 2.;
+        let compact = width < 420.;
+        let button_size = if compact { 26. } else { 32. };
+        let gap = if compact { 2. } else { 4. };
+        let controls_width = 5. * button_size + 4. * gap + 8.;
+        let side = (width - 18. - controls_width) / 2.;
         let mut current = line().w(side).gap(10.).min_w(0.);
         if let Some(it) = &m.now {
             current = current
@@ -73,14 +108,22 @@ impl Music {
                 .child(self.icon(MusicNotes, DIM))
                 .child(label("Nothing playing", 14., DIM).shrink())
         }
-        let mut controls = line().gap(8.);
+        let mut controls = line().gap(gap);
         for (j, (icon, c, a)) in m.transport().into_iter().enumerate() {
+            let disabled = match j {
+                0 => m.now.is_none() && m.source_name.is_empty() && !m.shuffle,
+                1 => m.now.is_none(),
+                2 => m.now.is_none() && m.manual.is_empty() && m.upcoming.is_empty(),
+                _ => m.manual.is_empty() && m.upcoming.is_empty(),
+            };
             let button = click(format!("control-{j}"), a)
-                .size(32., 32.)
+                .size(button_size, button_size)
+                .disabled(disabled)
+                .opacity(if disabled { 0.5 } else { 1. })
                 .center()
                 .child(self.icon(icon, c));
             controls = controls.child(if j == 2 {
-                button.fill(rgb(PRIMARY)).radius(16.)
+                primary(button).radius(16.).mx(4.)
             } else {
                 button
             })
@@ -112,13 +155,38 @@ impl Music {
             .border(1., rgb(BORDER))
             .padding(9.)
             .gap(4.)
-            .child(line().h(40.).child(current).child(controls).child(volume))
+            .child(
+                line()
+                    .h(40.)
+                    .child(current)
+                    .child(controls.child(el().w(button_size)))
+                    .child(volume),
+            )
             .child(
                 line()
                     .gap(8.)
-                    .child(label(time(m.pos), 12., DIM).key("elapsed").w(time_width))
+                    .child(
+                        label(
+                            if m.now.is_some() {
+                                time(self.elapsed())
+                            } else {
+                                "–:––".into()
+                            },
+                            12.,
+                            DIM,
+                        )
+                        .key("elapsed")
+                        .w(time_width),
+                    )
                     .child(self.slider(false))
-                    .child(right(time(m.duration), time_width)),
+                    .child(right(
+                        if m.now.is_some() {
+                            time(m.duration)
+                        } else {
+                            "–:––".to_string()
+                        },
+                        time_width,
+                    )),
             )
     }
 }

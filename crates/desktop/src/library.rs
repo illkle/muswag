@@ -27,7 +27,7 @@ impl Music {
     }
     pub(super) fn artist_view(&self, l: Layout) -> El {
         let m = &self.m;
-        let mut split = row().key("artist-split").grow(1.).min_h(0.);
+        let mut split = row().grow(1.).min_h(0.);
         if l.main >= 600. {
             let index = col()
                 .key("artist-index")
@@ -65,8 +65,9 @@ impl Music {
                         .pl(8.)
                         .pr(18.)
                         .scroll(ScrollSpec::default())
+                        .child(el().h(TOP))
                         .child(index)
-                        .scroll_bar_styled(bar_style()),
+                        .scroll_bar_styled(bar_style().track_offset(TOP, 0.)),
                 )
                 .child(el().w(1.).fill(rgb(0x1e1e1e)));
         }
@@ -98,7 +99,12 @@ impl Music {
             })
             .virtual_row_heights_version(m.generation)
             .virtual_rows_version(m.generation);
-        tracks = tracks.child(self.heading(l)).child(list);
+        tracks = tracks
+            .pl(8.)
+            .pr(18.)
+            .child(el().h(TOP))
+            .child(self.heading(l))
+            .child(list);
         if m.total == 0 {
             tracks = tracks.child(label(m.status(), 14., DIM).key("status"))
         }
@@ -108,19 +114,16 @@ impl Music {
                 .key("discography")
                 .grow(1.)
                 .min_w(0.)
-                .pl(8.)
-                .pr(18.)
-                .child(tracks.scroll_bar_styled(bar_style())),
+                .child(tracks.scroll_bar_styled(library_bar())),
         )
     }
     fn release_row(&self, i: usize, l: Layout) -> El {
         let mut tracks = col().key(format!("release-row-{i}")).w_full();
         if let Some(album) = self.m.releases.get(&i) {
-            let play = click(format!("release-{i}"), A::Activate(i))
+            let play = primary(click(format!("release-{i}"), A::Activate(i)))
                 .size(72., 32.)
                 .center()
                 .gap(6.)
-                .fill(rgb(PRIMARY))
                 .child(self.icon(PlayFill, PANEL))
                 .child(label("Play", 14., PANEL));
             tracks = tracks.child(
@@ -167,12 +170,16 @@ impl Music {
             let compact = l.main < 700.;
             let n = if l.main < 480. { 112. } else { 200. };
             let action = |key, action, icon, title, primary| {
-                let mut b = click(key, action)
-                    .fill(rgb(if primary { PRIMARY } else { SELECT }))
-                    .size(if compact { 36. } else { 110. }, 36.)
-                    .center()
-                    .gap(6.)
-                    .child(self.icon(icon, if primary { PANEL } else { INK }));
+                let node = click(key, action);
+                let mut b = (if primary {
+                    super::primary(node)
+                } else {
+                    secondary(node)
+                })
+                .size(if compact { 40. } else { 128. }, 40.)
+                .center()
+                .gap(6.)
+                .child(self.icon(icon, if primary { PANEL } else { INK }));
                 if !compact {
                     b = b.child(weight(title, 16., if primary { PANEL } else { INK }, 500.))
                 }
@@ -243,11 +250,10 @@ impl Music {
             View::Songs(_) | View::Playlist { .. } | View::Artist { .. }
         ) {
             let mut buttons = line().h(40.).pl(9.).pb(8.).gap(12.).child(
-                click("shuffle", A::ShuffleSource)
+                secondary(click("shuffle", A::ShuffleSource))
                     .size(90., 30.)
                     .center()
                     .gap(6.)
-                    .fill(rgb(SELECT))
                     .child(self.icon(Shuffle, INK))
                     .child(weight("Shuffle", 14., INK, 500.)),
             );
@@ -336,6 +342,7 @@ impl Music {
                     .child(label(number.to_string(), 12., DIM).group_opacity(1., 0.))
                     .child(
                         click(format!("play-row-{i}"), A::Activate(i))
+                            .label(format!("Play {}", it.title))
                             .absolute(0., 0.)
                             .size(32., 32.)
                             .group_opacity(0., 1.)
@@ -354,7 +361,11 @@ impl Music {
             song = song
                 .child(self.art(it, 40.))
                 .child(track_info(it, playing).w(l.title))
-                .child(link(&it.album, &it.album_id, false, 14.).w(l.album))
+                .child(
+                    line()
+                        .w(l.album)
+                        .child(link(&it.album, &it.album_id, false, 14.)),
+                )
         }
         if self.m.view != View::Artists {
             song = song.child(right(&it.time, 48.))

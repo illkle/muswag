@@ -22,6 +22,7 @@ fn scene_size(size: (f32, f32)) -> Runtime<Music> {
                     id: i.to_string(),
                     title: format!("Song {i}"),
                     artist: "Test artist".into(),
+                    artist_id: "artist".into(),
                     ..Default::default()
                 })
                 .collect();
@@ -82,7 +83,7 @@ fn keyboard_zoom_and_modal_focus() {
         key(&mut rt, Key::Tab, false, false);
         assert!(matches!(
             rt.presented_focus_key(),
-            Some("field-0" | "field-1" | "public" | "submit" | "cancel")
+            Some("field-0" | "field-1" | "public" | "submit" | "cancel" | "close")
         ));
     }
     key(&mut rt, Key::Escape, false, false);
@@ -267,4 +268,129 @@ fn dragging_to_queue_edge_scrolls_until_release() {
     assert_eq!(rt.state.queue_offset.get().offset[1], last);
     assert!(rt.state.dragging.is_none());
     assert!(rt.presented("drag-preview").is_none());
+}
+
+#[test]
+fn library_scrollbar_stays_at_the_edge_over_player_controls() {
+    let mut rt = scene();
+    for view in [
+        View::Albums,
+        View::Album {
+            id: "record".into(),
+            name: "Record".into(),
+        },
+    ] {
+        rt.update(|s, _| {
+            s.m.view = view;
+            s.m.now = s.m.item(0).cloned();
+            s.refresh_library();
+        });
+        draw(&mut rt);
+        for (x, y) in [(516., 215.), (718., 706.), (1020., 706.), (1140., 706.)] {
+            rt.pointer_move(x, y);
+            draw(&mut rt);
+            let bar = rt
+                .elements()
+                .into_iter()
+                .find(|e| {
+                    e.key.as_deref() == Some("scroll-bar")
+                        && e.path.contains("viewport-scroll-area")
+                })
+                .unwrap();
+            let ([x, y, w, _], opacity) = rt.presented(&bar.path).unwrap();
+            assert!(
+                x + w <= WIDTH && x + w >= WIDTH - 4. && y >= TOP && opacity > 0.95,
+                "{x} {y} {w} {opacity} {}",
+                bar.path
+            );
+        }
+    }
+}
+
+#[test]
+fn links_underline_only_the_hovered_credit() {
+    let mut rt = scene();
+    let path = |rt: &Runtime<Music>, i| {
+        rt.elements()
+            .into_iter()
+            .find(|e| {
+                e.key.as_deref() == Some("link-underline") && e.path.contains(&format!("/row-{i}/"))
+            })
+            .unwrap()
+            .path
+    };
+    let first = path(&rt, 0);
+    let next = path(&rt, 1);
+    let ([x, y, w, _], opacity) = rt.presented(&first).unwrap();
+    assert_eq!(opacity, 0.);
+    assert!(w > 0. && w < 150.);
+    rt.pointer_move(x + w / 2., y - 6.);
+    draw(&mut rt);
+    assert_eq!(rt.presented(&first).unwrap().1, 1.);
+    assert_eq!(rt.presented(&next).unwrap().1, 0.);
+    rt.pointer_move(x + w + 20., y - 6.);
+    // The underline fades out after leaving the link.
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(rt.presented(&first).unwrap().1, 0.);
+}
+
+#[test]
+fn scrolled_tracks_pass_under_the_fixed_header() {
+    let mut rt = scene();
+    let start = rt.presented("top-bar").unwrap().0;
+    let y = rt.presented("row-0").unwrap().0[1];
+    rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., y - 12.));
+    draw(&mut rt);
+    assert_eq!(rt.presented("top-bar").unwrap().0, start);
+    assert_eq!(rt.presented("viewport").unwrap().0[1], 0.);
+    assert_eq!(rt.presented("row-0").unwrap().0[1], 12.);
+    rt.click("search");
+    draw(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("search"));
+}
+
+#[test]
+fn account_popover_and_dialogs_fit_the_minimum_window() {
+    let mut rt = scene_size((900., 600.));
+    for (control, dialog) in [
+        ("interval", Dialog::Sync),
+        ("playback-settings", Dialog::Playback),
+        ("updates", Dialog::About),
+        ("signin", Dialog::Login),
+        ("logout", Dialog::Logout),
+    ] {
+        rt.click("server");
+        draw(&mut rt);
+        let ([x, y, w, h], _) = rt.presented("panel-Settings").unwrap();
+        assert!(x + w <= NAV && y > 0. && y + h <= rt.presented("server").unwrap().0[1]);
+        rt.click(control);
+        draw(&mut rt);
+        assert_eq!(rt.state.m.dialog, Some(dialog));
+        let ([x, y, w, h], _) = rt.presented(&format!("panel-{dialog:?}")).unwrap();
+        assert_eq!(w, 448.);
+        assert!((x + w / 2. - 450.).abs() < 1. && y > 0. && y + h < 600.);
+        rt.pointer_down(20., 100.);
+        rt.pointer_up(20., 100.);
+        draw(&mut rt);
+        assert!(rt.state.m.dialog.is_none());
+        assert_eq!(rt.state.m.view, View::songs());
+    }
+}
+
+#[test]
+fn playlist_form_has_a_multiline_description_and_a_checkbox() {
+    let mut rt = scene();
+    rt.click("create");
+    draw(&mut rt);
+    let [_, y, _, h] = rt.presented("field-1").unwrap().0;
+    assert!(h > rt.presented("field-0").unwrap().0[3]);
+    assert!(rt.presented("public").unwrap().0[1] >= y + h);
+    rt.click("public");
+    draw(&mut rt);
+    assert!(rt.state.m.form.public);
+    rt.click("close");
+    draw(&mut rt);
+    assert!(rt.state.m.dialog.is_none());
 }

@@ -181,20 +181,21 @@ impl Music {
     fn scroll_drag(&self, x: f32, y: f32, tx: &mut Tx) {
         let (x, y) = (x / self.zoom.get(), y / self.zoom.get());
         let left = self.queue_left.get();
-        let (key, pos, top, footer) = if self.m.prefs.queue_open
+        let (key, pos, top, bottom) = if self.m.prefs.queue_open
             && (left..left + QUEUE).contains(&x)
             && (self.m.now.is_some()
                 || !self.m.manual_keys.is_empty()
                 || !self.m.upcoming.is_empty())
         {
-            ("queue-scroll", self.queue_offset.get(), QUEUE_TOP, 0.)
+            let pos = self.queue_offset.get();
+            ("queue-scroll", pos, QUEUE_TOP, QUEUE_TOP + pos.viewport[1])
         } else if (NAV..left).contains(&x) && self.m.current_playlist().is_some_and(|p| !p.readonly)
         {
-            ("viewport", self.offset.get(), TOP, PLAYER)
+            let pos = self.offset.get();
+            ("viewport", pos, TOP, pos.viewport[1] - PLAYER)
         } else {
             return;
         };
-        let bottom = top + pos.viewport[1] - footer;
         if !(top..bottom).contains(&y) {
             return;
         }

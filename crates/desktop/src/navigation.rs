@@ -84,7 +84,7 @@ impl Music {
         let last = self.m.total - 1;
         let (cols, height) = self.grid.get();
         let at = self.m.selected.cursor.unwrap_or(0);
-        let page = ((self.offset.get().viewport[1] - PLAYER) / height)
+        let page = ((self.offset.get().viewport[1] - PLAYER - TOP) / height)
             .floor()
             .max(1.) as usize
             * cols;

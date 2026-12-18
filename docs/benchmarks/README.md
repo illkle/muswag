@@ -10,3 +10,5 @@
 - **Memory** samples the app and its child processes after launch and after browsing through the first search. Each metric uses three trials. Prefer the macOS footprint for comparisons because summed resident set size can count shared pages more than once.
 
 For a typical latency, take the median within each app, catalog size, scenario, and measurement. Group navigation by round to distinguish first visits from revisits.
+
+[See the separate Rune measurements](rune.md) for the desktop before and after the Electron visual review.

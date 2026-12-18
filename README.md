@@ -43,15 +43,15 @@ For an isolated development profile, set `MUSWAG_HOME` to a new directory. This 
 - Drag selected songs within a playlist to reorder them. Drop onto a writable sidebar playlist to append songs. Escape cancels a drag.
 - Use Command or Ctrl with F for search, N for a playlist, R for sync and comma for settings. Zoom with Command or Ctrl and +, − or 0. Tab cycles through controls and Escape closes a dialog.
 - In Albums, open the sort menu to switch between year, artist and recently added or change cover size. Click a credit to open that artist, or click the current title or cover to open the album. Back restores your place in the list or grid.
-- Open **Playback settings** to check mpv, choose a binary or set an audio device. The app checks for mpv 0.38 or newer. When available, **Copy & open terminal** puts the install command on the clipboard and opens a terminal for you to review and run it. `MUSWAG_MPV_PATH` (or `MUSWAG_MPV`) and `MUSWAG_AUDIO_DEVICE` override saved choices.
+- Open **Playback engine** to check mpv, choose a binary or set an audio device. The app checks for mpv 0.38 or newer. When available, **Copy and open terminal** puts the install command on the clipboard and opens a terminal for you to review and run it. `MUSWAG_MPV_PATH` (or `MUSWAG_MPV`) and `MUSWAG_AUDIO_DEVICE` override saved choices.
 
 ## Sync and offline edits
 
-Click the server name to open the account menu. Use **Periodic sync** to set the refresh interval. New profiles sync on first launch and default to a week between automatic refreshes. The refresh button beside Playlists checks playlists independently.
+Click the server name to open the account menu. Use the gear beside **Sync library** to set the refresh interval. New profiles sync on first launch and default to a week between automatic refreshes. The refresh button beside Playlists checks playlists independently.
 
 Browsing, search and playlist edits work offline. Streaming requires the server. Search matches song titles, artists, albums, years and playlist names, including accent-insensitive matches and common typos. When the server supplies a matching scan identifier, the catalog refresh can skip reading unchanged albums’ tracks. Servers without that support require a full read.
 
-Pending playlist edits survive restart and catalog refresh. After an interrupted write, muswag checks the server before retrying. Review unresolved changes in the account menu. **Save as copy** keeps a separate playlist and **Use server** discards your pending edit. During logout you can sync or explicitly discard remaining edits.
+Pending playlist edits survive restart and catalog refresh. After an interrupted write, muswag checks the server before retrying. Review unresolved changes in **Library sync** or click **Review playlist edits** in the sidebar. **Save as copy** keeps a separate playlist and **Use server** discards your pending edit. During logout you can sync or explicitly discard remaining edits.
 
 ## Verification and preview limits
 

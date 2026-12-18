@@ -1,0 +1,485 @@
+Build,Song count,Trial,Round,Measurement,Value,Units
+ee0b270,10000,1,0,Launch to Albums,999.856,ms
+ee0b270,10000,1,0,Launch to Songs,125.196,ms
+ee0b270,10000,1,0,Idle after launch,46.0,MiB
+ee0b270,10000,1,1,Album grid,1.646,ms
+ee0b270,10000,1,1,Album detail,2.015,ms
+ee0b270,10000,1,1,Back to grid,0.315,ms
+ee0b270,10000,1,1,Artist (40 tracks),5.54,ms
+ee0b270,10000,1,1,Playlist (100 tracks),3.104,ms
+ee0b270,10000,1,1,Playlist (5000 tracks),45.452,ms
+ee0b270,10000,1,1,Return to Songs,0.389,ms
+ee0b270,10000,1,1,After browsing and search,78.0,MiB
+ee0b270,10000,1,2,Album grid,0.154,ms
+ee0b270,10000,1,2,Album detail,0.491,ms
+ee0b270,10000,1,2,Back to grid,0.365,ms
+ee0b270,10000,1,2,Artist (40 tracks),0.441,ms
+ee0b270,10000,1,2,Playlist (100 tracks),0.357,ms
+ee0b270,10000,1,2,Playlist (5000 tracks),0.265,ms
+ee0b270,10000,1,2,Return to Songs,0.315,ms
+ee0b270,10000,1,3,Album grid,0.319,ms
+ee0b270,10000,1,3,Album detail,0.295,ms
+ee0b270,10000,1,3,Back to grid,0.285,ms
+ee0b270,10000,1,3,Artist (40 tracks),0.407,ms
+ee0b270,10000,1,3,Playlist (100 tracks),0.432,ms
+ee0b270,10000,1,3,Playlist (5000 tracks),0.346,ms
+ee0b270,10000,1,3,Return to Songs,0.178,ms
+ee0b270,10000,2,0,Launch to Albums,155.047,ms
+ee0b270,10000,2,0,Launch to Songs,127.688,ms
+ee0b270,10000,2,0,Idle after launch,46.0,MiB
+ee0b270,10000,2,1,Album grid,2.128,ms
+ee0b270,10000,2,1,Album detail,3.135,ms
+ee0b270,10000,2,1,Back to grid,0.459,ms
+ee0b270,10000,2,1,Artist (40 tracks),4.965,ms
+ee0b270,10000,2,1,Playlist (100 tracks),3.218,ms
+ee0b270,10000,2,1,Playlist (5000 tracks),46.614,ms
+ee0b270,10000,2,1,Return to Songs,0.535,ms
+ee0b270,10000,2,1,After browsing and search,77.0,MiB
+ee0b270,10000,2,2,Album grid,0.174,ms
+ee0b270,10000,2,2,Album detail,0.221,ms
+ee0b270,10000,2,2,Back to grid,0.194,ms
+ee0b270,10000,2,2,Artist (40 tracks),0.32,ms
+ee0b270,10000,2,2,Playlist (100 tracks),0.347,ms
+ee0b270,10000,2,2,Playlist (5000 tracks),0.373,ms
+ee0b270,10000,2,2,Return to Songs,0.322,ms
+ee0b270,10000,2,3,Album grid,0.431,ms
+ee0b270,10000,2,3,Album detail,0.455,ms
+ee0b270,10000,2,3,Back to grid,0.41,ms
+ee0b270,10000,2,3,Artist (40 tracks),0.361,ms
+ee0b270,10000,2,3,Playlist (100 tracks),0.402,ms
+ee0b270,10000,2,3,Playlist (5000 tracks),0.267,ms
+ee0b270,10000,2,3,Return to Songs,0.322,ms
+ee0b270,10000,3,0,Launch to Albums,161.075,ms
+ee0b270,10000,3,0,Launch to Songs,125.16,ms
+ee0b270,10000,3,0,Idle after launch,46.0,MiB
+ee0b270,10000,3,1,Album grid,1.451,ms
+ee0b270,10000,3,1,Album detail,2.248,ms
+ee0b270,10000,3,1,Back to grid,0.28,ms
+ee0b270,10000,3,1,Artist (40 tracks),5.057,ms
+ee0b270,10000,3,1,Playlist (100 tracks),2.995,ms
+ee0b270,10000,3,1,Playlist (5000 tracks),43.499,ms
+ee0b270,10000,3,1,Return to Songs,0.378,ms
+ee0b270,10000,3,1,After browsing and search,78.0,MiB
+ee0b270,10000,3,2,Album grid,0.17,ms
+ee0b270,10000,3,2,Album detail,0.207,ms
+ee0b270,10000,3,2,Back to grid,0.31,ms
+ee0b270,10000,3,2,Artist (40 tracks),0.416,ms
+ee0b270,10000,3,2,Playlist (100 tracks),0.344,ms
+ee0b270,10000,3,2,Playlist (5000 tracks),0.455,ms
+ee0b270,10000,3,2,Return to Songs,0.561,ms
+ee0b270,10000,3,3,Album grid,0.392,ms
+ee0b270,10000,3,3,Album detail,0.444,ms
+ee0b270,10000,3,3,Back to grid,0.462,ms
+ee0b270,10000,3,3,Artist (40 tracks),0.317,ms
+ee0b270,10000,3,3,Playlist (100 tracks),0.307,ms
+ee0b270,10000,3,3,Playlist (5000 tracks),0.353,ms
+ee0b270,10000,3,3,Return to Songs,0.416,ms
+ee0b270,10000,4,0,Launch to Albums,147.924,ms
+ee0b270,10000,4,0,Launch to Songs,128.073,ms
+ee0b270,10000,4,1,Album grid,1.65,ms
+ee0b270,10000,4,1,Album detail,1.974,ms
+ee0b270,10000,4,1,Back to grid,0.175,ms
+ee0b270,10000,4,1,Artist (40 tracks),4.686,ms
+ee0b270,10000,4,1,Playlist (100 tracks),3.268,ms
+ee0b270,10000,4,1,Playlist (5000 tracks),47.315,ms
+ee0b270,10000,4,1,Return to Songs,0.407,ms
+ee0b270,10000,4,2,Album grid,0.39,ms
+ee0b270,10000,4,2,Album detail,0.469,ms
+ee0b270,10000,4,2,Back to grid,0.403,ms
+ee0b270,10000,4,2,Artist (40 tracks),0.332,ms
+ee0b270,10000,4,2,Playlist (100 tracks),0.333,ms
+ee0b270,10000,4,2,Playlist (5000 tracks),0.412,ms
+ee0b270,10000,4,2,Return to Songs,0.365,ms
+ee0b270,10000,4,3,Album grid,0.278,ms
+ee0b270,10000,4,3,Album detail,0.406,ms
+ee0b270,10000,4,3,Back to grid,0.412,ms
+ee0b270,10000,4,3,Artist (40 tracks),0.419,ms
+ee0b270,10000,4,3,Playlist (100 tracks),0.37,ms
+ee0b270,10000,4,3,Playlist (5000 tracks),0.298,ms
+ee0b270,10000,4,3,Return to Songs,0.292,ms
+ee0b270,10000,5,0,Launch to Albums,165.794,ms
+ee0b270,10000,5,0,Launch to Songs,124.394,ms
+ee0b270,10000,5,1,Album grid,1.53,ms
+ee0b270,10000,5,1,Album detail,2.003,ms
+ee0b270,10000,5,1,Back to grid,0.43,ms
+ee0b270,10000,5,1,Artist (40 tracks),5.191,ms
+ee0b270,10000,5,1,Playlist (100 tracks),1.478,ms
+ee0b270,10000,5,1,Playlist (5000 tracks),47.882,ms
+ee0b270,10000,5,1,Return to Songs,0.418,ms
+ee0b270,10000,5,2,Album grid,0.407,ms
+ee0b270,10000,5,2,Album detail,0.457,ms
+ee0b270,10000,5,2,Back to grid,0.47,ms
+ee0b270,10000,5,2,Artist (40 tracks),0.456,ms
+ee0b270,10000,5,2,Playlist (100 tracks),0.395,ms
+ee0b270,10000,5,2,Playlist (5000 tracks),0.332,ms
+ee0b270,10000,5,2,Return to Songs,0.393,ms
+ee0b270,10000,5,3,Album grid,0.348,ms
+ee0b270,10000,5,3,Album detail,0.441,ms
+ee0b270,10000,5,3,Back to grid,0.425,ms
+ee0b270,10000,5,3,Artist (40 tracks),0.344,ms
+ee0b270,10000,5,3,Playlist (100 tracks),0.337,ms
+ee0b270,10000,5,3,Playlist (5000 tracks),0.311,ms
+ee0b270,10000,5,3,Return to Songs,0.394,ms
+ee0b270,100000,1,0,Launch to Albums,332.377,ms
+ee0b270,100000,1,0,Launch to Songs,171.51,ms
+ee0b270,100000,1,0,Idle after launch,58.0,MiB
+ee0b270,100000,1,1,Album grid,1.973,ms
+ee0b270,100000,1,1,Album detail,3.242,ms
+ee0b270,100000,1,1,Back to grid,0.411,ms
+ee0b270,100000,1,1,Artist (40 tracks),6.0,ms
+ee0b270,100000,1,1,Playlist (100 tracks),3.664,ms
+ee0b270,100000,1,1,Playlist (5000 tracks),47.657,ms
+ee0b270,100000,1,1,Return to Songs,0.363,ms
+ee0b270,100000,1,1,After browsing and search,94.0,MiB
+ee0b270,100000,1,2,Album grid,0.181,ms
+ee0b270,100000,1,2,Album detail,0.345,ms
+ee0b270,100000,1,2,Back to grid,0.292,ms
+ee0b270,100000,1,2,Artist (40 tracks),0.391,ms
+ee0b270,100000,1,2,Playlist (100 tracks),0.308,ms
+ee0b270,100000,1,2,Playlist (5000 tracks),0.35,ms
+ee0b270,100000,1,2,Return to Songs,0.379,ms
+ee0b270,100000,1,3,Album grid,0.383,ms
+ee0b270,100000,1,3,Album detail,0.37,ms
+ee0b270,100000,1,3,Back to grid,0.388,ms
+ee0b270,100000,1,3,Artist (40 tracks),0.313,ms
+ee0b270,100000,1,3,Playlist (100 tracks),0.28,ms
+ee0b270,100000,1,3,Playlist (5000 tracks),0.194,ms
+ee0b270,100000,1,3,Return to Songs,0.33,ms
+ee0b270,100000,2,0,Launch to Albums,139.464,ms
+ee0b270,100000,2,0,Launch to Songs,128.618,ms
+ee0b270,100000,2,0,Idle after launch,58.0,MiB
+ee0b270,100000,2,1,Album grid,1.955,ms
+ee0b270,100000,2,1,Album detail,2.917,ms
+ee0b270,100000,2,1,Back to grid,0.366,ms
+ee0b270,100000,2,1,Artist (40 tracks),4.788,ms
+ee0b270,100000,2,1,Playlist (100 tracks),1.539,ms
+ee0b270,100000,2,1,Playlist (5000 tracks),42.605,ms
+ee0b270,100000,2,1,Return to Songs,0.242,ms
+ee0b270,100000,2,1,After browsing and search,95.0,MiB
+ee0b270,100000,2,2,Album grid,0.146,ms
+ee0b270,100000,2,2,Album detail,0.145,ms
+ee0b270,100000,2,2,Back to grid,0.132,ms
+ee0b270,100000,2,2,Artist (40 tracks),0.151,ms
+ee0b270,100000,2,2,Playlist (100 tracks),0.127,ms
+ee0b270,100000,2,2,Playlist (5000 tracks),0.13,ms
+ee0b270,100000,2,2,Return to Songs,0.139,ms
+ee0b270,100000,2,3,Album grid,0.147,ms
+ee0b270,100000,2,3,Album detail,0.154,ms
+ee0b270,100000,2,3,Back to grid,0.156,ms
+ee0b270,100000,2,3,Artist (40 tracks),0.186,ms
+ee0b270,100000,2,3,Playlist (100 tracks),0.131,ms
+ee0b270,100000,2,3,Playlist (5000 tracks),0.129,ms
+ee0b270,100000,2,3,Return to Songs,0.142,ms
+ee0b270,100000,3,0,Launch to Albums,158.491,ms
+ee0b270,100000,3,0,Launch to Songs,136.495,ms
+ee0b270,100000,3,0,Idle after launch,58.0,MiB
+ee0b270,100000,3,1,Album grid,1.835,ms
+ee0b270,100000,3,1,Album detail,1.055,ms
+ee0b270,100000,3,1,Back to grid,0.337,ms
+ee0b270,100000,3,1,Artist (40 tracks),3.015,ms
+ee0b270,100000,3,1,Playlist (100 tracks),1.453,ms
+ee0b270,100000,3,1,Playlist (5000 tracks),50.131,ms
+ee0b270,100000,3,1,Return to Songs,0.196,ms
+ee0b270,100000,3,1,After browsing and search,94.0,MiB
+ee0b270,100000,3,2,Album grid,0.14,ms
+ee0b270,100000,3,2,Album detail,0.154,ms
+ee0b270,100000,3,2,Back to grid,0.156,ms
+ee0b270,100000,3,2,Artist (40 tracks),0.143,ms
+ee0b270,100000,3,2,Playlist (100 tracks),0.177,ms
+ee0b270,100000,3,2,Playlist (5000 tracks),0.396,ms
+ee0b270,100000,3,2,Return to Songs,0.324,ms
+ee0b270,100000,3,3,Album grid,0.161,ms
+ee0b270,100000,3,3,Album detail,0.265,ms
+ee0b270,100000,3,3,Back to grid,0.419,ms
+ee0b270,100000,3,3,Artist (40 tracks),0.447,ms
+ee0b270,100000,3,3,Playlist (100 tracks),0.451,ms
+ee0b270,100000,3,3,Playlist (5000 tracks),0.388,ms
+ee0b270,100000,3,3,Return to Songs,0.374,ms
+ee0b270,100000,4,0,Launch to Albums,143.376,ms
+ee0b270,100000,4,0,Launch to Songs,127.157,ms
+ee0b270,100000,4,1,Album grid,1.323,ms
+ee0b270,100000,4,1,Album detail,1.479,ms
+ee0b270,100000,4,1,Back to grid,0.321,ms
+ee0b270,100000,4,1,Artist (40 tracks),7.225,ms
+ee0b270,100000,4,1,Playlist (100 tracks),3.556,ms
+ee0b270,100000,4,1,Playlist (5000 tracks),54.284,ms
+ee0b270,100000,4,1,Return to Songs,0.281,ms
+ee0b270,100000,4,2,Album grid,0.464,ms
+ee0b270,100000,4,2,Album detail,0.458,ms
+ee0b270,100000,4,2,Back to grid,0.402,ms
+ee0b270,100000,4,2,Artist (40 tracks),0.406,ms
+ee0b270,100000,4,2,Playlist (100 tracks),0.364,ms
+ee0b270,100000,4,2,Playlist (5000 tracks),0.358,ms
+ee0b270,100000,4,2,Return to Songs,0.429,ms
+ee0b270,100000,4,3,Album grid,0.303,ms
+ee0b270,100000,4,3,Album detail,0.336,ms
+ee0b270,100000,4,3,Back to grid,0.339,ms
+ee0b270,100000,4,3,Artist (40 tracks),0.277,ms
+ee0b270,100000,4,3,Playlist (100 tracks),0.278,ms
+ee0b270,100000,4,3,Playlist (5000 tracks),0.289,ms
+ee0b270,100000,4,3,Return to Songs,0.286,ms
+ee0b270,100000,5,0,Launch to Albums,146.342,ms
+ee0b270,100000,5,0,Launch to Songs,132.086,ms
+ee0b270,100000,5,1,Album grid,1.528,ms
+ee0b270,100000,5,1,Album detail,1.007,ms
+ee0b270,100000,5,1,Back to grid,0.165,ms
+ee0b270,100000,5,1,Artist (40 tracks),2.003,ms
+ee0b270,100000,5,1,Playlist (100 tracks),1.059,ms
+ee0b270,100000,5,1,Playlist (5000 tracks),48.003,ms
+ee0b270,100000,5,1,Return to Songs,0.46,ms
+ee0b270,100000,5,2,Album grid,0.308,ms
+ee0b270,100000,5,2,Album detail,0.415,ms
+ee0b270,100000,5,2,Back to grid,0.394,ms
+ee0b270,100000,5,2,Artist (40 tracks),0.459,ms
+ee0b270,100000,5,2,Playlist (100 tracks),0.371,ms
+ee0b270,100000,5,2,Playlist (5000 tracks),0.32,ms
+ee0b270,100000,5,2,Return to Songs,0.382,ms
+ee0b270,100000,5,3,Album grid,0.337,ms
+ee0b270,100000,5,3,Album detail,0.445,ms
+ee0b270,100000,5,3,Back to grid,0.288,ms
+ee0b270,100000,5,3,Artist (40 tracks),0.31,ms
+ee0b270,100000,5,3,Playlist (100 tracks),0.502,ms
+ee0b270,100000,5,3,Playlist (5000 tracks),0.394,ms
+ee0b270,100000,5,3,Return to Songs,0.554,ms
+UI revision,10000,1,0,Launch to Albums,817.922,ms
+UI revision,10000,1,0,Launch to Songs,134.174,ms
+UI revision,10000,1,0,Idle after launch,49.0,MiB
+UI revision,10000,1,1,Album grid,2.124,ms
+UI revision,10000,1,1,Album detail,3.327,ms
+UI revision,10000,1,1,Back to grid,0.344,ms
+UI revision,10000,1,1,Artist (40 tracks),5.342,ms
+UI revision,10000,1,1,Playlist (100 tracks),3.176,ms
+UI revision,10000,1,1,Playlist (5000 tracks),53.951,ms
+UI revision,10000,1,1,Return to Songs,0.511,ms
+UI revision,10000,1,1,After browsing and search,77.0,MiB
+UI revision,10000,1,2,Album grid,0.199,ms
+UI revision,10000,1,2,Album detail,0.298,ms
+UI revision,10000,1,2,Back to grid,0.294,ms
+UI revision,10000,1,2,Artist (40 tracks),0.365,ms
+UI revision,10000,1,2,Playlist (100 tracks),0.506,ms
+UI revision,10000,1,2,Playlist (5000 tracks),0.282,ms
+UI revision,10000,1,2,Return to Songs,0.393,ms
+UI revision,10000,1,3,Album grid,0.343,ms
+UI revision,10000,1,3,Album detail,0.419,ms
+UI revision,10000,1,3,Back to grid,0.455,ms
+UI revision,10000,1,3,Artist (40 tracks),0.489,ms
+UI revision,10000,1,3,Playlist (100 tracks),0.333,ms
+UI revision,10000,1,3,Playlist (5000 tracks),0.448,ms
+UI revision,10000,1,3,Return to Songs,0.803,ms
+UI revision,10000,2,0,Launch to Albums,157.566,ms
+UI revision,10000,2,0,Launch to Songs,125.317,ms
+UI revision,10000,2,0,Idle after launch,48.0,MiB
+UI revision,10000,2,1,Album grid,2.451,ms
+UI revision,10000,2,1,Album detail,3.324,ms
+UI revision,10000,2,1,Back to grid,0.366,ms
+UI revision,10000,2,1,Artist (40 tracks),5.446,ms
+UI revision,10000,2,1,Playlist (100 tracks),3.437,ms
+UI revision,10000,2,1,Playlist (5000 tracks),48.54,ms
+UI revision,10000,2,1,Return to Songs,0.352,ms
+UI revision,10000,2,1,After browsing and search,80.0,MiB
+UI revision,10000,2,2,Album grid,0.187,ms
+UI revision,10000,2,2,Album detail,0.465,ms
+UI revision,10000,2,2,Back to grid,0.292,ms
+UI revision,10000,2,2,Artist (40 tracks),0.301,ms
+UI revision,10000,2,2,Playlist (100 tracks),0.457,ms
+UI revision,10000,2,2,Playlist (5000 tracks),0.179,ms
+UI revision,10000,2,2,Return to Songs,0.162,ms
+UI revision,10000,2,3,Album grid,0.151,ms
+UI revision,10000,2,3,Album detail,0.136,ms
+UI revision,10000,2,3,Back to grid,0.15,ms
+UI revision,10000,2,3,Artist (40 tracks),0.158,ms
+UI revision,10000,2,3,Playlist (100 tracks),0.129,ms
+UI revision,10000,2,3,Playlist (5000 tracks),0.142,ms
+UI revision,10000,2,3,Return to Songs,0.142,ms
+UI revision,10000,3,0,Launch to Albums,138.332,ms
+UI revision,10000,3,0,Launch to Songs,132.713,ms
+UI revision,10000,3,0,Idle after launch,48.0,MiB
+UI revision,10000,3,1,Album grid,2.171,ms
+UI revision,10000,3,1,Album detail,1.071,ms
+UI revision,10000,3,1,Back to grid,0.161,ms
+UI revision,10000,3,1,Artist (40 tracks),2.024,ms
+UI revision,10000,3,1,Playlist (100 tracks),1.249,ms
+UI revision,10000,3,1,Playlist (5000 tracks),64.07,ms
+UI revision,10000,3,1,Return to Songs,0.162,ms
+UI revision,10000,3,1,After browsing and search,77.0,MiB
+UI revision,10000,3,2,Album grid,0.143,ms
+UI revision,10000,3,2,Album detail,0.143,ms
+UI revision,10000,3,2,Back to grid,0.141,ms
+UI revision,10000,3,2,Artist (40 tracks),0.155,ms
+UI revision,10000,3,2,Playlist (100 tracks),0.142,ms
+UI revision,10000,3,2,Playlist (5000 tracks),0.299,ms
+UI revision,10000,3,2,Return to Songs,0.441,ms
+UI revision,10000,3,3,Album grid,0.328,ms
+UI revision,10000,3,3,Album detail,0.373,ms
+UI revision,10000,3,3,Back to grid,0.345,ms
+UI revision,10000,3,3,Artist (40 tracks),0.354,ms
+UI revision,10000,3,3,Playlist (100 tracks),0.276,ms
+UI revision,10000,3,3,Playlist (5000 tracks),0.288,ms
+UI revision,10000,3,3,Return to Songs,0.332,ms
+UI revision,10000,4,0,Launch to Albums,316.555,ms
+UI revision,10000,4,0,Launch to Songs,260.762,ms
+UI revision,10000,4,1,Album grid,63.019,ms
+UI revision,10000,4,1,Album detail,47.145,ms
+UI revision,10000,4,1,Back to grid,0.139,ms
+UI revision,10000,4,1,Artist (40 tracks),61.269,ms
+UI revision,10000,4,1,Playlist (100 tracks),2.934,ms
+UI revision,10000,4,1,Playlist (5000 tracks),45.603,ms
+UI revision,10000,4,1,Return to Songs,0.155,ms
+UI revision,10000,4,2,Album grid,0.131,ms
+UI revision,10000,4,2,Album detail,0.188,ms
+UI revision,10000,4,2,Back to grid,0.247,ms
+UI revision,10000,4,2,Artist (40 tracks),0.43,ms
+UI revision,10000,4,2,Playlist (100 tracks),0.144,ms
+UI revision,10000,4,2,Playlist (5000 tracks),0.144,ms
+UI revision,10000,4,2,Return to Songs,0.336,ms
+UI revision,10000,4,3,Album grid,0.357,ms
+UI revision,10000,4,3,Album detail,0.664,ms
+UI revision,10000,4,3,Back to grid,0.259,ms
+UI revision,10000,4,3,Artist (40 tracks),0.279,ms
+UI revision,10000,4,3,Playlist (100 tracks),0.372,ms
+UI revision,10000,4,3,Playlist (5000 tracks),0.373,ms
+UI revision,10000,4,3,Return to Songs,0.53,ms
+UI revision,10000,5,0,Launch to Albums,142.499,ms
+UI revision,10000,5,0,Launch to Songs,124.662,ms
+UI revision,10000,5,1,Album grid,1.713,ms
+UI revision,10000,5,1,Album detail,1.89,ms
+UI revision,10000,5,1,Back to grid,0.438,ms
+UI revision,10000,5,1,Artist (40 tracks),4.935,ms
+UI revision,10000,5,1,Playlist (100 tracks),3.143,ms
+UI revision,10000,5,1,Playlist (5000 tracks),45.036,ms
+UI revision,10000,5,1,Return to Songs,0.585,ms
+UI revision,10000,5,2,Album grid,0.455,ms
+UI revision,10000,5,2,Album detail,0.343,ms
+UI revision,10000,5,2,Back to grid,0.409,ms
+UI revision,10000,5,2,Artist (40 tracks),0.523,ms
+UI revision,10000,5,2,Playlist (100 tracks),0.355,ms
+UI revision,10000,5,2,Playlist (5000 tracks),0.437,ms
+UI revision,10000,5,2,Return to Songs,0.464,ms
+UI revision,10000,5,3,Album grid,0.523,ms
+UI revision,10000,5,3,Album detail,0.34,ms
+UI revision,10000,5,3,Back to grid,0.534,ms
+UI revision,10000,5,3,Artist (40 tracks),0.326,ms
+UI revision,10000,5,3,Playlist (100 tracks),0.174,ms
+UI revision,10000,5,3,Playlist (5000 tracks),0.157,ms
+UI revision,10000,5,3,Return to Songs,0.156,ms
+UI revision,100000,1,0,Launch to Albums,202.929,ms
+UI revision,100000,1,0,Launch to Songs,217.471,ms
+UI revision,100000,1,0,Idle after launch,60.0,MiB
+UI revision,100000,1,1,Album grid,1.963,ms
+UI revision,100000,1,1,Album detail,3.082,ms
+UI revision,100000,1,1,Back to grid,0.397,ms
+UI revision,100000,1,1,Artist (40 tracks),11.239,ms
+UI revision,100000,1,1,Playlist (100 tracks),3.643,ms
+UI revision,100000,1,1,Playlist (5000 tracks),48.581,ms
+UI revision,100000,1,1,Return to Songs,0.392,ms
+UI revision,100000,1,1,After browsing and search,94.0,MiB
+UI revision,100000,1,2,Album grid,0.201,ms
+UI revision,100000,1,2,Album detail,0.401,ms
+UI revision,100000,1,2,Back to grid,0.283,ms
+UI revision,100000,1,2,Artist (40 tracks),0.37,ms
+UI revision,100000,1,2,Playlist (100 tracks),0.402,ms
+UI revision,100000,1,2,Playlist (5000 tracks),0.315,ms
+UI revision,100000,1,2,Return to Songs,0.397,ms
+UI revision,100000,1,3,Album grid,0.439,ms
+UI revision,100000,1,3,Album detail,0.51,ms
+UI revision,100000,1,3,Back to grid,0.488,ms
+UI revision,100000,1,3,Artist (40 tracks),0.283,ms
+UI revision,100000,1,3,Playlist (100 tracks),0.431,ms
+UI revision,100000,1,3,Playlist (5000 tracks),0.396,ms
+UI revision,100000,1,3,Return to Songs,0.485,ms
+UI revision,100000,2,0,Launch to Albums,136.044,ms
+UI revision,100000,2,0,Launch to Songs,137.739,ms
+UI revision,100000,2,0,Idle after launch,59.0,MiB
+UI revision,100000,2,1,Album grid,2.89,ms
+UI revision,100000,2,1,Album detail,2.426,ms
+UI revision,100000,2,1,Back to grid,0.362,ms
+UI revision,100000,2,1,Artist (40 tracks),7.099,ms
+UI revision,100000,2,1,Playlist (100 tracks),3.027,ms
+UI revision,100000,2,1,Playlist (5000 tracks),47.613,ms
+UI revision,100000,2,1,Return to Songs,0.487,ms
+UI revision,100000,2,1,After browsing and search,94.0,MiB
+UI revision,100000,2,2,Album grid,0.225,ms
+UI revision,100000,2,2,Album detail,0.276,ms
+UI revision,100000,2,2,Back to grid,0.539,ms
+UI revision,100000,2,2,Artist (40 tracks),0.269,ms
+UI revision,100000,2,2,Playlist (100 tracks),0.27,ms
+UI revision,100000,2,2,Playlist (5000 tracks),0.266,ms
+UI revision,100000,2,2,Return to Songs,0.312,ms
+UI revision,100000,2,3,Album grid,0.387,ms
+UI revision,100000,2,3,Album detail,0.56,ms
+UI revision,100000,2,3,Back to grid,0.39,ms
+UI revision,100000,2,3,Artist (40 tracks),0.377,ms
+UI revision,100000,2,3,Playlist (100 tracks),0.564,ms
+UI revision,100000,2,3,Playlist (5000 tracks),0.668,ms
+UI revision,100000,2,3,Return to Songs,0.329,ms
+UI revision,100000,3,0,Launch to Albums,140.891,ms
+UI revision,100000,3,0,Launch to Songs,128.052,ms
+UI revision,100000,3,0,Idle after launch,59.0,MiB
+UI revision,100000,3,1,Album grid,2.312,ms
+UI revision,100000,3,1,Album detail,2.691,ms
+UI revision,100000,3,1,Back to grid,0.456,ms
+UI revision,100000,3,1,Artist (40 tracks),5.884,ms
+UI revision,100000,3,1,Playlist (100 tracks),3.531,ms
+UI revision,100000,3,1,Playlist (5000 tracks),54.767,ms
+UI revision,100000,3,1,Return to Songs,0.305,ms
+UI revision,100000,3,1,After browsing and search,94.0,MiB
+UI revision,100000,3,2,Album grid,0.155,ms
+UI revision,100000,3,2,Album detail,0.383,ms
+UI revision,100000,3,2,Back to grid,0.291,ms
+UI revision,100000,3,2,Artist (40 tracks),0.359,ms
+UI revision,100000,3,2,Playlist (100 tracks),0.345,ms
+UI revision,100000,3,2,Playlist (5000 tracks),0.38,ms
+UI revision,100000,3,2,Return to Songs,0.593,ms
+UI revision,100000,3,3,Album grid,0.374,ms
+UI revision,100000,3,3,Album detail,0.637,ms
+UI revision,100000,3,3,Back to grid,0.435,ms
+UI revision,100000,3,3,Artist (40 tracks),0.542,ms
+UI revision,100000,3,3,Playlist (100 tracks),0.316,ms
+UI revision,100000,3,3,Playlist (5000 tracks),0.346,ms
+UI revision,100000,3,3,Return to Songs,0.541,ms
+UI revision,100000,4,0,Launch to Albums,139.423,ms
+UI revision,100000,4,0,Launch to Songs,123.562,ms
+UI revision,100000,4,1,Album grid,1.603,ms
+UI revision,100000,4,1,Album detail,1.692,ms
+UI revision,100000,4,1,Back to grid,0.443,ms
+UI revision,100000,4,1,Artist (40 tracks),10.126,ms
+UI revision,100000,4,1,Playlist (100 tracks),5.427,ms
+UI revision,100000,4,1,Playlist (5000 tracks),48.893,ms
+UI revision,100000,4,1,Return to Songs,0.448,ms
+UI revision,100000,4,2,Album grid,0.326,ms
+UI revision,100000,4,2,Album detail,0.43,ms
+UI revision,100000,4,2,Back to grid,0.317,ms
+UI revision,100000,4,2,Artist (40 tracks),0.479,ms
+UI revision,100000,4,2,Playlist (100 tracks),0.423,ms
+UI revision,100000,4,2,Playlist (5000 tracks),0.365,ms
+UI revision,100000,4,2,Return to Songs,0.587,ms
+UI revision,100000,4,3,Album grid,0.305,ms
+UI revision,100000,4,3,Album detail,0.399,ms
+UI revision,100000,4,3,Back to grid,0.461,ms
+UI revision,100000,4,3,Artist (40 tracks),0.259,ms
+UI revision,100000,4,3,Playlist (100 tracks),0.711,ms
+UI revision,100000,4,3,Playlist (5000 tracks),0.656,ms
+UI revision,100000,4,3,Return to Songs,0.446,ms
+UI revision,100000,5,0,Launch to Albums,135.233,ms
+UI revision,100000,5,0,Launch to Songs,129.647,ms
+UI revision,100000,5,1,Album grid,1.537,ms
+UI revision,100000,5,1,Album detail,1.056,ms
+UI revision,100000,5,1,Back to grid,0.444,ms
+UI revision,100000,5,1,Artist (40 tracks),8.011,ms
+UI revision,100000,5,1,Playlist (100 tracks),5.374,ms
+UI revision,100000,5,1,Playlist (5000 tracks),51.169,ms
+UI revision,100000,5,1,Return to Songs,0.39,ms
+UI revision,100000,5,2,Album grid,0.142,ms
+UI revision,100000,5,2,Album detail,0.156,ms
+UI revision,100000,5,2,Back to grid,0.141,ms
+UI revision,100000,5,2,Artist (40 tracks),0.173,ms
+UI revision,100000,5,2,Playlist (100 tracks),0.147,ms
+UI revision,100000,5,2,Playlist (5000 tracks),0.16,ms
+UI revision,100000,5,2,Return to Songs,0.341,ms
+UI revision,100000,5,3,Album grid,0.274,ms
+UI revision,100000,5,3,Album detail,0.142,ms
+UI revision,100000,5,3,Back to grid,0.193,ms
+UI revision,100000,5,3,Artist (40 tracks),0.422,ms
+UI revision,100000,5,3,Playlist (100 tracks),0.277,ms
+UI revision,100000,5,3,Playlist (5000 tracks),0.271,ms
+UI revision,100000,5,3,Return to Songs,0.324,ms

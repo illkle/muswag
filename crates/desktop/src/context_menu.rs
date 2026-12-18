@@ -29,15 +29,29 @@ impl Music {
     pub(super) fn menu(&self, x: i32, y: i32, width: f32, height: f32) -> El {
         let mut menu = col()
             .key("context-menu")
-            .w(246.)
+            .w(260.)
             .max_h(330.)
+            .scroll(ScrollSpec::default())
             .padding(6.)
             .gap(3.)
             .radius(10.)
             .fill(rgb(PANEL))
             .border(1., rgb(TRACK))
-            .modal_tx(false, |s: &mut Self, tx| s.act(A::Cancel, tx));
-        let item = |id, name, a| click(id, a).h(32.).px(10.).child(label(name, 14., INK));
+            .modal_tx(true, |s: &mut Self, tx| s.act(A::Cancel, tx));
+        let item = |id, name, a| {
+            click(id, a).h(32.).px(10.).hover_fill(rgb(SELECT)).child(
+                label(
+                    name,
+                    14.,
+                    if id == "delete-list" || id == "remove-tracks" {
+                        theme::DANGER
+                    } else {
+                        INK
+                    },
+                )
+                .shrink(),
+            )
+        };
         if let Source::Playlist(id) = &self.target {
             if self.m.entries.iter().any(|p| &p.id == id && !p.readonly) {
                 menu = menu
@@ -70,16 +84,21 @@ impl Music {
                 Source::Track(id) => A::CreateWithSongs(vec![id.clone()]),
                 Source::Album(id, _) => {
                     let id = id.clone();
-                    return menu.absolute(x as f32, y as f32).child(
-                        line()
-                            .key("add-album")
-                            .h(32.)
-                            .child(label("Add album to queue", 14., INK))
-                            .on_press(move |s: &mut Self, tx: &mut Tx| {
-                                s.m.drop_album(id.clone(), None);
-                                s.act(A::Cancel, tx)
-                            }),
-                    );
+                    return menu
+                        .absolute((x as f32).min(width - 264.), (y as f32).min(height - 52.))
+                        .child(
+                            line()
+                                .key("add-album")
+                                .px(10.)
+                                .radius(6.)
+                                .hover_fill(rgb(SELECT))
+                                .h(32.)
+                                .child(label("Add album to queue", 14., INK))
+                                .on_press(move |s: &mut Self, tx: &mut Tx| {
+                                    s.m.drop_album(id.clone(), None);
+                                    s.act(A::Cancel, tx)
+                                }),
+                        );
                 }
                 Source::Playlist(_) => unreachable!(),
             };
@@ -126,6 +145,16 @@ impl Music {
             }
             menu = menu.child(lists)
         }
-        menu.absolute((x as f32).min(width - 250.), (y as f32).min(height - 336.))
+        let left = (x as f32).min(width - 264.);
+        if y as f32 + 330. > height {
+            menu.pin(
+                Some(left),
+                None,
+                None,
+                Some((height - y as f32).min(height - 334.).max(4.)),
+            )
+        } else {
+            menu.absolute(left, y as f32)
+        }
     }
 }

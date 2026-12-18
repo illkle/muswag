@@ -13,6 +13,7 @@ impl Music {
         ] {
             history = history.child(
                 click(format!("history-{i:?}"), a)
+                    .disabled(disabled)
                     .size(32., 32.)
                     .center()
                     .child(self.icon(i, if disabled { QUIET } else { INK })),
@@ -26,7 +27,7 @@ impl Music {
                 .h(32.)
                 .gap(8.)
                 .child(self.icon(i, c))
-                .child(weight(name, 14., c, 440.).shrink());
+                .child(weight(name, 14., c, 400.).shrink());
             if on { d.fill(rgb(PANEL)) } else { d }
         };
         for (i, name, on, a) in m.nav_items() {
@@ -61,6 +62,9 @@ impl Music {
             .scroll(ScrollSpec::default())
             .gap(4.)
             .pt(4.);
+        if m.entries.is_empty() && !m.loading {
+            playlists = playlists.child(label("No playlists yet.", 13., DIM).padding(8.));
+        }
         for (i, p) in m.entries.iter().enumerate() {
             let (id, name) = (&p.id, &p.name);
             let on = matches!(&m.view,View::Playlist{id:k,..} if k==id);
@@ -103,7 +107,7 @@ impl Music {
         }
         if !m.pending_changes.is_empty() {
             sidebar = sidebar.child(
-                click("pending", A::Settings)
+                click("pending", A::SyncSettings)
                     .label("Changes pending")
                     .child(label("Review playlist edits", 13., ACCENT)),
             )

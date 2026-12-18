@@ -6,6 +6,8 @@ mod library;
 mod navigation;
 mod panel;
 mod player;
+mod popovers;
+mod preferences;
 mod queue_panel;
 #[cfg(all(test, feature = "snap"))]
 mod scene_tests;
@@ -14,8 +16,15 @@ mod updates;
 use drag::Source;
 use rune::TextEdit;
 use rune_kit_core::{ScrollBar, ScrollBarStyle};
+// Bind visibility to the whole library, including the floating transport.
+fn library_bar() -> ScrollBarStyle {
+    bar_style().track_offset(TOP, 0.).hover_target()
+}
 fn bar_style() -> ScrollBarStyle {
     ScrollBarStyle::native(rgb(0x454545), rgb(QUIET))
+        .inside()
+        .webkit_parts(10., 3., 0.)
+        .min_thumb(40.)
 }
 use std::{cell::Cell, rc::Rc};
 mod theme;
@@ -45,6 +54,7 @@ struct Music {
     target: Source,
     fields: Vec<TextEdit>,
     search: TextEdit,
+    seeking: Option<(u64, f64)>,
     history: navigation::History,
     offset: Rc<Cell<rune::ScrollPos>>,
     queue_offset: Rc<Cell<rune::ScrollPos>>,
@@ -107,6 +117,7 @@ impl Music {
             target: Source::Rows(0),
             fields: vec![],
             search: TextEdit::new(""),
+            seeking: None,
             icons: Icons::new(make),
             dragging: None,
             marker: None,
@@ -243,7 +254,7 @@ impl Music {
         }
         let was_searching = self.m.search.focused;
         let pos = self.offset.get();
-        let (offset, height) = (pos.offset[1], pos.viewport[1]);
+        let (offset, height) = (pos.offset[1], pos.viewport[1] - TOP);
         let handled = self.album_key(key, e.mods.shift, cmd)
             || self.m.key_in_view(
                 key,
@@ -342,7 +353,17 @@ impl Music {
             } else {
                 click("clear", A::ClearSearch).child(self.icon(X, DIM))
             });
-        let mut top = line().h(42.).pt(2.).justify_center().child(search);
+        let mut top = line()
+            .key("top-bar")
+            .absolute(0., 0.)
+            .w(l.main)
+            .h(TOP)
+            .pt(2.)
+            .window_drag()
+            .wheel_passes_below()
+            .justify_center()
+            .gradient(rgb(BG), rgb(BG).alpha(0.))
+            .child(search);
         if m.view == View::Albums {
             let (order, icon) = m.album_control();
             let mut button = click("order", A::AlbumMenu)
@@ -371,6 +392,7 @@ impl Music {
                 };
                 controls = controls.child(el().size(1., 32.).fill(rgb(TRACK))).child(
                     click("reverse", A::AlbumOrder(reverse))
+                        .label("Reverse sort order")
                         .size(32., 32.)
                         .center()
                         .child(self.icon(icon, DIM)),
@@ -423,7 +445,7 @@ impl Music {
         self.grid.set((l.cols, l.tile + 44.));
         self.queue_left.set(NAV + l.main);
         let albums = m.view == View::Albums;
-        let mut library = col().key("library").w(l.main).child(self.top(l));
+        let mut library = col().key("library").w(l.main).scroll_bar_hover("viewport");
         let version = (
             self.revision,
             m.generation,
@@ -435,12 +457,7 @@ impl Music {
             if matches!(m.view, View::Artist { .. }) {
                 self.artist_view(l)
             } else {
-                let mut content = col()
-                    .key(format!("content-{}", m.generation))
-                    .grow(1.)
-                    .min_h(0.)
-                    .pl(8.)
-                    .pr(if albums { 24. } else { 18. });
+                let mut content = col().grow(1.).min_h(0.);
                 let heading = if albums || m.view == View::Artists {
                     el().h(0.)
                 } else {
@@ -476,19 +493,28 @@ impl Music {
                                 let offset = self.offset.clone();
                                 move |p| offset.set(p)
                             })
+                            .pl(8.)
+                            .pr(if albums { 24. } else { 18. })
+                            .child(el().h(TOP))
                             .child(heading)
                             .child(body)
-                            .scroll_bar_styled(bar_style()),
+                            .scroll_bar_styled(library_bar()),
                     )
                 } else {
                     content = content
+                        .pt(TOP)
+                        .pl(8.)
+                        .pr(18.)
                         .child(heading)
                         .child(label(m.status(), 14., DIM).key("status").padding(8.))
                 }
                 content
             }
         });
-        library = library.child(content).child(self.player(l, h));
+        library = library
+            .child(content)
+            .child(self.top(l))
+            .child(self.player(l, h));
         if m.search.visible() {
             library = library.child(self.results(l))
         }
@@ -580,7 +606,20 @@ fn link(name: &str, id: &str, artist: bool, size: f32) -> El {
             name: name.into(),
         }
     };
-    entry
+    line()
+        .hover_group()
+        .label(name)
+        .min_w(0.)
+        .shrink()
+        .child(entry.group_color(rgb(INK)))
+        .child(
+            el().key("link-underline")
+                .absolute(0., size + 2.)
+                .w_full()
+                .h(1.)
+                .fill(rgb(INK))
+                .group_opacity(0., 1.),
+        )
         .role("link")
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut Music, tx: &mut Tx| s.act(A::Open(target.clone()), tx))
@@ -609,6 +648,16 @@ fn info(it: &Item, active: bool) -> El {
         .min_w(0.)
         .child(label(&it.title, 14., if active { ACCENT } else { INK }))
         .child(label(&it.artist, 12., DIM))
+}
+fn primary(node: El) -> El {
+    node.fill(rgb(PRIMARY))
+        .hover_fill(rgb(theme::PRIMARY_HOVER))
+        .press_fill(rgb(theme::PRIMARY_PRESS))
+}
+fn secondary(node: El) -> El {
+    node.fill(rgb(SELECT))
+        .hover_fill(rgb(TRACK))
+        .press_fill(rgb(BORDER))
 }
 fn click(key: impl Into<String>, a: A) -> El {
     let node = line().key(key.into()).role("button").focusable(true);
