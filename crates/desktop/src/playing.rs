@@ -7,6 +7,8 @@ use std::sync::LazyLock;
 pub(super) static SHADER: LazyLock<ShaderSpec> =
     LazyLock::new(|| ShaderSpec::new(include_str!("playing.wgsl")));
 
+const TURN_SECONDS: f32 = 24.;
+
 // Two cascaded low-pass filters, integrated exactly for a constant target.
 // Retaining the intermediate value keeps velocity continuous on reversal.
 fn ease(value: f32, lead: &mut f32, target: f32, step: f32) -> f32 {
@@ -63,7 +65,9 @@ pub(super) struct Indicator {
     pub running: Cell<bool>,
     previous: Option<f64>,
     envelope: Envelope,
-    glow: Live<[f32; 4]>,
+    rotation: f32,
+    // Three glow levels and the clockwise rotation in turns.
+    signal: Live<[f32; 4]>,
     dots: [Live<[f32; 4]>; 3],
     pause_lead: f32,
     // Orbit time, loading sweep, spinner-to-ring blend, pause blend.
@@ -77,7 +81,8 @@ impl Default for Indicator {
             running: Cell::new(false),
             previous: None,
             envelope: Envelope::default(),
-            glow: Live::new([0.; 4]),
+            rotation: 0.,
+            signal: Live::new([0.; 4]),
             dots: std::array::from_fn(|_| Live::new([0.; 4])),
             pause_lead: 0.,
             transport: Live::new([0., 1., 1., 0.]),
@@ -91,19 +96,21 @@ impl Indicator {
         let light = if theme::color(BG) == BG { 0. } else { 1. };
         let shader = ElementShader::new(&*SHADER).uniform_vec4([a, b, c, light]);
         if self.running.get() {
-            let mut shader = shader.live_vec4(&self.glow).live_vec4(&self.transport);
+            let mut shader = shader.live_vec4(&self.signal).live_vec4(&self.transport);
             for group in &self.dots {
                 shader = shader.live_vec4(group);
             }
             shader.clock(true)
         } else {
             // Reduced motion and settled pauses keep the artwork, without a clock.
-            shader.uniform_vec4([0.; 4]).uniform_vec4([
-                self.transport.get()[0],
-                1.,
-                1.,
-                if playing { 0. } else { 1. },
-            ])
+            shader
+                .uniform_vec4([0., 0., 0., self.rotation])
+                .uniform_vec4([
+                    self.transport.get()[0],
+                    1.,
+                    1.,
+                    if playing { 0. } else { 1. },
+                ])
         }
     }
 
@@ -140,7 +147,7 @@ impl Indicator {
 
     fn publish(&self) {
         let [bass, mid, treble] = self.envelope.pools;
-        self.glow.set([bass, mid, treble, 0.]);
+        self.signal.set([bass, mid, treble, self.rotation]);
         for (group, levels) in self.dots.iter().zip(self.envelope.dots.as_chunks::<4>().0) {
             group.set(*levels);
         }
@@ -174,6 +181,11 @@ impl Indicator {
         // would pull the dots to the centre before they reached their bars.
         if !playing {
             return;
+        }
+        // Keep each dot assigned to the same bar until the pause morph has
+        // fully reversed. The loading highlight runs on its own clock.
+        if pause == 0. {
+            self.rotation = (self.rotation + dt * mix / TURN_SECONDS).fract();
         }
         let input = self
             .sample
@@ -229,6 +241,23 @@ mod tests {
             assert!(env.pools[pool] > 0. && env.pools[pool] < peak);
             assert!(env.dots[band] < 0.02);
         }
+    }
+
+    #[test]
+    fn ring_turns_once_in_24_seconds_and_waits_for_the_pause_morph() {
+        let mut indicator = Indicator::default();
+        indicator.advance(0., true, false, None);
+        for i in 1..=97 {
+            indicator.advance(i as f64 * 0.25, true, false, None);
+            assert!((indicator.rotation - (i as f32 / 96.).fract()).abs() < 1e-5);
+        }
+        let angle = indicator.rotation;
+        indicator.advance(24.4, false, false, None);
+        indicator.advance(24.5, true, false, None);
+        assert_eq!(indicator.rotation, angle);
+        indicator.advance(24.75, true, false, None);
+        indicator.advance(25., true, false, None);
+        assert!(indicator.rotation > angle);
     }
 
     #[test]

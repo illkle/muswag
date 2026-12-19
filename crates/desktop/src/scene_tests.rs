@@ -879,7 +879,7 @@ fn playing_row_transitions_on_gpu() {
     assert_eq!(strip(&paused, 0.2), strip(&still, 0.2));
     rt.update(|s, tx| s.events(vec![Event::Player(Update::Pause(false))], tx));
     let resumed = capture(&mut rt, 30);
-    assert_eq!(dots(&resumed), dots(&idle));
+    assert!((radius(&resumed) - radius(&idle)).abs() < 0.5);
 
     // A very fast load may begin and end before Rune renders a single frame.
     rt.update(|s, tx| {
@@ -898,17 +898,32 @@ fn playing_row_transitions_on_gpu() {
     let full = capture(&mut rt, 12);
     assert!(strip(&full, 0.8) > strip(&sweeping, 0.8) + 8.);
 
-    // Measure the actual dots in clockwise sectors. This catches a shared
-    // radius, mirrored bands and misaligned shader uniforms.
+    // Locate the first extended dot, then predict the other positions from
+    // elapsed time. The band order and the rotation must both be clockwise.
+    let mut origin = None;
     for band in 0..BAND_COUNT {
         let mut bands = [0.; BAND_COUNT];
         bands[band] = 1.;
         rt.update(|s, tx| s.events(vec![Event::Position(2., bands)], tx));
         let hit = capture(&mut rt, 6);
+        let points = dots(&hit);
+        let (start, angle) = *origin.get_or_insert_with(|| {
+            let (mut x, mut y) = (0_f32, 0_f32);
+            for &(dx, dy) in &points {
+                let (dx, dy) = (dx as f32 + 0.5, dy as f32 + 0.5);
+                if dx.hypot(dy) > 9. {
+                    x += dx;
+                    y += dy;
+                }
+            }
+            (rt.clock(), x.atan2(-y) / std::f32::consts::TAU)
+        });
+        let rotation = angle + (rt.clock() - start) as f32 / 24.;
         let mut radii = [0_f32; BAND_COUNT];
-        for (x, y) in dots(&hit) {
+        for (x, y) in points {
             let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
-            let turn = (x.atan2(-y) / std::f32::consts::TAU).rem_euclid(1.);
+            let turn = (x.atan2(-y) / std::f32::consts::TAU - rotation + 0.5 / BAND_COUNT as f32)
+                .rem_euclid(1.);
             let sector = (turn * BAND_COUNT as f32) as usize;
             radii[sector] = radii[sector].max(x.hypot(y));
         }

@@ -4,28 +4,27 @@ fn swatch(index: u32) -> vec3<f32> {
     return vec3<f32>(f32(c >> 16u), f32((c >> 8u) & 255u), f32(c & 255u))/255.;
 }
 
-fn dots(p: vec2<f32>, t: f32, playing: f32, pause: f32) -> f32 {
+fn dots(p: vec2<f32>, t: f32, spin: f32, playing: f32, pause: f32) -> f32 {
     if dot(p,p) > 196. { return 0.; }
-    // Six dots per semicircle. Each half flattens into its own pause bar,
-    // preserving the vertical order of the dots throughout the transition.
-    let point = vec2(abs(p.x),p.y);
+    // Round to the nearest slot only for the pause destination. Each band
+    // moves continuously around the circle, including across the vertical.
+    let offset = u32(floor(spin*12. + .5));
     var ink = 0.;
-    for (var i = 0; i < 6; i++) {
-        let n = f32(i) - 2.5;
-        let angle = n * (6.2831853/12.);
-        // Frequency increases clockwise from the top. Mirroring the geometry
-        // must not mirror the spectrum on the opposite side.
-        let band = select(i, 11-i, p.x < 0.);
-        let level = rune_param(12u + u32(band));
+    for (var band = 0u; band < 12u; band++) {
+        let turn = (f32(band)-2.5)/12. + spin;
+        let angle = turn*6.2831853;
+        let level = rune_param(12u + band);
         let radius = mix(8., 6.4 + 5.7*level, playing);
         let circle = radius*vec2(cos(angle),sin(angle));
-        let center = mix(circle, vec2(3.2, n*2.52), pause);
-        let turn = select(n/12., .5-n/12., p.x < 0.);
+        let slot = (band + offset) % 12u;
+        let row = f32(min(slot, 11u-slot)) - 2.5;
+        let bar = vec2(select(-3.2, 3.2, slot < 6u), row*2.52);
+        let center = mix(circle, bar, pause);
         let phase = fract(t*.82 - turn);
         let head = smoothstep(0., .09, phase)*exp2(-4.*max(0., phase-.09));
         let loading = (1.-playing)*(1.-pause);
         let size = mix(mix(1.37, 1.10 + head*.70, loading), 1.64, pause);
-        let delta = abs(point-center);
+        let delta = abs(p-center);
         // Close the gaps gently as the dots touch.
         let dist = length(vec2(delta.x, max(0., delta.y - 1.1*pause*pause)));
         ink = max(ink, (1.-smoothstep(size-.5,size+.5,dist))*mix(1.,.29+.71*head,loading));
@@ -79,7 +78,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let adjust = (over*over) / ((over+.35)*(over+.65));
     let bg = rune_linear_to_srgb(mix(linear,ink,adjust));
     let p = (uv*u_rune.size) - vec2(22.,u_rune.size.y*.5);
-    let ring = dots(p,t,playing,pause);
+    let ring = dots(p,t,signal.w,playing,pause);
     let foreground = mix(first,vec3(1.-light),.76);
     let mask = min(1.,base.a/.1);
     return rune_from_srgb(vec4(mix(bg,foreground,ring),mask*mix(.89,1.,ring)));
