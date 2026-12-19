@@ -42,6 +42,8 @@ A local loopback stream saves the bytes requested by mpv. Completed tracks can r
 
 The five bars follow the playing track from bass to treble. An mpv audio filter measures levels during playback, including Opus and cached recordings. The filter also works with disk caching disabled. The visualizer keeps running when another window has focus. Muswag removes the filter when Rune reports the window as hidden or fully covered, the playing row scrolls away, playback pauses or stalls, or reduced motion is enabled. Builds of mpv without the required filters use the static playing icon. No analysis data is saved.
 
+Open **Visualizers** in the sidebar to compare eight effects. Click a row to enlarge it. **Live** shares one mpv filter across all previews. **Demo** simulates a beat and **No signal** lets the effects settle into their idle motion. Neither changes playback. Echo, Ripple and Sonogram use a rolling 2.4 seconds of data in memory. The previews leave the playing indicator in the library unchanged.
+
 See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-live.md).
 
 ## Controls

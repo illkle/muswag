@@ -68,6 +68,7 @@ pub use layout::*;
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
     Songs(String),
+    Visualizers,
     Albums,
     Artists,
     Artist { id: String, name: String },
@@ -81,6 +82,7 @@ impl View {
     pub fn name(&self) -> &str {
         match self {
             Self::Songs(_) => "Songs",
+            Self::Visualizers => "Visualizers",
             Self::Albums => "Albums",
             Self::Artists => "Artists",
             Self::Artist { name, .. } | Self::Playlist { name, .. } => name,
@@ -647,7 +649,10 @@ impl<I> Model<I> {
         self.pending_placement = None;
         self.total = 0;
         self.scroll = Some(0);
-        self.loading = true;
+        self.loading = self.view != View::Visualizers;
+        if !self.loading {
+            return;
+        }
         if let Some(i) = self.recent.iter().position(|(v, _)| v == &self.view) {
             let (_, page) = self.recent.remove(i);
             self.set_page(0, page);
@@ -1226,7 +1231,9 @@ impl<I> Model<I> {
         match key {
             "escape" if !self.selected.rows.is_empty() => self.selected = Selection::default(),
             "escape" => match self.view {
-                View::Album { .. } | View::Artist { .. } => self.act(Action::Back),
+                View::Album { .. } | View::Artist { .. } | View::Visualizers => {
+                    self.act(Action::Back)
+                }
                 _ => {
                     self.selected = Selection::default();
                     self.prefix.clear();

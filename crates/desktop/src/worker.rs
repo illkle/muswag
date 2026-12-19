@@ -848,6 +848,7 @@ impl State {
                 page.total = total;
                 albums
             }
+            View::Visualizers => return Ok(page),
             View::Artists => self.db.artists()?,
             View::Album { id, .. } => {
                 let (album, songs) = self.db.album(id)?;

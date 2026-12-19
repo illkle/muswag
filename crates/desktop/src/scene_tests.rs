@@ -7,12 +7,10 @@ fn scene() -> Runtime<Music> {
     scene_size((WIDTH, HEIGHT))
 }
 fn scene_size(size: (f32, f32)) -> Runtime<Music> {
-    let app = App::new(AppSpec::new(
-        "Test",
-        (WIDTH, HEIGHT),
-        || unreachable!(),
-        Music::view,
-    ));
+    let app = App::new(AppSpec {
+        poll: Some(Music::poll_visualizers),
+        ..AppSpec::new("Test", (WIDTH, HEIGHT), || unreachable!(), Music::view)
+    });
     let app = commands::menus(app);
     let handle = app.handle();
     let mut rt = app
@@ -572,5 +570,135 @@ fn playing_shader_only_runs_for_visible_playback() {
         assert_eq!(rt.presented(wave).is_some(), visible);
         assert_eq!(rt.state.meter.get(), visible);
         assert!(rt.presented("play-status-0").is_some());
+    }
+}
+
+#[test]
+fn visualizers_share_playback_and_suspend_analysis() {
+    let mut rt = scene();
+    rt.update(|s, tx| {
+        s.m.now = s.m.item(0).cloned();
+        s.events(
+            vec![
+                Event::MeterAvailable(true),
+                Event::Player(Update::Pause(false)),
+            ],
+            tx,
+        );
+    });
+    draw(&mut rt);
+    rt.click("Visualizers");
+    draw(&mut rt);
+    assert_eq!(rt.state.m.view, View::Visualizers);
+    assert!(!rt.state.meter.get());
+    rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
+    draw(&mut rt);
+    assert!(rt.state.meter.get());
+    rt.update(|s, tx| s.events(vec![Event::Position(1., [0.8; 5])], tx));
+    draw(&mut rt);
+    assert_eq!(rt.state.bands.get(), [0.8; 4]);
+    assert!(rt.state.lab.sample_time.is_some());
+    rt.set_live_visible(false);
+    assert!(rt.state.lab.sample_time.is_none());
+    assert!(!rt.state.meter.get());
+    rt.set_live_visible(true);
+    draw(&mut rt);
+    assert!(rt.state.meter.get());
+    rt.click("viz-demo");
+    draw(&mut rt);
+    assert!(!rt.state.meter.get());
+    assert!(rt.animating());
+    let frames = rt.state.m.rendered_frames();
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(frames, rt.state.m.rendered_frames());
+    let height = rt.presented("viz-shader-0").unwrap().0[3];
+    rt.click("visualizer-0");
+    draw(&mut rt);
+    assert!(rt.presented("viz-shader-0").unwrap().0[3] > height);
+    rt.click("viz-silence");
+    draw(&mut rt);
+    assert!(!rt.state.meter.get());
+    rt.click("viz-live");
+    draw(&mut rt);
+    assert!(rt.state.meter.get());
+    rt.window_focus(true);
+    rt.window_focus(false);
+    draw(&mut rt);
+    assert!(rt.state.meter.get());
+    rt.set_system_reduced_motion(true);
+    draw(&mut rt);
+    assert!(!rt.state.meter.get());
+    assert!(!rt.state.lab.motion.get());
+    rt.set_system_reduced_motion(false);
+    draw(&mut rt);
+    assert!(rt.state.meter.get());
+    key(&mut rt, Key::Escape, false, false);
+    assert!(!rt.state.meter.get());
+    assert!(matches!(rt.state.m.view, View::Songs(_)));
+}
+
+#[test]
+fn last_visualizer_expands_above_the_player_in_a_small_window() {
+    let mut rt = scene_size((900., 600.));
+    rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
+    rt.update(|s, tx| s.act(A::ShowQueue, tx));
+    draw(&mut rt);
+    rt.click("Visualizers");
+    draw(&mut rt);
+    rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., 1200.));
+    draw(&mut rt);
+    rt.click("visualizer-7");
+    for _ in 0..45 {
+        rt.frame(1. / 60.);
+    }
+    let [_, y, _, h] = rt.presented("visualizer-7").unwrap().0;
+    assert!(h > 100. && y + h <= 600. - PLAYER, "row at {y}, height {h}");
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn all_visualizers_animate_on_gpu() {
+    use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
+    let gpu = Gpu::headless();
+    let dev = &gpu.device;
+    let mut ren = Renderer::new(dev, OFFSCREEN_FORMAT);
+    ren.prewarm_shader(dev, &visualizers::SHADER);
+    let target = Offscreen::new(dev, WIDTH as u32, HEIGHT as u32);
+    let mut rt = scene();
+    rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
+    rt.click("Visualizers");
+    draw(&mut rt);
+    rt.click("viz-demo");
+    for _ in 0..100 {
+        rt.frame(1. / 60.);
+        ren.render_runtime_to_offscreen(dev, &gpu.queue, &target, &mut rt);
+        if !ren.shader_status(dev, &visualizers::SHADER).is_pending() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(12));
+    }
+    let status = ren.shader_status(dev, &visualizers::SHADER);
+    assert!(status.is_ready(), "{status:?}");
+    let mut capture = || {
+        for _ in 0..20 {
+            rt.frame(1. / 60.);
+        }
+        ren.render_runtime_to_offscreen(dev, &gpu.queue, &target, &mut rt);
+        target.read(dev)
+    };
+    let before = capture();
+    let after = capture();
+    for i in 0..8 {
+        let [x, y, w, h] = rt.presented(&format!("viz-shader-{i}")).unwrap().0;
+        assert!(
+            (y as usize..(y + h) as usize).any(|line| {
+                let start = 4 * (line * WIDTH as usize + x as usize);
+                let area = start..start + 4 * w as usize;
+                before[area.clone()] != after[area]
+            }),
+            "visualizer {i} did not animate"
+        );
     }
 }

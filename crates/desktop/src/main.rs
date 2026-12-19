@@ -13,6 +13,7 @@ mod queue_panel;
 mod scene_tests;
 mod sidebar;
 mod updates;
+mod visualizers;
 use drag::Source;
 use rune::TextEdit;
 use rune_kit_core::{ScrollBar, ScrollBarStyle};
@@ -50,6 +51,7 @@ enum DropTarget {
 struct Music {
     icons: Icons<Pixels>,
     visible: bool,
+    lab: visualizers::Lab,
     waves: RefCell<HashMap<usize, bool>>,
     meter: Cell<bool>,
     bands: rune::Live<[f32; 4]>,
@@ -107,6 +109,9 @@ impl Music {
             if self.meter.get()
                 && let Event::Position(_, [a, b, c, d, e]) = event
             {
+                if self.m.view == View::Visualizers {
+                    self.lab.sample_time = Some(tx.clock());
+                }
                 self.bands.set([a, b, c, d]);
                 self.treble.set(e);
             }
@@ -146,6 +151,7 @@ impl Music {
             seeking: None,
             icons: Icons::new(make),
             visible: true,
+            lab: Default::default(),
             waves: RefCell::default(),
             meter: Cell::new(false),
             bands: rune::Live::new([0.; 4]),
@@ -489,6 +495,7 @@ impl Music {
         self.visible = visible;
         // A hidden window might never get another frame.
         if !visible {
+            self.lab.reset();
             self.set_meter(false);
         }
     }
@@ -507,7 +514,9 @@ impl Music {
         self.queue_left.set(NAV + l.main);
         let albums = m.view == View::Albums;
         let mut library = col().key("library").w(l.main).scroll_bar_hover("viewport");
-        let animate_track = m.meter_available
+        let lab = m.view == View::Visualizers;
+        let animate_track = !lab
+            && m.meter_available
             && m.playing
             && !m.buffering
             && !m.recovering
@@ -532,8 +541,14 @@ impl Music {
         });
         // Rune suspends drawing covered windows. Keep the shader mounted and
         // use window visibility only to suspend the separate mpv filter.
-        self.set_meter(self.visible && animate_track && showing);
+        let lab_shader = lab.then(|| cx.shader_status(&visualizers::SHADER));
+        let lab_motion = lab_shader == Some(rune::ShaderStatus::Ready) && !cx.is_reduced_motion();
+        self.lab.motion.set(lab_motion);
+        let lab_live = lab_motion && self.lab.wants_audio(m);
+        self.set_meter(self.visible && (lab_live || (animate_track && showing)));
         let version = (
+            lab_shader,
+            lab_motion,
             animate_track,
             self.revision,
             m.generation,
@@ -542,7 +557,9 @@ impl Music {
             theme::color(INK),
         );
         let content = rune::memo("library-content", version, || {
-            if matches!(m.view, View::Artist { .. }) {
+            if let Some(status) = lab_shader {
+                self.visualizers(l, status)
+            } else if matches!(m.view, View::Artist { .. }) {
                 self.artist_view(l, animate_track)
             } else {
                 let mut content = col().grow(1.).min_h(0.);
@@ -761,6 +778,7 @@ fn click(key: impl Into<String>, a: A) -> El {
 }
 fn main() {
     let app = App::new(AppSpec {
+        poll: Some(Music::poll_visualizers),
         min_size: Some((900., 600.)),
         ..AppSpec::new("muswag", (WIDTH, HEIGHT), || unreachable!(), Music::view)
     });
