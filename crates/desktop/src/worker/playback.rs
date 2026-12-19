@@ -80,6 +80,7 @@ impl State {
             has_more: self.queue.window.as_ref().is_some_and(|w| w.has_more)
                 || self.queue.upcoming().nth(PAGE).is_some(),
             buffering: self.buffering,
+            download: self.source.as_ref().map(audio::Source::progress),
             recovering: self.recovering,
             upcoming: self.rows(self.queue.upcoming().take(PAGE).collect())?,
             shuffled: self.queue.shuffled,
@@ -276,6 +277,10 @@ impl State {
                     self.db.save("position", &pos)?;
                     self.last_save = Instant::now();
                 }
+                return Ok(());
+            }
+            Update::CacheFill(_) => {
+                self.emit(Event::Player(u));
                 return Ok(());
             }
             Update::Pause(p) => self.playing = !p && self.queue.current.is_some(),

@@ -86,6 +86,11 @@ impl Music {
             )
         }
         let footer = click("server", A::Settings)
+            .label(if m.server.is_empty() {
+                "Server settings".to_owned()
+            } else {
+                format!("Server settings for {}", m.server)
+            })
             .px(8.)
             .gap(10.)
             .h(40.)

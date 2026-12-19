@@ -388,14 +388,20 @@ impl Music {
             m.view,
             View::Songs(_) | View::Playlist { .. } | View::Discography { .. }
         ) {
-            let mut buttons = line().h(40.).pl(9.).pb(8.).gap(12.).child(
-                secondary(click("shuffle", A::ShuffleSource))
-                    .size(90., 30.)
-                    .center()
-                    .gap(6.)
-                    .child(self.icon(Shuffle, INK))
-                    .child(weight("Shuffle", 14., INK, 500.)),
-            );
+            let mut buttons = line()
+                .key("track-actions")
+                .h(40.)
+                .pl(9.)
+                .pb(8.)
+                .gap(12.)
+                .child(
+                    secondary(click("shuffle", A::ShuffleSource))
+                        .size(90., 30.)
+                        .center()
+                        .gap(6.)
+                        .child(self.icon(Shuffle, INK))
+                        .child(weight("Shuffle", 14., INK, 500.)),
+                );
             if matches!(m.view, View::Discography { .. }) {
                 return bar.child(buttons);
             }
@@ -435,9 +441,17 @@ impl Music {
             }
             headers = headers.child(el().w(40.)).child(title).child(album);
         }
-        bar.child(headers.child(right("Time", 48.)))
-            .child(el().h(1.).fill(rgb(BORDER)))
-            .pb(4.)
+        bar.child(
+            headers
+                .key(if matches!(m.view, View::Album { .. }) {
+                    "album-columns"
+                } else {
+                    "song-columns"
+                })
+                .child(right("Time", 48.)),
+        )
+        .child(el().h(1.).fill(rgb(BORDER)))
+        .pb(4.)
     }
     pub(super) fn track(&self, i: usize, l: Layout, animate: bool) -> El {
         let outer = col().key(format!("row-{i}")).w_full().h(ROW).padding(2.);
@@ -483,12 +497,12 @@ impl Music {
             song = song.child(self.playing_layer(i, mask.as_ref()));
         }
         song = song.child(if playing {
-            let (icon, status) = if self.m.recovering || self.m.buffering {
-                (Some(ArrowsClockwise), "Buffering")
-            } else if self.m.playing {
-                (None, "Playing")
+            let status = if !self.m.playing {
+                "Paused"
+            } else if self.m.recovering || self.m.buffering {
+                "Buffering"
             } else {
-                (Some(PauseFill), "Paused")
+                "Playing"
             };
             let slot = line()
                 .size(32., 32.)
@@ -497,10 +511,10 @@ impl Music {
                 .label(status);
             if animate {
                 slot
-            } else if let Some(icon) = icon {
-                slot.child(self.icon(icon, INK))
-            } else {
+            } else if self.m.playing {
                 still_dots(slot)
+            } else {
+                slot.child(self.icon(PauseFill, INK))
             }
         } else if it.unavailable || self.m.unplayable.contains(&it.id) {
             line()
@@ -528,21 +542,19 @@ impl Music {
             } else {
                 row_title(&it.title, playing)
             };
-            song = song.child(title.w(l.title));
+            song = song.child(title.key("track-title").w(l.title));
             if self.m.show_credits {
-                song = song.child(if !it.hide_credit {
-                    if let Some(mask) = &mask {
-                        line().w(l.album).child(mask.credit(row_credits(
-                            it,
-                            14.,
-                            row_metadata(playing),
-                        )))
-                    } else {
-                        row_credits(it, 14., row_metadata(playing)).w(l.album)
-                    }
+                let credits = if it.hide_credit {
+                    el().key("empty-credits")
                 } else {
-                    el().w(l.album)
-                });
+                    let names = row_credits(it, 14., row_metadata(playing));
+                    if let Some(mask) = &mask {
+                        line().key("measured-credits").child(mask.credit(names))
+                    } else {
+                        names.key("track-credits")
+                    }
+                };
+                song = song.child(credits.w(l.album));
             }
         } else {
             let mut info = track_info(it, playing);
@@ -552,12 +564,19 @@ impl Music {
                 album = mask.credit(album);
             }
             song = song
-                .child(self.art(it, 40.))
-                .child(info.w(l.title))
-                .child(line().w(l.album).child(album))
+                .child(self.art(it, 40.).key("track-art"))
+                .child(
+                    info.key(if mask.is_some() {
+                        "measured-info"
+                    } else {
+                        "track-info"
+                    })
+                    .w(l.title),
+                )
+                .child(line().key("track-album").w(l.album).child(album))
         }
         if self.m.view != View::Artists {
-            song = song.child(row_time(&it.time, playing))
+            song = song.child(row_time(&it.time, playing).key("track-time"))
         }
         let outer = outer
             .label(format!("{} by {}", it.title, it.artist))

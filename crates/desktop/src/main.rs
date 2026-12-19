@@ -95,14 +95,15 @@ impl Music {
         state
     }
     fn events(&mut self, batch: Vec<Event>, tx: &mut Tx) {
+        use muswag_library::player::Update;
         tx.instant();
         let old = self.m.dialog;
-        let was_playing = self.m.playing;
+        let previous_track = self.m.now.as_ref().map(|item| item.key);
         // A playback tick changes only the transport. Keep the cached list and its artwork priorities.
         if batch.iter().any(|e| {
             !matches!(
                 e,
-                Event::Position(..) | Event::Player(muswag_library::player::Update::Position(_))
+                Event::Position(..) | Event::Player(Update::Position(_) | Update::CacheFill(_))
             )
         }) {
             self.refresh_library();
@@ -126,8 +127,8 @@ impl Music {
             }
             self.m.update(event, make);
         }
-        if self.m.playing && !was_playing {
-            tx.prewarm_shader(&*visualizers::SHADER);
+        if previous_track != self.m.now.as_ref().map(|item| item.key) {
+            self.lab.track_changed(&self.m);
         }
         self.refresh_inputs(old, tx);
         self.scroll(tx);
@@ -442,7 +443,7 @@ impl Music {
                         .child(self.icon(icon, DIM)),
                 );
             }
-            top = top.child(controls);
+            top = top.child(controls.key("album-order-controls"));
         }
         top
     }
@@ -519,10 +520,7 @@ impl Music {
         let mut library = col().key("library").w(l.main).scroll_bar_hover("viewport");
         let lab = m.view == View::Visualizers;
         let animate_track = !lab
-            && m.meter_available
             && m.playing
-            && !m.buffering
-            && !m.recovering
             && !cx.is_reduced_motion()
             && cx.is_shader_ready(&visualizers::SHADER);
         // Virtual rows can unmount without a final on_visible(false). Watch
@@ -547,8 +545,15 @@ impl Music {
         let lab_shader = lab.then(|| cx.shader_status(&visualizers::SHADER));
         let lab_motion = lab_shader == Some(rune::ShaderStatus::Ready) && !cx.is_reduced_motion();
         self.lab.motion.set(lab_motion || animate_track);
-        let lab_live = lab_motion && self.lab.wants_audio(m);
-        self.set_meter(self.visible && (lab_live || (animate_track && showing)));
+        let visible_motion = (lab_motion && self.lab.live_input()) || (animate_track && showing);
+        self.set_meter(
+            self.visible
+                && visible_motion
+                && m.meter_available
+                && m.playing
+                && !m.buffering
+                && !m.recovering,
+        );
         let version = (
             lab_shader,
             lab_motion,
@@ -752,13 +757,16 @@ fn credits(it: &Item, size: f32) -> El {
 fn row_credits(it: &Item, size: f32, color: u32) -> El {
     let mut row = line().min_w(0.);
     if it.credits.is_empty() {
-        return row.child(link(&it.artist, &it.artist_id, true, size, color));
+        return row.child(
+            link(&it.artist, &it.artist_id, true, size, color)
+                .key(format!("artist-0-{}", it.artist_id)),
+        );
     }
     for (i, (id, name)) in it.credits.iter().enumerate() {
         if i != 0 {
-            row = row.child(label(", ", size, color))
+            row = row.child(label(", ", size, color).key(format!("comma-{i}")))
         }
-        row = row.child(link(name, id, true, size, color))
+        row = row.child(link(name, id, true, size, color).key(format!("artist-{i}-{id}")))
     }
     row
 }
@@ -804,7 +812,8 @@ fn main() {
     });
     let app = commands::menus(app);
     let handle = app.handle();
-    app.init(move || Music::new(handle))
+    app.prewarm_shaders([visualizers::SHADER.clone()])
+        .init(move || Music::new(handle))
         .on_visibility(Music::visibility)
         .on_key_capture(Music::key)
         .on_quit(Music::install_on_quit)

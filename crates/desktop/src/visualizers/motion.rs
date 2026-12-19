@@ -222,6 +222,7 @@ impl Motion {
         colors: palette::Palette,
         mask: Option<&RowMask>,
         motion: bool,
+        play_mix: &Live<f32>,
     ) -> ElementShader {
         // The three integer percentages fit one exact 24-bit slot.
         let [blur, glow, brightness] = finish.map(|v| v as u32);
@@ -236,7 +237,7 @@ impl Motion {
             None => shader.uniform_f32(-1.),
         };
         shader = shader
-            .uniform_f32(if theme::color(BG) == BG { 0. } else { 1. })
+            .live_f32(play_mix)
             .uniform_f32(6. + style as f32)
             .uniform_f32(a)
             .clock(motion);

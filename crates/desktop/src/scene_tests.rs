@@ -563,6 +563,56 @@ fn album_title_uses_the_space_of_an_unused_artist_column() {
 }
 
 #[test]
+fn track_columns_and_credits_keep_stable_keys() {
+    let mut rt = scene();
+    rt.enable_key_warnings();
+    rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
+    let mut warnings = Vec::new();
+    for (album, count, playing) in [
+        (true, 1, 1),
+        (true, 2, 0),
+        (true, 0, 0),
+        (false, 2, 1),
+        (false, 1, 0),
+    ] {
+        rt.update(|s, _| {
+            let rows = (0..3)
+                .map(|i| Item {
+                    id: i.to_string(),
+                    title: format!("Track {i}"),
+                    album: "Album".into(),
+                    album_id: "album".into(),
+                    artist: "Artist".into(),
+                    artist_id: "artist".into(),
+                    credits: (0..count)
+                        .map(|j| (j.to_string(), format!("Artist {j}")))
+                        .collect(),
+                    ..Default::default()
+                })
+                .collect();
+            s.m = Model::scene_fixture(rows);
+            if album {
+                s.m.view = View::Album {
+                    id: "album".into(),
+                    name: "Album".into(),
+                };
+                s.m.show_credits = count != 0;
+            }
+            s.m.now = s.m.item(playing).cloned();
+            s.m.playing = true;
+            s.m.meter_available = true;
+            s.refresh_library();
+        });
+        for _ in 0..3 {
+            rt.frame(1. / 60.);
+            warnings.extend(rt.key_warnings().unwrap().iter().cloned());
+        }
+        assert!(rt.presented(&format!("playing-wave-{playing}")).is_some());
+    }
+    assert!(warnings.is_empty(), "{warnings:#?}");
+}
+
+#[test]
 fn cover_palette_follows_artwork_across_tracks_and_sessions() {
     let mut rt = scene();
     let track = Item {
@@ -617,7 +667,8 @@ fn playing_shader_only_runs_for_visible_playback() {
     rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
     draw(&mut rt);
     assert!(!rt.state.meter.get());
-    assert!(rt.presented(wave).is_none());
+    // The animation is independent of mpv's optional analysis filter.
+    assert!(rt.presented(wave).is_some());
     rt.update(|s, tx| s.events(vec![Event::MeterAvailable(true)], tx));
     draw(&mut rt);
     assert!(rt.presented(wave).is_some());
@@ -674,8 +725,30 @@ fn playing_shader_only_runs_for_visible_playback() {
     rt.set_system_reduced_motion(false);
     draw(&mut rt);
     assert!(rt.presented(wave).is_some());
+    rt.update(|s, tx| {
+        s.events(
+            vec![
+                Event::Player(Update::CacheFill(0)),
+                Event::Player(Update::Buffering(true)),
+            ],
+            tx,
+        )
+    });
+    draw(&mut rt);
+    let revision = rt.state.revision;
+    for percent in [0, 8, 34, 76, 100] {
+        rt.update(|s, tx| s.events(vec![Event::Player(Update::CacheFill(percent))], tx));
+        draw(&mut rt);
+        assert_eq!(
+            rt.state.m.buffer_progress(),
+            Some(f32::from(percent) / 100.)
+        );
+        assert_eq!(rt.state.revision, revision);
+        assert!(rt.presented(wave).is_some());
+        assert!(rt.animating());
+        assert!(!rt.state.meter.get());
+    }
     for (event, visible) in [
-        (Update::Buffering(true), false),
         (Update::Buffering(false), true),
         (Update::Pause(true), false),
     ] {
@@ -822,7 +895,7 @@ fn drift_controls_keep_per_mode_settings_and_reset() {
             .any(|e| e.text.as_deref() == Some(text))
     };
     assert!(has_text(&rt, "Cover glow"));
-    rt.focus_by_role("slider", "Spinner speed");
+    rt.focus_by_role("slider", "Dot speed");
     key(&mut rt, Key::End, false, false);
     assert!(has_text(&rt, "2.0×"));
     rt.click("drift-reset");
@@ -987,6 +1060,33 @@ fn all_visualizers_animate_on_gpu() {
     let [x, y, w, h] = rt.presented("motion-3").unwrap().0;
     let peak = capture(&mut rt);
     assert!(changed([x + 48., y, w - 52., h], &idle, &peak), "Glow");
+
+    // Freeze orbit motion and compare different buffer levels on the GPU.
+    rt.click("viz-live");
+    draw(&mut rt);
+    rt.update(|s, tx| {
+        s.m.now = s.m.item(0).cloned();
+        s.events(
+            vec![
+                Event::Player(Update::Pause(false)),
+                Event::Player(Update::Buffering(true)),
+            ],
+            tx,
+        );
+    });
+    let _ = capture(&mut rt);
+    let empty = capture(&mut rt);
+    let waiting = capture(&mut rt);
+    assert!(!changed([x + 48., y, w - 52., h], &empty, &waiting));
+    assert!(changed([x + 10., y, 24., h], &empty, &waiting));
+    rt.update(|s, tx| s.events(vec![Event::Player(Update::CacheFill(50))], tx));
+    let half = capture(&mut rt);
+    assert!(changed([x + w * 0.1, y, w * 0.3, h], &empty, &half));
+    assert!(!changed([x + w * 0.6, y, w * 0.3, h], &empty, &half));
+    rt.update(|s, tx| s.events(vec![Event::Player(Update::Buffering(false))], tx));
+    let _ = capture(&mut rt);
+    let full = capture(&mut rt);
+    assert!(changed([x + w * 0.6, y, w * 0.3, h], &half, &full));
 
     // Start the classic timeline after shader compilation so its variable
     // duration cannot shift the wave phase in the travel test.

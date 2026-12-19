@@ -77,21 +77,22 @@ const MOTION_CONTROLS: [(&str, f32, f32, f32, &str); 9] = [
 ];
 
 const GLOW: usize = STYLES.len();
-const GLOW_DEFAULTS: [f32; 6] = [100., 90., 100., 280., 1., 1.];
-const GLOW_CONTROLS: [(&str, f32, f32, f32, &str); 6] = [
+const GLOW_DEFAULTS: [f32; 7] = [100., 130., 420., 90., 100., 1., 1.];
+const GLOW_CONTROLS: [(&str, f32, f32, f32, &str); 7] = [
     CONTROLS[0],
+    ("Smoothing", 40., 400., 10., " ms"),
+    CONTROLS[7],
     MOTION_CONTROLS[8],
     ("Spread", 50., 160., 5., "%"),
-    CONTROLS[7],
     ("Drift speed", 0., 2., 0.1, "×"),
-    ("Spinner speed", 0.3, 2., 0.1, "×"),
+    ("Dot speed", 0.3, 2., 0.1, "×"),
 ];
 
 pub(super) struct Drift {
     pub(super) compare: bool,
     pub(super) tuning: [f32; 6],
     finish: [[f32; 3]; STYLES.len()],
-    pub(super) glow: [f32; 6],
+    pub(super) glow: [f32; 7],
     pub(super) library: bool,
     pub(super) selected: usize,
     row_size: bool,
@@ -334,13 +335,15 @@ impl Lab {
 
     fn cover_shader(&self, row: bool, colors: palette::Palette) -> ElementShader {
         let [a, b, c] = colors.accents.map(|v| v as f32);
-        let [response, brightness, spread, _, drift, spin] = self.drift.glow;
+        let [response, _, _, brightness, spread, drift, spin] = self.drift.glow;
         let light = if theme::color(BG) == BG { 0. } else { 1. };
         ElementShader::new(&*SHADER)
             .uniform_vec4([response * 0.01, brightness * 0.01, b, c])
             .uniform_vec4([if row { 1. } else { 0. }, light, 9., a])
             .live_vec4(&self.glow)
             .uniform_vec4([spread * 0.01, drift, spin, 0.])
+            .live_f32(&self.play_mix)
+            .live_f32(&self.fill)
             .clock(self.motion.get())
     }
 
@@ -353,8 +356,14 @@ impl Lab {
         if i == GLOW {
             return self.cover_shader(mask.is_some(), colors);
         }
-        self.curves
-            .shader(i, self.drift.finish[i], colors, mask, self.motion.get())
+        self.curves.shader(
+            i,
+            self.drift.finish[i],
+            colors,
+            mask,
+            self.motion.get(),
+            &self.play_mix,
+        )
     }
 
     fn comparison(
@@ -597,6 +606,13 @@ impl Lab {
                 s.revision += 1;
             });
         let mut settings = col()
+            .key(if glow {
+                "glow-settings"
+            } else if d.compare {
+                "strand-settings"
+            } else {
+                "classic-settings"
+            })
             .gap(if compact { 4. } else { 10. })
             .px(17.)
             .pb(if compact { 6. } else { 12. })

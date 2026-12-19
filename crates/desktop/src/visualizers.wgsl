@@ -35,7 +35,9 @@ fn strands(uv: vec2<f32>, base: vec4<f32>, mode: u32) -> vec4<f32> {
     let row = title >= 0.;
     let column = rune_param(62u);
     let credit = rune_param(63u);
-    let light = rune_param(5u);
+    let playing = smoothstep(0.,1.,rune_param(5u));
+    // Rows use the text colour as their mask, enlarged previews use the panel.
+    let light = select(step(.5,base.r),1.-step(.5,base.r),row);
     let mist = mode == 7u;
     let tide = mode == 8u;
     let size = u_rune.size;
@@ -84,10 +86,10 @@ fn strands(uv: vec2<f32>, base: vec4<f32>, mode: u32) -> vec4<f32> {
     if !row {
         return rune_from_srgb(vec4(mix(base.rgb, hue, alpha),base.a));
     }
-    let ring = dots(p - vec2(22., size.y*.5), 1.);
+    let ring = dots(p - vec2(22., size.y*.5), 1., playing);
     let behind = .12 + .88*smoothstep(.21, .46, abs(uv.y-.50));
     let safe = mix(behind, 1., clear);
-    let opacity = alpha*safe*select(1., .7, mist);
+    let opacity = alpha*safe*select(1., .7, mist)*playing;
     let tint = mix(palette[0],vec3(1.-light),.35);
     let wash = .04 + .09*exp2(-p.x/80.);
     let mask = min(1., base.a/.1);

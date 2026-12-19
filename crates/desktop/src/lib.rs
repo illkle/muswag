@@ -348,6 +348,8 @@ pub struct Model<I> {
     pub source_name: String,
     pub has_more: bool,
     pub buffering: bool,
+    download: Option<muswag_library::audio::DownloadProgress>,
+    cache_fill: Option<u8>,
     pub recovering: bool,
     pub upcoming: Vec<Item>,
     pub playing: bool,
@@ -447,6 +449,8 @@ impl<I> Model<I> {
             source_name: String::new(),
             has_more: false,
             buffering: false,
+            download: None,
+            cache_fill: None,
             recovering: false,
             upcoming: vec![],
             playing: false,
@@ -468,6 +472,16 @@ impl<I> Model<I> {
     }
     fn send(&self, r: Request) {
         let _ = self.worker.requests.try_send(r);
+    }
+    /// During the initial open the HTTP reader can report progress first.
+    /// For a later stall mpv measures its own buffer up to resumption.
+    pub fn buffer_progress(&self) -> Option<f32> {
+        if !self.buffering && !self.recovering {
+            return None;
+        }
+        self.cache_fill
+            .map(|n| f32::from(n) / 100.)
+            .or_else(|| self.download.as_ref()?.fraction())
     }
     pub fn set_meter_visible(&self, visible: bool) {
         self.send(Request::Meter(visible))
@@ -857,6 +871,8 @@ impl<I> Model<I> {
                     self.server = host.to_string()
                 }
                 self.now = None;
+                self.download = None;
+                self.cache_fill = None;
                 self.duration = 0.;
                 self.url = url;
                 self.username = user;
@@ -908,9 +924,12 @@ impl<I> Model<I> {
             Event::Transport(t) => {
                 self.shuffle = t.shuffled;
                 // Keep mpv's measured duration when only the queue changed.
-                if self.now.as_ref().map(|i| i.key) != t.now.as_ref().map(|i| i.key)
-                    || self.duration <= 0.
-                {
+                let changed = self.now.as_ref().map(|i| i.key) != t.now.as_ref().map(|i| i.key);
+                if changed || !t.buffering || t.recovering {
+                    self.cache_fill = None;
+                }
+                self.download = t.download;
+                if changed || self.duration <= 0. {
                     self.duration = t.now.as_ref().map_or(0., |i| i.seconds);
                 }
                 self.now = t.now;
@@ -942,7 +961,14 @@ impl<I> Model<I> {
             Event::Player(u) => match u {
                 Update::Position(p) => self.pos = p,
                 Update::Duration(d) => self.duration = d,
-                Update::Buffering(buffering) => self.buffering = buffering,
+                Update::Buffering(buffering) => {
+                    self.buffering = buffering;
+                    if !buffering {
+                        self.cache_fill = None;
+                    }
+                }
+                // mpv can send the first fill level just before paused-for-cache.
+                Update::CacheFill(n) => self.cache_fill = (n < 100 || self.buffering).then_some(n),
                 Update::Loaded => self.recovering = false,
                 Update::Pause(p) => self.playing = !p && self.now.is_some(),
                 _ => (),

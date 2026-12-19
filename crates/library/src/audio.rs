@@ -11,7 +11,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, AtomicI64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering::Relaxed},
     },
     thread,
     time::Duration,
@@ -37,6 +37,31 @@ struct Track {
     busy: AtomicBool,
     current: AtomicBool,
     played: AtomicI64,
+    progress: DownloadProgress,
+}
+
+/// Shared with the UI for the initial open, before mpv can report a
+/// buffer level. Holds no track data, URLs, or references to the store.
+#[derive(Clone, Default)]
+pub struct DownloadProgress(Arc<AtomicU32>);
+
+impl DownloadProgress {
+    /// Zero encodes an unknown length, 1..=10001 a fraction in basis points.
+    pub fn fraction(&self) -> Option<f32> {
+        self.0
+            .load(Relaxed)
+            .checked_sub(1)
+            .map(|p| p as f32 / 10000.)
+    }
+
+    fn set(&self, bytes: u64, length: u64) {
+        if length > 0 {
+            self.0.store(
+                1 + (10000. * bytes.min(length) as f64 / length as f64) as u32,
+                Relaxed,
+            );
+        }
+    }
 }
 
 /// Keep one handle for the current queue occurrence and one for mpv's successor.
@@ -59,6 +84,10 @@ impl Drop for Source {
 }
 
 impl Source {
+    pub fn progress(&self) -> DownloadProgress {
+        self.track.progress.clone()
+    }
+
     pub fn listen(&self) {
         let t = &self.track;
         t.current.store(true, Relaxed);
@@ -129,6 +158,7 @@ impl AudioCache {
             busy: AtomicBool::new(false),
             current: AtomicBool::new(current),
             played: AtomicI64::new(0),
+            progress: DownloadProgress::default(),
         });
         let path = format!("/{:032x}", track.token);
         let url = format!("http://{}{path}", self.server.server_addr());
@@ -224,6 +254,7 @@ impl Track {
         let hit = self.store.lock().unwrap().lookup(&self.key).unwrap_or(None);
         if let Some(file) = hit {
             let len = file.metadata()?.len();
+            self.progress.set(len, len);
             serve_range(req, requested.as_deref(), len, Vec::new(), |start| {
                 let mut file = file;
                 file.seek(SeekFrom::Start(start))?;
@@ -311,6 +342,7 @@ struct Tee<'a> {
     reader: &'a mut dyn Read,
     token: Option<u128>,
     bytes: u64,
+    length: Option<u64>,
     eof: bool,
 }
 
@@ -329,6 +361,7 @@ impl<'a> Tee<'a> {
             reader,
             token,
             bytes: 0,
+            length,
             eof: false,
         }
     }
@@ -355,6 +388,9 @@ impl Read for Tee<'_> {
             return Ok(0);
         }
         self.bytes += n as u64;
+        if let Some(total) = self.length {
+            self.track.progress.set(self.bytes, total);
+        }
         if let Some(token) = self.token {
             let mut store = self.track.store.lock().unwrap();
             if store
@@ -431,6 +467,28 @@ mod tests {
     }
 
     #[test]
+    fn download_progress_counts_only_the_current_stream() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cache = AudioCache::open(dir.path())?;
+        let client = Client::new(Credentials::new("http://127.0.0.1:1", "user", "test")?)?;
+        let source = cache.source(&client, "track", true)?;
+        let other = cache.source(&client, "track", false)?;
+        let progress = source.progress();
+        assert_eq!(progress.fraction(), None);
+        let mut data = &b"abcdefgh"[..];
+        let mut tee = Tee::new(&source.track, &mut data, Some(8));
+        tee.read_exact(&mut [0; 2])?;
+        assert_eq!(progress.fraction(), Some(0.25));
+        assert_eq!(other.progress().fraction(), None);
+        tee.read_exact(&mut [0; 6])?;
+        assert_eq!(progress.fraction(), Some(1.));
+        let mut data = &b"xyz"[..];
+        Tee::new(&other.track, &mut data, None).read_exact(&mut [0; 3])?;
+        assert_eq!(other.progress().fraction(), None);
+        Ok(())
+    }
+
+    #[test]
     fn one_stream_feeds_player_then_replays_offline() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (client, server) = upstream(tone())?;
@@ -438,6 +496,7 @@ mod tests {
         cache.resize(100000)?;
         let source = cache.source(&client, "track", true)?;
         assert_eq!(fetch(&source, "bytes=0-")?, tone());
+        assert_eq!(source.progress().fraction(), Some(1.));
         server.join().unwrap();
         wait_for(|| {
             cache
@@ -456,6 +515,7 @@ mod tests {
         cache.resize(100000)?;
         let source = cache.source(&client, "track", true)?;
         assert_eq!(fetch(&source, "bytes=400-799")?, &tone()[400..800]);
+        assert_eq!(source.progress().fraction(), Some(1.));
         assert_eq!(fetch(&source, "bytes=-64")?, &tone()[15980..]);
         assert!(fetch(&source, "bytes=99999-").is_err());
         let other = Client::new(Credentials::new(
@@ -504,6 +564,7 @@ mod tests {
         cache.resize(0)?;
         let source = cache.source(&client, "track", true)?;
         assert_eq!(fetch(&source, "bytes=0-")?, tone());
+        assert_eq!(source.progress().fraction(), Some(1.));
         server.join().unwrap();
         assert_eq!(fs::read_dir(dir.path().join("audio"))?.count(), 0);
         Ok(())

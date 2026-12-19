@@ -125,6 +125,9 @@ pub(super) struct Lab {
     input: Input,
     drift: drift::Drift,
     curves: motion::Motion,
+    // Independent of the meter, which is detached while buffering.
+    play_mix: Live<f32>,
+    fill: Live<f32>,
     glow_env: Envelope,
     glow: Live<[f32; 4]>,
     preview: RowMask,
@@ -144,6 +147,8 @@ impl Default for Lab {
             input: Input::Live,
             drift: Default::default(),
             curves: Default::default(),
+            play_mix: Live::new(1.),
+            fill: Live::new(1.),
             glow_env: Default::default(),
             glow: Live::new([0.; 4]),
             preview: RowMask::new(0.),
@@ -182,8 +187,34 @@ fn demo(t: f32) -> [f32; 5] {
 }
 
 impl Lab {
-    pub fn wants_audio(&self, m: &Model<Pixels>) -> bool {
-        self.input == Input::Live && m.meter_available && m.playing && !m.buffering && !m.recovering
+    pub fn live_input(&self) -> bool {
+        self.input == Input::Live
+    }
+
+    pub fn track_changed(&mut self, m: &Model<Pixels>) {
+        if m.view != View::Visualizers || self.live_input() {
+            self.reset();
+            self.transition(0., m.buffering || m.recovering, m.buffer_progress());
+        }
+    }
+
+    // The same shader stays mounted through opening, stalls and playback.
+    // Interpolate the actual fill readings, never extrapolate from elapsed time.
+    fn transition(&self, now: f64, waiting: bool, fraction: Option<f32>) {
+        let target = if waiting { 0. } else { 1. };
+        let progress = if waiting { fraction.unwrap_or(0.) } else { 1. };
+        let Some((previous, _)) = self.previous else {
+            self.play_mix.set(target);
+            self.fill.set(progress);
+            return;
+        };
+        let dt = (now - previous).clamp(0., 0.25) as f32;
+        let delta = dt / if waiting { 0.22 } else { 0.48 };
+        self.play_mix
+            .set(target.clamp(self.play_mix.get() - delta, self.play_mix.get() + delta));
+        let fill = self.fill.get();
+        self.fill
+            .set(fill + (progress - fill) * (1. - (-dt / 0.085).exp()));
     }
 
     fn reset_comparison(&mut self) {
@@ -235,9 +266,9 @@ impl Lab {
                     dt as f32,
                     input,
                     Response {
-                        accents: 0.72,
-                        smoothing: 0.060,
-                        decay: self.drift.glow[3] * 0.001,
+                        accents: 0.54,
+                        smoothing: self.drift.glow[1] * 0.001,
+                        decay: self.drift.glow[2] * 0.001,
                         link: 0.,
                     },
                 );
@@ -294,14 +325,22 @@ impl Music {
     // Live uniforms update the retained shaders without rebuilding the list.
     pub(super) fn poll_visualizers(&mut self, now: f64, tx: &mut Tx) -> bool {
         let library = self.m.view != View::Visualizers;
-        if !self.lab.motion.get() || !tx.window_visible() || (library && !self.meter.get()) {
+        if !self.lab.motion.get()
+            || !tx.window_visible()
+            || (library && self.waves.borrow().is_empty())
+        {
             self.lab.reset();
             return false;
         }
-        let target = match if library { Input::Live } else { self.lab.input } {
+        let input = if library { Input::Live } else { self.lab.input };
+        let waiting = input == Input::Live && (self.m.buffering || self.m.recovering);
+        self.lab.transition(now, waiting, self.m.buffer_progress());
+        let target = match input {
             Input::Demo => demo(now as f32),
             Input::Live
-                if self.meter.get() && self.lab.sample_time.is_some_and(|t| now - t < 0.2) =>
+                if !waiting
+                    && self.meter.get()
+                    && self.lab.sample_time.is_some_and(|t| now - t < 0.2) =>
             {
                 let [a, b, c, d] = self.bands.get();
                 [a, b, c, d, self.treble.get()]
@@ -397,17 +436,52 @@ mod tests {
             hit[band] = 1.;
             lab.advance(0., [0.; 5], true);
             lab.advance(0.06, hit, true);
+            // A short hit should rise gently rather than flash at full strength.
+            assert!((0.05..0.25).contains(&lab.glow.get()[pool]));
+            lab.advance(0.20, [0.; 5], true);
             let mut levels = lab.glow.get();
             let peak = levels[pool];
             assert!(peak > 0.4);
             levels[pool] = 0.;
             assert_eq!(levels, [0.; 4]);
-            lab.advance(0.26, [0.; 5], true);
+            lab.advance(0.45, [0.; 5], true);
+            lab.advance(0.70, [0.; 5], true);
             let tail = lab.glow.get()[pool];
             assert!(tail > 0. && tail < peak);
             lab.reset();
             assert_eq!(lab.glow.get(), [0.; 4]);
         }
+    }
+
+    #[test]
+    fn waiting_has_no_invented_progress_and_resumes_smoothly() {
+        let mut lab = Lab::default();
+        for i in 0..10 {
+            let time = i as f64 * 0.1;
+            lab.transition(time, true, None);
+            lab.advance(time, [0.; 5], true);
+            assert_eq!(lab.play_mix.get(), 0.);
+            assert_eq!(lab.fill.get(), 0.);
+        }
+        for i in 10..16 {
+            let time = i as f64 * 0.1;
+            lab.transition(time, true, Some(0.4));
+            lab.advance(time, [0.; 5], true);
+            assert!(lab.fill.get() <= 0.4);
+        }
+        assert!(lab.fill.get() > 0.39);
+        lab.transition(1.7, false, None);
+        lab.advance(1.7, [0.; 5], true);
+        assert!((0.3..0.5).contains(&lab.play_mix.get()));
+        lab.transition(1.8, true, Some(0.2));
+        lab.advance(1.8, [0.; 5], true);
+        assert_eq!(lab.play_mix.get(), 0.);
+        for t in [2., 2.2, 2.4] {
+            lab.transition(t, false, None);
+            lab.advance(t, [0.; 5], true);
+        }
+        assert_eq!(lab.play_mix.get(), 1.);
+        assert!(lab.fill.get() > 0.99);
     }
 
     #[test]

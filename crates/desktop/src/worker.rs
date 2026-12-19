@@ -36,6 +36,7 @@ pub struct Transport {
     pub source_name: String,
     pub has_more: bool,
     pub buffering: bool,
+    pub download: Option<audio::DownloadProgress>,
     pub recovering: bool,
     pub upcoming: Vec<Item>,
     pub shuffled: bool,

@@ -95,7 +95,7 @@ impl Music {
                                         "Buffering…"
                                     },
                                     12.,
-                                    ACCENT,
+                                    DIM,
                                 )
                             } else {
                                 credits(it, 12.)

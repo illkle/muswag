@@ -20,6 +20,7 @@ pub enum Update {
     Pause(bool),
     Loaded,
     Buffering(bool),
+    CacheFill(u8),
     Ended,
     Error,
     Exited,
@@ -86,6 +87,10 @@ impl Decoder {
                     .filter(|d| d.is_finite() && *d > 0.)
                     .map(Update::Duration),
                 "pause" => data.as_bool().map(Update::Pause),
+                "cache-buffering-state" => data
+                    .as_u64()
+                    .filter(|value| *value <= 100)
+                    .map(|value| Update::CacheFill(value as u8)),
                 "paused-for-cache" | "seeking" => {
                     let before = self.stalled || self.seeking;
                     if message["name"] == "paused-for-cache" {
@@ -199,6 +204,7 @@ impl Player {
             "duration",
             "pause",
             "paused-for-cache",
+            "cache-buffering-state",
             "seeking",
         ]
         .iter()
@@ -381,6 +387,9 @@ mod tests {
                 Some(Update::Buffering(true))
             ));
         }
+        let fill = |n| json!({"event":"property-change","name":"cache-buffering-state","data":n});
+        assert!(matches!(d.decode(&fill(42)), Some(Update::CacheFill(42))));
+        assert!(d.decode(&fill(101)).is_none());
         let change = |name, data| json!({"event":"property-change","name":name,"data":data});
         assert!(matches!(
             d.decode(&change("seeking", true)),
@@ -395,6 +404,7 @@ mod tests {
         let end = json!({"event":"end-file","playlist_entry_id":2,"reason":"eof"});
         assert!(matches!(d.decode(&end), Some(Update::Ended)));
         assert!(d.decode(&end).is_none());
+        assert!(d.decode(&fill(90)).is_none());
     }
     #[test]
     #[ignore = "requires mpv"]
