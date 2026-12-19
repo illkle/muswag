@@ -1,5 +1,6 @@
 //! mpv's audio output stays on the first branch. Only the analysis branch
-//! is downmixed and resampled. It sends five RMS readings every 40 ms.
+//! is downmixed and resampled. It sends twelve RMS readings every 40 ms.
+use super::{BAND_COUNT, Spectrum};
 use std::{
     collections::VecDeque,
     io::{BufRead, BufReader, Read},
@@ -9,14 +10,12 @@ use std::{
     thread,
 };
 
+// Two filter stages per band keep neighbours distinct. The explicit join
+// map preserves frequency order, including for mono inputs.
 pub(super) const TAP: &str = concat!(
-    "@meter:lavfi=[asplit=2[out][s];[s]",
-    "aformat=channel_layouts=mono,aresample=24000,asetnsamples=n=960:p=0,",
-    "acrossover=split=125 400 1500 5000:order=4th[b0][b1][b2][b3][b4];",
-    "[b0][b1][b2][b3][b4]join=inputs=5:channel_layout=5.0:",
-    "map=0.0-FL|1.0-FR|2.0-FC|3.0-BL|4.0-BR,",
-    "astats=metadata=1:reset=1:measure_perchannel=RMS_level:measure_overall=none,",
-    "ametadata=mode=print:direct=1:file=-,anullsink]:o=[threads=1]"
+    "@meter:lavfi=[",
+    include_str!("meter.lavfi"),
+    "]:o=[threads=1]"
 );
 
 // Probe the actual graph on a short synthetic tone during engine discovery.
@@ -39,20 +38,20 @@ pub(crate) fn supported(path: &Path) -> bool {
     crate::engine::output(cmd).is_ok_and(|out| {
         out.lines()
             .filter_map(|line| parser.line(line))
-            .any(|f| f.levels[2] > 0.)
+            .any(|f| f.levels[6] > 0.)
     })
 }
 
 #[derive(Default, Clone, Copy)]
 struct Frame {
     pts: f64,
-    levels: [f32; 5],
+    levels: Spectrum,
 }
 
 #[derive(Default)]
 struct Parser {
     frame: Frame,
-    seen: u8,
+    seen: u16,
 }
 
 impl Parser {
@@ -78,16 +77,17 @@ impl Parser {
         let channel = channel
             .parse::<usize>()
             .ok()
-            .filter(|n| (1..=5).contains(n))?;
+            .filter(|n| (1..=BAND_COUNT).contains(n))?;
         let i = channel - 1;
         let db = db.trim().parse::<f32>().ok()?;
         self.frame.levels[i] = if db.is_finite() {
-            ((db + 55. + 2. * i as f32) / 52.).clamp(0., 1.)
+            ((db + 55. + 0.75 * i as f32) / 52.).clamp(0., 1.)
         } else {
             0.
         };
         self.seen |= 1 << channel;
-        if self.seen == 0b111111 {
+        // Bit zero represents the timestamp, followed by one bit per channel.
+        if self.seen == (1 << (BAND_COUNT + 1)) - 1 {
             self.seen = 0;
             return Some(self.frame);
         }
@@ -117,15 +117,15 @@ impl Timeline {
         self.0.push_back(frame);
     }
 
-    fn at(&self, pos: f64) -> [f32; 5] {
+    fn at(&self, pos: f64) -> Spectrum {
         let n = self.0.partition_point(|f| f.pts <= pos);
         if n == 0 {
-            return [0.; 5];
+            return Spectrum::default();
         }
         let a = self.0[n - 1];
         let age = pos - a.pts;
         if age > 0.1 {
-            return [0.; 5];
+            return Spectrum::default();
         }
         let Some(b) = self.0.get(n) else {
             return a.levels;
@@ -167,15 +167,15 @@ impl Meter {
         *self.frames.lock().unwrap() = self.enabled.then(Timeline::default);
     }
 
-    pub fn at(&self, pos: f64) -> [f32; 5] {
+    pub fn at(&self, pos: f64) -> Spectrum {
         if !self.enabled {
-            return [0.; 5];
+            return Spectrum::default();
         }
         self.frames
             .lock()
             .unwrap()
             .as_ref()
-            .map_or([0.; 5], |t| t.at(pos))
+            .map_or(Spectrum::default(), |t| t.at(pos))
     }
 }
 
@@ -186,7 +186,7 @@ mod tests {
     fn only_complete_frames_and_finite_levels() {
         let mut p = Parser::default();
         p.line("frame:2 pts:960 pts_time:0.04");
-        p.line("lavfi.astats.5.RMS_level=0");
+        p.line("lavfi.astats.12.RMS_level=0");
         p.line("frame:3 pts:1920 pts_time:0.08");
         for (i, db) in ["-inf", "nan", "-20", "0"].iter().enumerate() {
             assert!(
@@ -194,9 +194,15 @@ mod tests {
                     .is_none()
             );
         }
-        let f = p.line("lavfi.astats.5.RMS_level=-90").unwrap();
+        for i in 5..BAND_COUNT {
+            assert!(p.line(&format!("lavfi.astats.{i}.RMS_level=-90")).is_none());
+        }
+        assert!(p.line("lavfi.astats.13.RMS_level=0").is_none());
+        let f = p.line("lavfi.astats.12.RMS_level=-30").unwrap();
         assert_eq!(f.pts, 0.08);
-        assert_eq!(f.levels, [0., 0., 39. / 52., 1., 0.]);
+        assert_eq!(f.levels[..4], [0., 0., 36.5 / 52., 1.]);
+        assert_eq!(f.levels[4..11], [0.; 7]);
+        assert_eq!(f.levels[11], 33.25 / 52.);
     }
 
     #[test]
@@ -204,22 +210,22 @@ mod tests {
         let mut t = Timeline::default();
         let frame = |pts, level| Frame {
             pts,
-            levels: [level; 5],
+            levels: [level; BAND_COUNT],
         };
         t.push(frame(0., 0.));
         t.push(frame(0.04, 1.));
         t.push(frame(0.08, 0.));
-        assert_eq!(t.at(0.02), [0.5; 5]);
-        assert_eq!(t.at(0.08), [0.74; 5]);
-        assert_eq!(t.at(0.3), [0.; 5]);
+        assert_eq!(t.at(0.02), [0.5; BAND_COUNT]);
+        assert_eq!(t.at(0.08), [0.74; BAND_COUNT]);
+        assert_eq!(t.at(0.3), Spectrum::default());
         t.push(frame(5., 0.));
-        assert_eq!(t.at(5.), [0.; 5]);
+        assert_eq!(t.at(5.), Spectrum::default());
         t.push(frame(0., 1.));
         assert_eq!(t.0.len(), 1);
         for n in 1..100 {
             t.push(frame(n as f64 * 0.04, 1.));
         }
         assert_eq!(t.0.len(), 64);
-        assert_eq!(t.at(0.), [0.; 5]);
+        assert_eq!(t.at(0.), Spectrum::default());
     }
 }

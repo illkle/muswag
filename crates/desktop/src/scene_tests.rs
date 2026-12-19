@@ -1,6 +1,6 @@
 //! Exercise the real Rune tree without opening a profile or connecting to a server.
 use super::*;
-use muswag_library::player::Update;
+use muswag_library::player::{BAND_COUNT, Update};
 use rune::{Env, Mods, Runtime};
 
 fn scene() -> Runtime<Music> {
@@ -685,7 +685,7 @@ fn playing_shader_only_runs_for_visible_playback() {
     // stop immediately, then resume even if another window still has focus.
     rt.set_live_visible(false);
     assert!(!rt.state.meter.get());
-    rt.update(|s, tx| s.events(vec![Event::Position(0.5, [1.; 5])], tx));
+    rt.update(|s, tx| s.events(vec![Event::Position(0.5, [1.; BAND_COUNT])], tx));
     draw(&mut rt);
     assert!(!rt.state.meter.get());
     assert!(rt.state.indicator.sample.get().is_none());
@@ -696,9 +696,10 @@ fn playing_shader_only_runs_for_visible_playback() {
     assert!(rt.presented(wave).is_some());
     assert!(rt.animating());
     let revision = rt.state.revision;
-    rt.update(|s, tx| s.events(vec![Event::Position(1., [0.1, 0.2, 0.3, 0.4, 0.5])], tx));
+    let bands = std::array::from_fn(|i| (i + 1) as f32 / BAND_COUNT as f32);
+    rt.update(|s, tx| s.events(vec![Event::Position(1., bands)], tx));
     let sample = rt.state.indicator.sample.get();
-    assert_eq!(sample.unwrap().1, [0.1, 0.2, 0.3, 0.4, 0.5]);
+    assert_eq!(sample.unwrap().1, bands);
     rt.window_focus(true);
     draw(&mut rt);
     assert!(rt.state.meter.get());
@@ -851,7 +852,7 @@ fn playing_row_transitions_on_gpu() {
     rt.update(|s, tx| s.events(vec![Event::Player(Update::Buffering(false))], tx));
     let idle = capture(&mut rt, 32);
     assert!(strip(&idle, 0.8) > strip(&half, 0.8) + 8.);
-    rt.update(|s, tx| s.events(vec![Event::Position(1., [1.; 5])], tx));
+    rt.update(|s, tx| s.events(vec![Event::Position(1., [1.; BAND_COUNT])], tx));
     let hit = capture(&mut rt, 6);
     let radius = |frame: &[u8]| {
         let ring = dots(frame);
@@ -896,4 +897,29 @@ fn playing_row_transitions_on_gpu() {
     assert!(strip(&sweeping, 0.8) < strip(&resumed, 0.8) - 8.);
     let full = capture(&mut rt, 12);
     assert!(strip(&full, 0.8) > strip(&sweeping, 0.8) + 8.);
+
+    // Measure the actual dots in clockwise sectors. This catches a shared
+    // radius, mirrored bands and misaligned shader uniforms.
+    for band in 0..BAND_COUNT {
+        let mut bands = [0.; BAND_COUNT];
+        bands[band] = 1.;
+        rt.update(|s, tx| s.events(vec![Event::Position(2., bands)], tx));
+        let hit = capture(&mut rt, 6);
+        let mut radii = [0_f32; BAND_COUNT];
+        for (x, y) in dots(&hit) {
+            let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+            let turn = (x.atan2(-y) / std::f32::consts::TAU).rem_euclid(1.);
+            let sector = (turn * BAND_COUNT as f32) as usize;
+            radii[sector] = radii[sector].max(x.hypot(y));
+        }
+        assert!(radii[band] > 10., "band {band}: {radii:?}");
+        for (i, radius) in radii.iter().enumerate() {
+            if i != band {
+                assert!((5.5..9.).contains(radius), "band {band}: {radii:?}");
+            }
+        }
+        // Expire the sample and its release before exciting the next band.
+        rt.frame(0.25);
+        rt.frame(0.25);
+    }
 }

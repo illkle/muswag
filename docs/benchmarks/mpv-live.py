@@ -1,4 +1,4 @@
-"""Probe the five-band mpv tap on macOS/Linux. Only reads local fixtures."""
+"""Probe the twelve-band mpv tap on macOS/Linux. Only reads local fixtures."""
 import argparse
 import collections
 import json
@@ -19,16 +19,10 @@ BASE = [
     "mpv", "--no-config", "--no-video", "--no-terminal", "--no-ytdl",
     "--audio-display=no", "--gapless-audio=weak", "--prefetch-playlist=yes",
 ]
-# One output for mpv, one private sink for analysis. Only the latter is resampled.
-TAP = (
-    "--af=@meter:lavfi=[asplit=2[out][s];[s]"
-    "aformat=channel_layouts=mono,aresample=24000,asetnsamples=n=960:p=0,"
-    "acrossover=split=125 400 1500 5000:order=4th[b0][b1][b2][b3][b4];"
-    "[b0][b1][b2][b3][b4]join=inputs=5:channel_layout=5.0:"
-    "map=0.0-FL|1.0-FR|2.0-FC|3.0-BL|4.0-BR,"
-    "astats=metadata=1:reset=1:measure_perchannel=RMS_level:measure_overall=none,"
-    "ametadata=mode=print:direct=1:file=-,anullsink]:o=[threads=1]"
-)
+# Use the same filter graph as the app, including its channel order.
+GRAPH = Path(__file__).resolve().parents[2] / "crates/library/src/player/meter.lavfi"
+TAP = f"--af=@meter:lavfi=[{GRAPH.read_text()}]:o=[threads=1]"
+TONES = [40, 80, 125, 200, 315, 500, 800, 1250, 2000, 3150, 5000, 8000]
 FAST = ["--ao=null", "--ao-null-untimed=yes", "--untimed"]
 
 
@@ -38,12 +32,12 @@ def frames(lines):
         if line.startswith(b"frame:") and b"pts_time:" in line:
             pts = float(line.split(b"pts_time:")[1].split()[0])
             values.clear()
-        match = re.fullmatch(rb"lavfi\.astats\.([1-5])\.RMS_level=(\S+)", line.strip())
+        match = re.fullmatch(rb"lavfi\.astats\.([1-9]|1[0-2])\.RMS_level=(\S+)", line.strip())
         if match and pts is not None:
             db = float(match[2])
             values[int(match[1])] = db if math.isfinite(db) else -120.
-            if len(values) == 5:
-                yield pts, [values[i] for i in range(1, 6)]
+            if len(values) == len(TONES):
+                yield pts, [values[i] for i in range(1, len(TONES) + 1)]
                 pts = None
 
 
@@ -51,7 +45,7 @@ def check(directory):
     source = directory / "tones.wav"
     with wave.open(str(source), "wb") as w:
         w.setparams((2, 2, 44100, 0, "NONE", "NONE"))
-        for hz in [75, 250, 900, 3000, 8000]:
+        for hz in TONES:
             w.writeframes(b"".join(
                 struct.pack("<h", round(10000 * math.sin(math.tau * i * hz / 44100))) * 2
                 for i in range(44100)
@@ -69,7 +63,7 @@ def check(directory):
         if output.read_bytes() != reference:
             raise RuntimeError(f"{ext} output changed")
         points = list(frames(data.splitlines()))
-        if not 123 <= len(points) <= 126:
+        if abs(len(points) - 25 * len(TONES)) > 2:
             raise RuntimeError(f"{ext} produced {len(points)} readings")
         for pts, rms in points:
             if 0.1 < pts % 1 < 0.9 and rms.index(max(rms)) != int(pts):

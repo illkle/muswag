@@ -117,7 +117,7 @@ impl State {
         let bands = self
             .player
             .as_ref()
-            .map_or([0.; 5], |player| player.bands(self.position));
+            .map_or(Spectrum::default(), |player| player.bands(self.position));
         self.emit(Event::Position(self.position, bands));
     }
 

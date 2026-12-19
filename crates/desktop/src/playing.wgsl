@@ -4,16 +4,20 @@ fn swatch(index: u32) -> vec3<f32> {
     return vec3<f32>(f32(c >> 16u), f32((c >> 8u) & 255u), f32(c & 255u))/255.;
 }
 
-fn dots(p: vec2<f32>, t: f32, beat: f32, playing: f32, pause: f32) -> f32 {
+fn dots(p: vec2<f32>, t: f32, playing: f32, pause: f32) -> f32 {
     if dot(p,p) > 196. { return 0.; }
     // Six dots per semicircle. Each half flattens into its own pause bar,
     // preserving the vertical order of the dots throughout the transition.
     let point = vec2(abs(p.x),p.y);
-    let radius = mix(8., 6.8 + 4.7*beat, playing);
     var ink = 0.;
     for (var i = 0; i < 6; i++) {
         let n = f32(i) - 2.5;
         let angle = n * (6.2831853/12.);
+        // Frequency increases clockwise from the top. Mirroring the geometry
+        // must not mirror the spectrum on the opposite side.
+        let band = select(i, 11-i, p.x < 0.);
+        let level = rune_param(12u + u32(band));
+        let radius = mix(8., 6.4 + 5.7*level, playing);
         let circle = radius*vec2(cos(angle),sin(angle));
         let center = mix(circle, vec2(3.2, n*2.52), pause);
         let turn = select(n/12., .5-n/12., p.x < 0.);
@@ -46,7 +50,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let t = state.x;
     let fill = state.y;
     let playing = smoothstep(0.,1.,state.z);
-    let pause = smoothstep(0.,1.,state.w);
+    let pause = state.w;
     let pulse = signal.xyz*playing*(1.-pause);
     // One slow orbit per 26 seconds. Warp the overlap gently, independently
     // of the music, so even a quiet passage keeps moving.
@@ -75,7 +79,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let adjust = (over*over) / ((over+.35)*(over+.65));
     let bg = rune_linear_to_srgb(mix(linear,ink,adjust));
     let p = (uv*u_rune.size) - vec2(22.,u_rune.size.y*.5);
-    let ring = dots(p,t,signal.w,playing,pause);
+    let ring = dots(p,t,playing,pause);
     let foreground = mix(first,vec3(1.-light),.76);
     let mask = min(1.,base.a/.1);
     return rune_from_srgb(vec4(mix(bg,foreground,ring),mask*mix(.89,1.,ring)));

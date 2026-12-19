@@ -13,6 +13,10 @@ type Pipe = std::os::unix::net::UnixStream;
 #[cfg(windows)]
 type Pipe = std::fs::File;
 
+pub const BAND_COUNT: usize = 12;
+/// Normalized RMS levels from low to high, measured on the analysis branch.
+pub type Spectrum = [f32; BAND_COUNT];
+
 #[derive(Debug)]
 pub enum Update {
     Position(f64),
@@ -230,7 +234,7 @@ impl Player {
         }
         Ok(())
     }
-    pub fn bands(&self, seconds: f64) -> [f32; 5] {
+    pub fn bands(&self, seconds: f64) -> Spectrum {
         self.meter.at(seconds)
     }
     pub fn load(&mut self, url: &str, start: f64) -> Result<()> {
@@ -332,31 +336,31 @@ mod tests {
                     let levels = p.bands(pos);
                     match stage {
                         0 if pos > 0.05 => {
-                            assert_eq!(levels, [0.; 5]);
+                            assert_eq!(levels, Spectrum::default());
                             p.set_meter(true)?;
                             stage = 1;
                         }
-                        1 if levels[2] > 0.7 => {
+                        1 if levels[6] > 0.7 => {
                             p.set_meter(false)?;
-                            assert_eq!(p.bands(pos), [0.; 5]);
+                            assert_eq!(p.bands(pos), Spectrum::default());
                             stage = 2;
                         }
                         2 if pos > 0.8 => {
-                            assert_eq!(levels, [0.; 5]);
+                            assert_eq!(levels, Spectrum::default());
                             p.set_meter(true)?;
                             stage = 3;
                         }
-                        3 if levels[2] > 0.7 => {
+                        3 if levels[6] > 0.7 => {
                             p.seek(3.)?;
-                            assert_eq!(p.bands(pos), [0.; 5]);
+                            assert_eq!(p.bands(pos), Spectrum::default());
                             stage = 4;
                         }
-                        4 if pos >= 3. && levels[0] > 0.7 => {
-                            assert!(levels[2] < 0.3);
+                        4 if pos >= 3. && levels[1] > 0.7 => {
+                            assert!(levels[6] < 0.3);
                             stage = 5;
                         }
-                        6 if levels[3] > 0.5 => {
-                            assert!(levels[0] < 0.3);
+                        6 if levels[9] > 0.5 => {
+                            assert!(levels[1] < 0.3);
                             return Ok(());
                         }
                         _ => (),

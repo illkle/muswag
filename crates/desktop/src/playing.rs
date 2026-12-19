@@ -1,61 +1,71 @@
 //! One live indicator shared by visible occurrences of the current track.
 use super::*;
+use muswag_library::player::Spectrum;
 use rune::{ElementShader, Live, ShaderSpec};
 use std::sync::LazyLock;
 
 pub(super) static SHADER: LazyLock<ShaderSpec> =
     LazyLock::new(|| ShaderSpec::new(include_str!("playing.wgsl")));
 
+// Two cascaded low-pass filters, integrated exactly for a constant target.
+// Retaining the intermediate value keeps velocity continuous on reversal.
+fn ease(value: f32, lead: &mut f32, target: f32, step: f32) -> f32 {
+    let decay = (-step).exp();
+    let delta = *lead - target;
+    *lead = target + delta * decay;
+    target + (value - target + step * delta) * decay
+}
+
 #[derive(Default)]
 struct Envelope {
-    baseline: [f32; 5],
-    peak: [f32; 5],
-    rise: [f32; 5],
-    levels: [f32; 5],
-    beat: f32,
+    baseline: Spectrum,
+    dots: Spectrum,
+    peak: [f32; 3],
+    rise: [f32; 3],
+    pools: [f32; 3],
 }
 
 impl Envelope {
-    fn advance(&mut self, dt: f32, input: [f32; 5]) -> [f32; 4] {
+    fn advance(&mut self, dt: f32, input: Spectrum) {
         let follow = 1. - (-dt / 0.16).exp();
-        let release = (-dt / 0.42).exp();
-        let t = 2. * dt / 0.13;
-        let smooth = (-t).exp();
-        let mut hit = 0_f32;
-        for (i, v) in input.into_iter().enumerate() {
-            // Compare against a slower baseline so sustained notes don't
-            // keep retriggering the impulse. Retain some of their energy.
-            let onset = (v - self.baseline[i]).max(0.);
-            self.baseline[i] += (v - self.baseline[i]) * follow;
-            let attack = (0.25 * v + 2.2 * onset).min(1.);
-            hit = hit.max(attack * [1., 0.9, 0.74, 0.58, 0.5][i]);
-            let drive = v + (attack - v) * 0.54;
-            let peak = drive.max(self.peak[i] * release);
-            self.peak[i] = peak;
-            // Two cascaded low-pass filters keep the large pools gentle.
-            let delta = self.rise[i] - peak;
-            self.rise[i] = peak + delta * smooth;
-            self.levels[i] = peak + (self.levels[i] - peak + t * delta) * smooth;
+        let attack = 1. - (-dt / 0.035).exp();
+        let release = 1. - (-dt / 0.115).exp();
+        let mut energy = [0_f32; 3];
+        for (i, level) in input.into_iter().enumerate() {
+            let onset = (level - self.baseline[i]).max(0.);
+            self.baseline[i] += (level - self.baseline[i]) * follow;
+            // Keep sustained notes visible and give each band its own attack
+            // and release. A kick must never push the treble dots out.
+            let strength = level * level * (3. - 2. * level);
+            let target = (0.85 * strength + 1.25 * onset).min(1.);
+            let delta = target - self.dots[i];
+            self.dots[i] += delta * if delta > 0. { attack } else { release };
+
+            // Only the background pools share levels, four bands per colour.
+            let hit = (0.25 * level + 2.2 * onset).min(1.);
+            energy[i / 4] = energy[i / 4].max(level + (hit - level) * 0.54);
         }
-        // The small ring can follow transients faster than the background.
-        let tau = if hit > self.beat { 0.035 } else { 0.15 };
-        self.beat += (hit - self.beat) * (1. - (-dt / tau).exp());
-        let [bass, low, mid, high, treble] = self.levels;
-        [
-            bass.max(low * 0.52),
-            mid.max(low * 0.76),
-            treble.max(high * 0.85),
-            self.beat,
-        ]
+        let decay = (-dt / 0.42).exp();
+        for (i, level) in energy.into_iter().enumerate() {
+            self.peak[i] = level.max(self.peak[i] * decay);
+            self.pools[i] = ease(
+                self.pools[i],
+                &mut self.rise[i],
+                self.peak[i],
+                2. * dt / 0.13,
+            );
+        }
     }
 }
 
 pub(super) struct Indicator {
-    pub sample: Cell<Option<(f64, [f32; 5])>>,
+    pub sample: Cell<Option<(f64, Spectrum)>>,
     pub running: Cell<bool>,
     previous: Option<f64>,
     envelope: Envelope,
-    signal: Live<[f32; 4]>,
+    glow: Live<[f32; 4]>,
+    dots: [Live<[f32; 4]>; 3],
+    pause_lead: f32,
     // Orbit time, loading sweep, spinner-to-ring blend, pause blend.
     transport: Live<[f32; 4]>,
 }
@@ -67,7 +77,9 @@ impl Default for Indicator {
             running: Cell::new(false),
             previous: None,
             envelope: Envelope::default(),
-            signal: Live::new([0.; 4]),
+            glow: Live::new([0.; 4]),
+            dots: std::array::from_fn(|_| Live::new([0.; 4])),
+            pause_lead: 0.,
             transport: Live::new([0., 1., 1., 0.]),
         }
     }
@@ -79,10 +91,11 @@ impl Indicator {
         let light = if theme::color(BG) == BG { 0. } else { 1. };
         let shader = ElementShader::new(&*SHADER).uniform_vec4([a, b, c, light]);
         if self.running.get() {
-            shader
-                .live_vec4(&self.signal)
-                .live_vec4(&self.transport)
-                .clock(true)
+            let mut shader = shader.live_vec4(&self.glow).live_vec4(&self.transport);
+            for group in &self.dots {
+                shader = shader.live_vec4(group);
+            }
+            shader.clock(true)
         } else {
             // Reduced motion and settled pauses keep the artwork, without a clock.
             shader.uniform_vec4([0.; 4]).uniform_vec4([
@@ -100,10 +113,12 @@ impl Indicator {
 
     pub fn suspend(&mut self, playing: bool) {
         self.sample.set(None);
-        self.previous = None;
-        self.envelope = Envelope::default();
-        self.signal.set([0.; 4]);
-        if !playing && !self.paused() {
+        if self.previous.take().is_some() {
+            self.envelope = Envelope::default();
+            self.publish();
+        }
+        if !playing {
+            self.pause_lead = 1.;
             self.transport.set([self.transport.get()[0], 1., 1., 1.]);
         }
     }
@@ -111,15 +126,24 @@ impl Indicator {
     pub fn new_track(&mut self, playing: bool) {
         self.suspend(playing);
         if playing {
+            self.pause_lead = 0.;
             self.transport.set([self.transport.get()[0], 0., 0., 0.]);
         }
     }
 
-    pub fn start_buffering(&mut self) {
+    pub fn start_buffering(&mut self, now: f64) {
         let mut state = self.transport.get();
         state[1] = 0.;
         self.transport.set(state);
-        self.previous = None;
+        self.previous = Some(now);
+    }
+
+    fn publish(&self) {
+        let [bass, mid, treble] = self.envelope.pools;
+        self.glow.set([bass, mid, treble, 0.]);
+        for (group, levels) in self.dots.iter().zip(self.envelope.dots.as_chunks::<4>().0) {
+            group.set(*levels);
+        }
     }
 
     fn advance(&mut self, now: f64, playing: bool, waiting: bool, fraction: Option<f32>) {
@@ -128,11 +152,13 @@ impl Indicator {
         };
         let dt = (now - previous).clamp(0., 0.25) as f32;
         let [time, fill, mix, pause] = self.transport.get();
-        let pause = if playing {
-            (pause - dt / 0.32).max(0.)
-        } else {
-            (pause + dt / 0.32).min(1.)
-        };
+        let target = if playing { 0. } else { 1. };
+        let mut pause = ease(pause, &mut self.pause_lead, target, 2. * dt / 0.095);
+        // End the asymptotic tail at sub-pixel precision so Rune can sleep.
+        if (target - pause).abs() < 0.001 && (target - self.pause_lead).abs() < 0.001 {
+            self.pause_lead = target;
+            pause = target;
+        }
         // Limit the speed of the reveal, never the player. A cache hit and
         // a slow download share the same path, even if mpv is already playing.
         let progress = if waiting { fraction.unwrap_or(0.) } else { 1. };
@@ -144,12 +170,18 @@ impl Indicator {
         };
         self.transport
             .set([time + dt * (1. - pause), fill, mix, pause]);
+        // Morph directly from the last spectrum. Releasing every band here
+        // would pull the dots to the centre before they reached their bars.
+        if !playing {
+            return;
+        }
         let input = self
             .sample
             .get()
-            .filter(|(t, _)| playing && !waiting && now - t < 0.2)
-            .map_or([0.; 5], |(_, bands)| bands);
-        self.signal.set(self.envelope.advance(dt, input));
+            .filter(|(t, _)| !waiting && now - t < 0.2)
+            .map_or(Spectrum::default(), |(_, bands)| bands);
+        self.envelope.advance(dt, input);
+        self.publish();
     }
 }
 
@@ -176,23 +208,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ring_follows_attacks_and_pools_fade_more_slowly() {
-        for (band, pool) in [(0, 0), (2, 1), (4, 2)] {
+    fn each_band_moves_one_dot_and_its_pool_fades_more_slowly() {
+        for band in 0..muswag_library::player::BAND_COUNT {
+            let pool = band / 4;
             let mut env = Envelope::default();
-            let mut hit = [0.; 5];
+            let mut hit = Spectrum::default();
             hit[band] = 1.;
-            let first = env.advance(0.06, hit);
-            assert!((0.05..0.25).contains(&first[pool]));
-            assert!(first[3] > first[pool]);
-            let mut peak = env.advance(0.14, [0.; 5]);
-            assert!(peak[pool] > 0.4);
-            assert!(peak[3] < first[3]);
-            env.advance(0.25, [0.; 5]);
-            let tail = env.advance(0.25, [0.; 5]);
-            assert!(tail[pool] > 0. && tail[pool] < peak[pool]);
-            assert!(tail[3] < 0.02);
-            peak[pool] = 0.;
-            assert_eq!(peak[..3], [0.; 3]);
+            env.advance(0.06, hit);
+            assert!((0.05..0.25).contains(&env.pools[pool]));
+            let first = env.dots[band];
+            assert!(first > 0.75);
+            assert_eq!(env.dots.iter().filter(|&&v| v > 0.).count(), 1);
+            env.advance(0.14, Spectrum::default());
+            let peak = env.pools[pool];
+            assert!(peak > 0.4);
+            assert!(env.dots[band] < first);
+            assert_eq!(env.pools.iter().filter(|&&v| v > 0.).count(), 1);
+            env.advance(0.25, Spectrum::default());
+            env.advance(0.25, Spectrum::default());
+            assert!(env.pools[pool] > 0. && env.pools[pool] < peak);
+            assert!(env.dots[band] < 0.02);
         }
     }
 
@@ -204,7 +239,7 @@ mod tests {
             indicator.advance(time, true, false, None);
             assert!((indicator.transport.get()[1] - fraction).abs() < 1e-5);
         }
-        indicator.start_buffering();
+        indicator.start_buffering(4.);
         indicator.advance(4., true, false, None);
         indicator.advance(4.06, true, false, None);
         assert!((indicator.transport.get()[1] - 0.2).abs() < 1e-5);
@@ -234,14 +269,30 @@ mod tests {
     }
 
     #[test]
-    fn pause_can_reverse_without_restarting_the_orbit_or_loading() {
+    fn pause_eases_from_the_last_spectrum_and_reverses_smoothly() {
         let mut indicator = Indicator::default();
         indicator.advance(0., true, false, None);
-        indicator.advance(0.16, false, false, None);
-        assert_eq!(indicator.transport.get()[3], 0.5);
-        indicator.advance(0.24, true, false, None);
-        assert_eq!(indicator.transport.get()[3], 0.25);
-        indicator.advance(0.49, false, false, None);
+        let mut input = Spectrum::default();
+        input[2] = 1.;
+        indicator.sample.set(Some((0.05, input)));
+        indicator.advance(0.05, true, false, None);
+        let initial = indicator.envelope.dots;
+        assert!(initial[2] > 0.5);
+        let mut previous = 0.;
+        let mut steps = Vec::new();
+        for tick in 1..=6 {
+            indicator.advance(0.05 + tick as f64 * 0.04, false, false, None);
+            assert_eq!(indicator.envelope.dots, initial);
+            let pause = indicator.transport.get()[3];
+            steps.push(pause - previous);
+            previous = pause;
+        }
+        assert!(steps[0] < steps[1] && steps[1] > steps[5] * 5.);
+        indicator.advance(0.31, true, false, None);
+        assert!(indicator.transport.get()[3] < previous);
+        for t in [0.51, 0.71, 0.91] {
+            indicator.advance(t, false, false, None);
+        }
         assert!(indicator.paused());
         let frozen = indicator.transport.get();
         indicator.suspend(false);
@@ -251,6 +302,6 @@ mod tests {
         let [time, fill, _, pause] = indicator.transport.get();
         assert!(time > frozen[0] && time < frozen[0] + 0.08);
         assert_eq!(fill, 1.);
-        assert_eq!(pause, 0.75);
+        assert!((0.3..0.7).contains(&pause));
     }
 }

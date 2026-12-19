@@ -1,20 +1,22 @@
-# Five live bands from stock mpv
+# Twelve live bands from stock mpv
 
-[The prototype](mpv-live.py) runs outside Muswag. It uses the same bidirectional JSON IPC on fd 0 as the Unix player. Muswag implements the same filter in [the player](../../crates/library/src/player/meter.rs).
+[The benchmark](mpv-live.py) runs outside Muswag using the [same filter graph](../../crates/library/src/player/meter.lavfi) as [the player](../../crates/library/src/player/meter.rs). It uses the same bidirectional JSON IPC on fd 0 as the Unix player.
 
 ## How it works
 
-The [mpv lavfi bridge](https://mpv.io/manual/stable/#audio-filters) can run an FFmpeg audio filter graph in the player process. The prototype uses one playback decoder. `asplit` forwards one output to the player's usual audio path. The second branch mixes to mono at 24 kHz, groups 960 samples per frame, then splits the signal at 125, 400, 1500 and 5000 Hz. [acrossover](https://ffmpeg.org/ffmpeg-filters.html#acrossover) uses fourth-order filters. `join` packs the five bands into separate channels for [astats](https://ffmpeg.org/ffmpeg-filters.html#astats) to measure their RMS levels. An [ametadata](https://ffmpeg.org/ffmpeg-filters.html#metadata_002c-ametadata) sink writes timestamps and dB readings to stdout, about 5.4 kB/s. No PCM leaves mpv in this mode. The full graph is the `TAP` constant in the script.
+The [mpv lavfi bridge](https://mpv.io/manual/stable/#audio-filters) runs an FFmpeg audio filter graph in the player process. One decoder feeds both branches. `asplit` forwards one output to the usual audio path. The second branch mixes to mono at 24 kHz and groups 960 samples per frame. Two filter stages per band reduce overlap between neighbouring dots. The outer bands use a 64 Hz low-pass filter and a 6300 Hz high-pass filter. The ten [band-pass filters](https://ffmpeg.org/ffmpeg-filters.html#bandpass) in between have centres at 80, 125, 200, 315, 500, 800, 1250, 2000, 3150 and 5000 Hz.
+
+`join` packs the twelve bands into separate channels for [astats](https://ffmpeg.org/ffmpeg-filters.html#astats) to measure their RMS levels. An [ametadata](https://ffmpeg.org/ffmpeg-filters.html#metadata_002c-ametadata) sink writes timestamps and dB readings to stdout every 40 ms, about 12 kB/s. No PCM leaves mpv in this mode. Each dot has its own attack and release. Only the background combines neighbouring bands into three groups of four.
 
 A Lua script or [C plugin](https://mpv.io/manual/stable/#c-plugins) has access to the client API. This API has no general callback for decoded audio samples. Observing `af-metadata/meter` worked with a simple inline level filter. With our analysis branch ending in `anullsink`, the property exposed no readings. The dedicated output pipe worked in both ordinary playback and accelerated tests.
 
-On macOS with mpv 0.42.0 and FFmpeg 9.1, the five test tones peaked in their expected bands. The complete decoded WAV outputs from mpv's PCM audio driver matched byte for byte with and without the graph on WAV, FLAC, MP3, AAC in M4A and Ogg Opus. Additional local checks passed for WavPack, WMA v2, ALAC, AC-3 in Matroska, WebM Opus, mono FLAC and 96 kHz six-channel FLAC. These are fixture results. The alternative crossover and 12 kHz Nyquist limit mean the meter differs from the earlier FFT, especially at the top end.
+On macOS with mpv 0.42.0 and FFmpeg 9.1, the twelve test tones peaked in their expected bands. The complete decoded WAV outputs from mpv's PCM audio driver matched byte for byte with and without the graph on WAV, FLAC, MP3, AAC in M4A and Ogg Opus. The analysis branch has a 12 kHz Nyquist limit.
 
 ## Timing and integration
 
 mpv decodes ahead of the audio clock. On null audio output the median lead was about 320 ms. Muswag keeps up to 64 timestamped frames, interpolates at `time-pos` and expires missing readings after 100 ms. A separate reader drains stdout independently of the UI and private IPC. Playback changes and seeks reset the timeline. No spectrum files are written.
 
-Engine discovery tests the filter with a short 900 Hz tone on the null output. If the probe fails, playback remains available with a static icon. The desktop attaches the filter for the visible playing row when its shader is ready. Rune suspends drawing when the window is hidden or the OS reports it as fully covered. Muswag then detaches the filter, as it does on scrolling away, pause, buffering or reduced motion. A change of focus alone leaves both running. On resume the bars wait for the first new samples to reach the playback clock.
+Engine discovery tests the filter with a short 900 Hz tone on the null output. If the probe fails, playback remains available with an idle ring. The desktop attaches the filter for the visible playing row when its shader is ready. Rune suspends drawing when the window is hidden or the OS reports it as fully covered. Muswag then detaches the filter, as it does on scrolling away, pause, buffering or reduced motion. A change of focus alone leaves both running. On resume the dots wait for the first new samples to reach the playback clock.
 
 ## Reproduce
 
@@ -28,7 +30,21 @@ python3 docs/benchmarks/mpv-live.py --bench "$dir/sample.flac" "$dir/sample.mp3"
 python3 docs/benchmarks/mpv-live.py --realtime "$dir/sample.flac" "$dir/sample.mp3"
 ```
 
-## Cost and alternatives
+## Cost of twelve independent bands
+
+On an Apple M1, mpv 0.42.0 with FFmpeg 9.1 played the [local FLAC fixture](audio-cache.md) at normal speed with null audio output. The table shows median mpv process CPU time across three 10.4-second sessions per mode, rotating the order of the three modes. The five-band graph came from `ea10efd`. These measurements include startup and shutdown and exclude Muswag, the GPU and disk cache writes.
+
+| Analysis | CPU seconds | Share of one core |
+|---|---:|---:|
+| Off | 0.808 | 7.8% |
+| Five bands | 0.996 | 9.6% |
+| Twelve bands | 1.147 | 11.0% |
+
+The difference between the two filters was about 1.5 percentage points of one core on this fixture. Individual runs varied. The filter is detached when the playing row is hidden or playback is paused.
+
+## Earlier five-band measurements
+
+The following measurements used the original five-band crossover. To reproduce them with that filter, use the benchmark script from commit `ea10efd`.
 
 Apple M1, mpv 0.42.0 with FFmpeg 9.1, [same local 180-second fixtures](audio-cache.md). The accelerated run uses the null output with timing disabled. The table shows median process CPU seconds across five runs. The filter cost is the difference of medians. The Symphonia column includes decoding plus FFT from the earlier isolated measurement. These are different algorithms and do not produce identical levels.
 

@@ -6,7 +6,7 @@ use crate::{Art, Item, PAGE, Preferences, View, time};
 use anyhow::{Context, Result, bail, ensure};
 use async_channel::{Receiver, Sender, unbounded};
 use muswag_library::{
-    player::{Player, Update},
+    player::{Player, Spectrum, Update},
     *,
 };
 use std::{
@@ -70,7 +70,7 @@ pub enum Event {
     AlbumArt(std::collections::HashMap<String, String>),
     Image(Art, Option<image::RgbaImage>),
     Player(Update),
-    Position(f64, [f32; 5]),
+    Position(f64, Spectrum),
     Unplayable(String, bool),
     ClearUnplayable,
     Error(String),

@@ -128,7 +128,7 @@ impl Music {
         if previous_track != self.m.now.as_ref().map(|item| item.key) {
             self.indicator.new_track(self.m.playing);
         } else if started_buffering && self.m.playing {
-            self.indicator.start_buffering();
+            self.indicator.start_buffering(tx.clock());
         }
         self.refresh_inputs(old, tx);
         self.scroll(tx);
