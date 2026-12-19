@@ -27,29 +27,83 @@ fn strand(x: f32, i: u32) -> f32 {
     return b + .5*t*((c-a) + t*((2.*a - 5.*b + 4.*c - d) + t*(3.*(b-c) + d-a)));
 }
 
-fn strands(uv: vec2<f32>, base: vec4<f32>, light: f32) -> vec4<f32> {
+// The same five smoothed levels also drive the small transport icon.
+fn row_meter(p: vec2<f32>) -> f32 {
+    let band = round(p.x / 4.);
+    if abs(band) > 2. { return 0.; }
+    let i = u32(band + 2.);
+    let level = f32((u32(rune_param(7u)) >> (5u*i)) & 31u) / select(31., 15., i == 4u);
+    let d = length(vec2(p.x - 4.*band, max(abs(p.y) - .8 - 10.*level, 0.)));
+    return 1. - smoothstep(.75, 1.65, d);
+}
+
+fn strands(uv: vec2<f32>, base: vec4<f32>, mode: u32) -> vec4<f32> {
     let palette = array<vec3<f32>, 3>(
         vec3(.70,.98,.28), vec3(.27,.93,.50), vec3(.09,.83,.63)
     );
-    let energy = rune_param(0u);
-    let glow = rune_param(1u);
-    let scale = smoothstep(0., 140., u_rune.size.y);
-    let fade = smoothstep(0., .065, min(uv.x, 1.-uv.x));
+    let cfg = u_rune.params[0]; // level, blur, glow, brightness
+    let title = rune_param(4u); // end of title, -1 for enlarged preview
+    let row = title >= 0.;
+    let column = rune_param(62u);
+    let credit = rune_param(63u);
+    let light = rune_param(5u);
+    let mist = mode == 7u;
+    let tide = mode == 8u;
+    let size = u_rune.size;
+    let p = uv*size;
+
+    // Leave room for the title and time. The lower edge can reach
+    // further beneath the text. No blur pass touches the text or artwork.
+    let inset = select(0., min(size.x*.40, max(148., size.x*.27)), row);
+    let start = inset * select(1., .32, tide || mist);
+    let end = size.x - select(0., 52., row);
+    let x = (p.x-start)/max(1., end-start);
+    let fade = smoothstep(0., .13, min(x, 1.-x));
+    let ramp = clamp(.10*size.x, 26., 76.);
+    let title_fade = smoothstep(title+2., title+ramp, p.x);
+    let credit_fade = smoothstep(column-ramp, column, p.x) *
+        (1.-smoothstep(column+credit, column+credit+ramp, p.x));
+    let clear = title_fade * select(1., 1.-credit_fade, credit > 0.);
+    let scale = clamp(size.y/44., 1., 2.5);
     var ink = vec3(0.);
     var total = 0.;
     for (var i = 0u; i < 3u; i++) {
-        let wave = strand(uv.x, i);
-        let slope = dpdx(wave) / max(.000001, abs(dpdy(uv.y)));
-        let dist = abs(uv.y - .5 - wave)*u_rune.size.y*inverseSqrt(1.+slope*slope);
-        let line = 1. - smoothstep(.18 + .12*scale, 1.12 + .30*scale, dist);
-        let halo = (.23 + .20*scale)*exp2(-.55*dist) + .14*scale*exp2(-.14*dist);
-        let power = (line + glow*halo)*(.82 + .28*energy);
+        let wave = strand(x,i);
+        let y = select(.50 + wave, .77 + .55*wave + .048*(f32(i)-1.), tide);
+        let slope = dpdx(y) / max(.000001, abs(dpdy(uv.y)));
+        let d = (uv.y-y)*size.y*inverseSqrt(1.+slope*slope);
+        // Analytic soft edges stay inside the rounded row mask even when
+        // the blur radius exceeds the distance between two strands.
+        let width = (.76 + 5.3*cfg.y)*scale;
+        let r = d / width;
+        let core = exp2(-r*r);
+        let halo = exp2(-abs(d)/(width + 3.*scale));
+        var power = .75*core + .36*cfg.z*halo;
+        if mist {
+            let bloom = exp2(-.37*r*r);
+            power = (.29*core + .30*bloom + .36*cfg.z*halo)*(.65 + 1.7*abs(wave));
+        } else if tide {
+            let depth = smoothstep(-width, width, d);
+            power = .48*core + .27*cfg.z*halo + .23*depth;
+        }
         ink += palette[i]*power;
         total += power;
     }
-    let highlight = .12*smoothstep(1.45, 2.6, total);
-    let hue = (ink/max(.001,total) + highlight) * (1. - .48*light);
-    return rune_from_srgb(vec4(mix(base.rgb, hue, fade*min(1.,total)), base.a));
+    let hue = (ink/max(.001,total) + .09*smoothstep(1.2, 2.4, total))*(1. - .51*light);
+    let power = cfg.w*(.89 + .27*cfg.x);
+    let alpha = fade*(1. - exp2(-1.9*total*power));
+    if !row {
+        return rune_from_srgb(vec4(mix(base.rgb, hue, alpha),base.a));
+    }
+    let bars = row_meter(p - vec2(22., size.y*.5));
+    let behind = .12 + .88*smoothstep(.21, .46, abs(uv.y-.50));
+    let safe = mix(behind, 1., clear);
+    let opacity = alpha*safe*select(1., .7, mist);
+    let tint = mix(vec3(.48,.81,.0),vec3(.28,.47,.0),light);
+    let wash = .04 + .09*exp2(-p.x/80.);
+    let mask = min(1., base.a/.1);
+    let color = mix(tint, hue, opacity/max(.001, opacity+wash));
+    return rune_from_srgb(vec4(mix(color, tint, bars), mask*mix(wash+opacity,1.,bars)));
 }
 
 @fragment
@@ -61,7 +115,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let shape = u_rune.params[15]; // density, glow, isolated band (-1 = all), cycles
     let mode = u32(u_rune.params[1].z);
     if mode >= 6u {
-        return strands(uv, base, light);
+        return strands(uv, base, mode);
     }
     let green = u_rune.params[1].w > .5;
     let palette = array<vec3<f32>, 5>(

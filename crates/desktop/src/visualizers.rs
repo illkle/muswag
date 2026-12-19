@@ -16,6 +16,54 @@ enum Input {
     Silence,
 }
 
+// Each visible occurrence can have different text, e.g. a playlist with
+// duplicates. Attenuate only the parts of the wave behind its labels.
+#[derive(Clone)]
+pub(super) struct RowMask {
+    title_end: Live<f32>,
+    pub(super) column: f32,
+    credit_width: Live<f32>,
+}
+
+impl RowMask {
+    pub(super) fn new(column: f32) -> Self {
+        Self {
+            title_end: Live::new(column),
+            column,
+            credit_width: Live::new(0.),
+        }
+    }
+
+    fn measure(label: El, dst: &Live<f32>, offset: f32) -> El {
+        let dst = dst.clone();
+        label
+            .min_w(0.)
+            .shrink()
+            .on_layout_any(move |[_, _, w, _], tx| {
+                dst.set(offset + w);
+                tx.live_only();
+            })
+    }
+
+    pub(super) fn title(&self, name: &str) -> El {
+        line().min_w(0.).child(Self::measure(
+            label(name, 14., ACCENT),
+            &self.title_end,
+            50.,
+        ))
+    }
+
+    pub(super) fn info(&self, info: El) -> El {
+        line()
+            .min_w(0.)
+            .child(Self::measure(info, &self.title_end, 102.))
+    }
+
+    pub(super) fn credit(&self, label: El) -> El {
+        Self::measure(label, &self.credit_width, 0.)
+    }
+}
+
 const STEP: f64 = 0.05;
 const SAMPLES: usize = 48;
 
@@ -74,10 +122,11 @@ pub(super) struct Lab {
     input: Input,
     drift: drift::Drift,
     curves: motion::Motion,
+    preview: RowMask,
     envelope: Envelope,
     pub motion: Cell<bool>,
     pub sample_time: Option<f64>,
-    previous: Option<f64>,
+    previous: Option<(f64, bool)>,
     phase: f64,
     levels: Live<[f32; 4]>,
     high_phase: Live<[f32; 2]>,
@@ -90,6 +139,7 @@ impl Default for Lab {
             input: Input::Live,
             drift: Default::default(),
             curves: Default::default(),
+            preview: RowMask::new(0.),
             envelope: Envelope::default(),
             motion: Cell::new(false),
             sample_time: None,
@@ -143,13 +193,20 @@ impl Lab {
         }
     }
 
-    fn advance(&mut self, now: f64, target: [f32; 5]) {
-        let dt = (now - self.previous.replace(now).unwrap_or(now)).clamp(0., 0.25);
+    fn advance(&mut self, now: f64, target: [f32; 5], library: bool) {
+        let Some((previous, was_library)) = self.previous.replace((now, library)) else {
+            return;
+        };
+        // Demo and isolated bands must never carry over into real playback.
+        if was_library != library {
+            self.curves.reset();
+        }
+        let dt = (now - previous).clamp(0., 0.25);
         if dt == 0. {
             return;
         }
-        if self.drift.compare {
-            let input = match self.drift.solo {
+        if library || self.drift.compare {
+            let input = match self.drift.solo.filter(|_| !library) {
                 Some(i) => {
                     let mut isolated = [0.; 5];
                     isolated[i] = target[i];
@@ -157,7 +214,7 @@ impl Lab {
                 }
                 None => target,
             };
-            self.curves.advance(dt as f32, input, &self.drift.tuning);
+            self.curves.advance(dt as f32, input, self.drift.tuning);
             return;
         }
         self.drift.advance(dt);
@@ -200,14 +257,14 @@ impl Lab {
 }
 
 impl Music {
-    // Only the visible test page needs this work. Live uniforms update the
-    // retained shaders without rebuilding the list or polling mpv again.
+    // Live uniforms update the retained shaders without rebuilding the list.
     pub(super) fn poll_visualizers(&mut self, now: f64, tx: &mut Tx) -> bool {
-        if self.m.view != View::Visualizers || !self.lab.motion.get() || !tx.window_visible() {
+        let library = self.m.view != View::Visualizers;
+        if !self.lab.motion.get() || !tx.window_visible() || (library && !self.meter.get()) {
             self.lab.reset();
             return false;
         }
-        let target = match self.lab.input {
+        let target = match if library { Input::Live } else { self.lab.input } {
             Input::Demo => demo(now as f32),
             Input::Live
                 if self.meter.get() && self.lab.sample_time.is_some_and(|t| now - t < 0.2) =>
@@ -217,7 +274,7 @@ impl Music {
             }
             _ => [0.; 5],
         };
-        self.lab.advance(now, target);
+        self.lab.advance(now, target, library);
         false
     }
 
@@ -289,7 +346,7 @@ impl Music {
             .pt(TOP + 8.)
             .pb(PLAYER)
             .child(header.px(16.).pb(10.))
-            .child(lab.drift_panel(l.main, height))
+            .child(lab.drift_panel(l.main, height, self.m.now.as_ref()))
     }
 }
 
@@ -353,24 +410,24 @@ mod tests {
         let mut lab = Lab::default();
         lab.drift.compare = false;
         assert_eq!(pack([1.; 5]), 16_777_215.);
-        lab.advance(0., [0.; 5]);
-        lab.advance(0.051, [1.; 5]);
+        lab.advance(0., [0.; 5], false);
+        lab.advance(0.051, [1.; 5], false);
         let first = lab.history[0].get()[0];
         assert!(first > 0.);
-        lab.advance(0.075, [0.; 5]);
+        lab.advance(0.075, [0.; 5], false);
         assert_eq!(lab.history[0].get(), [first, 0., 0., 0.]);
-        lab.advance(0.101, [0.; 5]);
+        lab.advance(0.101, [0.; 5], false);
         let [next, old, _, _] = lab.history[0].get();
         assert_eq!(old, first);
         assert!(next > first, "the impulse should have a rounded attack");
-        lab.advance(0.35, [0.; 5]);
+        lab.advance(0.35, [0.; 5], false);
         let [a, b, c, d] = lab.history[0].get();
         assert!(
             a < b && b < c && c < d,
             "late frame should contain a decaying tail"
         );
         for i in 8..=96 {
-            lab.advance(i as f64 * STEP, [0.; 5]);
+            lab.advance(i as f64 * STEP, [0.; 5], false);
         }
         assert!(lab.history.iter().all(|v| v.get() == [0.; 4]));
     }

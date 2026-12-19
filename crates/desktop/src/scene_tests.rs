@@ -712,6 +712,58 @@ fn visualizers_share_playback_and_suspend_analysis() {
 }
 
 #[test]
+fn drift_library_preview_uses_live_playback_only_while_visible() {
+    let mut rt = scene();
+    assert!(!rt.state.lab.use_in_library());
+    rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
+    for button in ["Visualizers", "viz-demo", "drift-style-2", "drift-library"] {
+        rt.click(button);
+        draw(&mut rt);
+    }
+    assert!(rt.state.lab.use_in_library());
+    assert!(!rt.state.meter.get());
+    rt.update(|s, tx| {
+        s.m = Model::scene_fixture(vec![Item {
+            id: "track".into(),
+            title: "Test track".into(),
+            ..Default::default()
+        }]);
+        s.m.now = s.m.item(0).cloned();
+        s.events(
+            vec![
+                Event::MeterAvailable(true),
+                Event::Player(Update::Pause(false)),
+            ],
+            tx,
+        );
+    });
+    draw(&mut rt);
+    assert!(rt.presented("playing-wave-0").is_some());
+    assert!(rt.state.meter.get());
+    rt.update(|s, tx| s.events(vec![Event::Position(1., [0.4; 5])], tx));
+    draw(&mut rt);
+    assert!(rt.state.lab.sample_time.is_some());
+    assert_eq!(rt.state.bands.get(), [0.4; 4]);
+    rt.set_live_visible(false);
+    assert!(!rt.state.meter.get());
+    assert!(rt.state.lab.sample_time.is_none());
+    rt.set_live_visible(true);
+    draw(&mut rt);
+    assert!(rt.state.meter.get());
+    rt.set_system_reduced_motion(true);
+    draw(&mut rt);
+    assert!(!rt.state.meter.get());
+    assert!(rt.presented("playing-wave-0").is_none());
+    rt.set_system_reduced_motion(false);
+    draw(&mut rt);
+    rt.click("Visualizers");
+    draw(&mut rt);
+    rt.click("drift-library");
+    draw(&mut rt);
+    assert!(!rt.state.lab.use_in_library());
+}
+
+#[test]
 fn drift_controls_keep_per_mode_settings_and_reset() {
     let mut rt = scene_size((900., 600.));
     rt.update(|s, tx| s.act(A::ShowQueue, tx));
@@ -726,23 +778,28 @@ fn drift_controls_keep_per_mode_settings_and_reset() {
             .iter()
             .any(|e| e.text.as_deref() == Some(text))
     };
-    assert!(has_text(&rt, "Strings settings"));
+    assert!(has_text(&rt, "Liquid + Beats"));
+    assert!(has_text(&rt, "Silk finish"));
     rt.click("drift-style-1");
     draw(&mut rt);
-    assert!(has_text(&rt, "Liquid settings"));
-    rt.focus_by_role("slider", "Response");
+    assert!(has_text(&rt, "Mist finish"));
+    rt.focus_by_role("slider", "Beat mix");
     key(&mut rt, Key::End, false, false);
-    assert!(has_text(&rt, "200%"));
+    rt.focus_by_role("slider", "Blur");
+    key(&mut rt, Key::Home, false, false);
+    assert!(has_text(&rt, "0%"));
     rt.click("drift-style-2");
     draw(&mut rt);
-    assert!(has_text(&rt, "Beats settings"));
-    assert!(!has_text(&rt, "200%"));
+    assert!(has_text(&rt, "Tide finish"));
+    assert!(!has_text(&rt, "0%"));
+    assert!(!has_text(&rt, "25%"));
     rt.click("drift-style-1");
     draw(&mut rt);
-    assert!(has_text(&rt, "200%"));
+    assert!(has_text(&rt, "0%"));
     rt.click("drift-reset");
     draw(&mut rt);
-    assert!(has_text(&rt, "110%"));
+    assert!(has_text(&rt, "75%"));
+    assert!(has_text(&rt, "25%"));
     rt.click("drift-switch");
     draw(&mut rt);
     for value in [
@@ -802,7 +859,7 @@ fn all_visualizers_animate_on_gpu() {
     let target = Offscreen::new(dev, WIDTH as u32, HEIGHT as u32);
     let mut rt = scene();
     rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
-    for button in ["Visualizers", "viz-demo", "drift-band-1", "drift-size"] {
+    for button in ["Visualizers", "viz-demo", "drift-band-1"] {
         rt.click(button);
         draw(&mut rt);
     }
@@ -837,8 +894,12 @@ fn all_visualizers_animate_on_gpu() {
     let after = capture(&mut rt);
     for i in 0..3 {
         let rect = rt.presented(&format!("motion-{i}")).unwrap().0;
-        assert_eq!(rect[3], ROW);
-        assert!(changed(rect, &before, &after), "Motion {i} did not animate");
+        assert_eq!(rect[3], ROW - 4.);
+        let [x, y, w, h] = rect;
+        assert!(
+            changed([x + w * 0.4, y, w * 0.5, h], &before, &after),
+            "Finish {i} did not animate"
+        );
     }
 
     // Start the classic timeline after shader compilation so its variable

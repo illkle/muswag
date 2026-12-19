@@ -57,23 +57,31 @@ const CONTROLS: [(&str, f32, f32, f32, &str); 9] = [
     ("Link bands", 0., 100., 5., "%"),
 ];
 
-const STYLES: [(&str, [f32; 6]); 3] = [
-    ("Strings", [90., 1., 0., 17., 580., 55.]),
-    ("Liquid", [110., 1., 0., 16., 440., 60.]),
-    ("Beats", [170., 1., 0., 16., 180., 65.]),
+// Shader modes 6–8 share the motion controls. Only blur, glow and
+// brightness vary between finishes, keeping the three previews in sync.
+const STYLES: [(&str, [f32; 3]); 3] = [
+    ("Silk", [24., 65., 85.]),
+    ("Mist", [75., 80., 85.]),
+    ("Tide", [38., 55., 90.]),
 ];
-const MOTION_CONTROLS: [(&str, f32, f32, f32, &str); 6] = [
+const MIX: [f32; 6] = [25., 100., 1., 18., 10., 440.];
+const MOTION_CONTROLS: [(&str, f32, f32, f32, &str); 9] = [
+    ("Beat mix", 0., 100., 1., "%"),
     CONTROLS[0],
     ("Speed", 0.4, 2., 0.1, "×"),
-    CONTROLS[2],
     CONTROLS[3],
+    CONTROLS[2],
     CONTROLS[7],
+    ("Blur", 0., 100., 1., "%"),
     CONTROLS[5],
+    ("Brightness", 0., 150., 1., "%"),
 ];
 
 pub(super) struct Drift {
     pub(super) compare: bool,
-    pub(super) tuning: [[f32; 6]; STYLES.len()],
+    pub(super) tuning: [f32; 6],
+    finish: [[f32; 3]; STYLES.len()],
+    library: bool,
     selected: usize,
     row_size: bool,
     mode: usize,
@@ -88,8 +96,10 @@ impl Default for Drift {
         Self {
             compare: true,
             selected: 0,
-            row_size: false,
-            tuning: STYLES.map(|(_, values)| values),
+            row_size: true,
+            library: false,
+            tuning: MIX,
+            finish: STYLES.map(|(_, values)| values),
             mode: 0,
             solo: None,
             green: false,
@@ -118,15 +128,11 @@ impl Drift {
                     }),
             );
         if self.compare {
+            let size = if self.row_size { "Enlarge" } else { "Row size" };
             title = title.child(
-                button("drift-size", "Row size", self.row_size)
+                button("drift-size", size, false)
                     .px(8.)
-                    .child(weight(
-                        "Row size",
-                        13.,
-                        if self.row_size { INK } else { DIM },
-                        500.,
-                    ))
+                    .child(weight(size, 13., DIM, 500.))
                     .on_press(|s: &mut Music, tx: &mut Tx| {
                         tx.instant();
                         s.lab.drift.row_size = !s.lab.drift.row_size;
@@ -174,20 +180,24 @@ impl Drift {
     }
 
     fn value(&self, i: usize) -> f32 {
-        if self.compare {
-            self.tuning[self.selected][i]
-        } else {
+        if !self.compare {
             self.settings[self.mode][i]
+        } else if i < MIX.len() {
+            self.tuning[i]
+        } else {
+            self.finish[self.selected][i - MIX.len()]
         }
     }
 
     fn set(&mut self, i: usize, value: f32) {
         let (_, min, max, step, _) = self.control(i);
         let value = ((value / step).round() * step).clamp(min, max);
-        if self.compare {
-            self.tuning[self.selected][i] = value;
-        } else {
+        if !self.compare {
             self.settings[self.mode][i] = value;
+        } else if i < MIX.len() {
+            self.tuning[i] = value;
+        } else {
+            self.finish[self.selected][i - MIX.len()] = value;
         }
     }
 
@@ -204,6 +214,9 @@ impl Drift {
             .key(format!("drift-slider-{i}"))
             .label(name)
             .help(match i {
+                0 if self.compare => "0% is pure Liquid, 100% is pure Beats",
+                5 if self.compare => "How long the swells last. Ripples fade sooner",
+                _ if self.compare => name,
                 1 if !self.compare && self.mode == STANDING => {
                     "Blend sustained levels with the attacks of new notes"
                 }
@@ -284,7 +297,20 @@ fn button(key: impl Into<String>, name: &str, active: bool) -> El {
 }
 
 impl Lab {
-    fn comparison(&self, width: f32, height: f32, legend: El) -> El {
+    pub(crate) fn use_in_library(&self) -> bool {
+        self.drift.library
+    }
+
+    pub(crate) fn row_shader(&self, mask: &RowMask) -> ElementShader {
+        self.finish_shader(self.drift.selected, Some(mask))
+    }
+
+    fn finish_shader(&self, i: usize, mask: Option<&RowMask>) -> ElementShader {
+        self.curves
+            .shader(i, self.drift.finish[i], mask, self.motion.get())
+    }
+
+    fn comparison(&self, width: f32, height: f32, now: Option<&Item>, legend: El) -> El {
         let d = &self.drift;
         let small = width < 500.;
         let reserve = if small {
@@ -294,21 +320,43 @@ impl Lab {
         } else {
             426.
         };
-        let h = if d.row_size {
-            ROW
-        } else {
-            ((height - reserve) / 3.).clamp(ROW, 200.)
+        let (title, duration) = match now {
+            Some(track) if self.input == Input::Live => (track.title.as_str(), track.time.as_str()),
+            _ => ("Midnight Bloom", "4:12"),
         };
         let mut rows = col().px(16.).gap(6.);
         for (i, (name, _)) in STYLES.iter().copied().enumerate() {
             let active = i == d.selected;
-            let surface = el()
-                .key(format!("motion-{i}"))
-                .grow(1.)
-                .min_w(0.)
-                .h(h)
-                .fill(rgb(PANEL))
-                .shader(self.curves.shader(i, d.tuning[i][5], self.motion.get()));
+            let surface = if d.row_size {
+                // Use the same geometry, mask and shader as the album row.
+                let mask = &self.preview;
+                line()
+                    .grow(1.)
+                    .min_w(0.)
+                    .h(ROW - 4.)
+                    .px(6.)
+                    .gap(12.)
+                    .child(
+                        el().key(format!("motion-{i}"))
+                            .absolute(0., 0.)
+                            .w_full()
+                            .h_full()
+                            .radius(8.)
+                            .fill(rgb(ACCENT).alpha(0.10))
+                            .shader(self.finish_shader(i, Some(mask))),
+                    )
+                    .child(el().w(32.))
+                    .child(mask.title(title).grow(1.).flex_basis(0.))
+                    .child(right(duration, 48.))
+            } else {
+                el().key(format!("motion-{i}"))
+                    .grow(1.)
+                    .min_w(0.)
+                    .h(((height - reserve) / 3.).clamp(ROW, 200.))
+                    .radius(8.)
+                    .fill(rgb(PANEL))
+                    .shader(self.finish_shader(i, None))
+            };
             rows = rows.child(
                 line()
                     .key(format!("drift-style-{i}"))
@@ -316,25 +364,21 @@ impl Lab {
                     .role("button")
                     .focusable(true)
                     .cursor(Cursor::Pointer)
-                    .fill(rgb(PANEL))
-                    .radius(10.)
-                    .border(
-                        1.,
-                        if active {
-                            rgb(ACCENT).alpha(0.65)
-                        } else {
-                            rgb(BORDER)
-                        },
-                    )
-                    .hover_border(rgb(ACCENT).alpha(if active { 1. } else { 0.4 }))
-                    .py(1.)
-                    .px(if small { 9. } else { 16. })
+                    .help(format!("Adjust the {name} finish"))
+                    .gap(if small { 4. } else { 12. })
+                    .py(2.)
+                    .hover_group()
                     .child(
-                        weight(name, 13., if active { INK } else { DIM }, 550.).w(if small {
-                            58.
-                        } else {
-                            76.
-                        }),
+                        line()
+                            .w(if small { 54. } else { 78. })
+                            .h(30.)
+                            .center()
+                            .radius(7.)
+                            .fill(rgb(if active { SELECT } else { BG }))
+                            .child(
+                                weight(name, 13., if active { INK } else { DIM }, 550.)
+                                    .group_color(rgb(INK)),
+                            ),
                     )
                     .child(surface)
                     .on_press(move |s: &mut Music, tx: &mut Tx| {
@@ -411,7 +455,7 @@ impl Lab {
             )
     }
 
-    pub(super) fn drift_panel(&self, width: f32, height: f32) -> El {
+    pub(super) fn drift_panel(&self, width: f32, height: f32, now: Option<&Item>) -> El {
         let d = &self.drift;
         let small = width < 500.;
         let compact = width < 625.;
@@ -442,9 +486,23 @@ impl Lab {
             legend = legend.child(if small { tab.grow(1.) } else { tab });
         }
         let heading = if d.compare {
-            line().child(
-                weight(format!("{} settings", STYLES[d.selected].0), 14., INK, 550.).grow(1.),
-            )
+            let toggle = if d.library {
+                "In library"
+            } else {
+                "Use in library"
+            };
+            line().child(weight("Liquid + Beats", 14., INK, 550.).grow(1.))
+                .child(button("drift-library", toggle, d.library)
+                    .help("Preview the selected finish in track lists until you quit. Click again to turn off")
+                    .px(8.).gap(6.)
+                    .child(el().size(7.,7.).radius(4.).fill(rgb(if d.library { ACCENT } else { QUIET })))
+                    .child(label(toggle, 12., if d.library { INK } else { DIM }))
+                    .on_press(|s: &mut Music, tx: &mut Tx| {
+                        tx.instant();
+                        s.lab.drift.library = !s.lab.drift.library;
+                        tx.prewarm_shader(s.playing_shader());
+                        s.revision += 1;
+                    }))
         } else {
             let green = button("drift-green", "Drift green", d.green)
                 .gap(6.)
@@ -467,7 +525,8 @@ impl Lab {
                 tx.instant();
                 let d = &mut s.lab.drift;
                 if d.compare {
-                    d.tuning[d.selected] = STYLES[d.selected].1;
+                    d.tuning = MIX;
+                    d.finish[d.selected] = STYLES[d.selected].1;
                 } else {
                     d.settings[d.mode] = MODES[d.mode].2;
                     d.solo = None;
@@ -491,6 +550,14 @@ impl Lab {
         };
         let columns = if compact { 2 } else { 3 };
         for start in (0..count).step_by(columns) {
+            if d.compare && start == MIX.len() {
+                settings = settings.child(el().h(1.).fill(rgb(BORDER))).child(weight(
+                    format!("{} finish", STYLES[d.selected].0),
+                    14.,
+                    INK,
+                    550.,
+                ));
+            }
             let mut row = line().gap(if small { 23. } else { 36. });
             for i in start..(start + columns).min(count) {
                 row = row.child(d.slider(i, compact));
@@ -503,7 +570,7 @@ impl Lab {
             .pt(3.)
             .gap(if compact { 5. } else { 8. })
             .child(if d.compare {
-                self.comparison(width, height, legend)
+                self.comparison(width, height, now, legend)
             } else {
                 self.classic(width, height, legend)
             })

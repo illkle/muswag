@@ -1,13 +1,12 @@
-//! Three different responses to the same five meter readings. All motion is
-//! integrated in seconds and the GPU only interpolates the resulting curves.
+//! Blend sustained swells and brief local impacts once per frame. The lab
+//! and the playing row use the same three curves with different shading.
 use super::*;
 use std::f32::consts::{PI, TAU};
 
 const POINTS: usize = 18;
-const HARMONICS: usize = 8;
 const LINES: usize = 3;
-// The shader has 16 vec4 slots. Two are reserved for input and mode.
-const GROUPS: usize = (POINTS * LINES).div_ceil(4);
+// Thirteen full vec4s and a final pair leave two slots for the credit mask.
+const GROUPS: usize = POINTS * LINES / 4;
 type Curves = [[f32; POINTS]; LINES];
 
 #[derive(Default)]
@@ -30,7 +29,7 @@ struct Strike {
 impl Band {
     fn update(&mut self, i: usize, v: f32, dt: f32) -> Option<Strike> {
         // Compare fast changes to the local mean. A long note sustains the
-        // liquid motion but shouldn't pluck the string on every UI frame.
+        // liquid motion but shouldn't trigger repeated impacts.
         let rise = v - self.baseline;
         self.baseline += rise * (1. - (-dt / 0.11).exp());
         let tau = if v > self.level { 0.045 } else { 0.18 };
@@ -43,7 +42,7 @@ impl Band {
             return None;
         }
         self.sounding = true;
-        // Alternate sides of the string and vary the contact point on
+        // Alternate the direction and position of the ripple on
         // successive attacks, including when a single band is isolated.
         let sign = if (self.strikes + i).is_multiple_of(2) {
             1.
@@ -59,52 +58,6 @@ impl Band {
             band: i,
             age: 0.,
         })
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-struct Resonance {
-    displacement: f32,
-    velocity: f32,
-}
-
-#[derive(Default)]
-struct Strings([[Resonance; HARMONICS]; LINES]);
-
-impl Strings {
-    fn pluck(&mut self, hit: Strike) {
-        for (line, modes) in self.0.iter_mut().enumerate() {
-            let at = hit.position + (line as f32 - 1.) * 0.074;
-            for (j, mode) in modes.iter_mut().enumerate() {
-                let k = (j + 1) as f32;
-                // Project the strike onto the natural modes of a string
-                // pinned at both ends. Higher bands excite shorter bends.
-                let brightness = 0.48 - 0.09 * hit.band as f32;
-                let weight = (-brightness * (k - 1.)).exp() / k.sqrt();
-                mode.velocity += hit.force * (k * PI * at).sin() * weight;
-            }
-        }
-    }
-
-    fn step(&mut self, dt: f32, speed: f32, decay: f32, curves: &mut Curves) {
-        for (line, modes) in self.0.iter_mut().enumerate() {
-            for (j, mode) in modes.iter_mut().enumerate() {
-                let k = (j + 1) as f32;
-                let angle = dt * TAU * speed * (0.77 + 0.18 * line as f32) * k;
-                let (s, c) = angle.sin_cos();
-                let fade = (-dt * (1. + 0.16 * k) / decay).exp();
-                let Resonance {
-                    displacement: y,
-                    velocity: v,
-                } = *mode;
-                mode.displacement = fade * (y * c + v * s);
-                mode.velocity = fade * (v * c - y * s);
-                for (p, point) in curves[line].iter_mut().enumerate() {
-                    let x = p as f32 / (POINTS - 1) as f32;
-                    *point += mode.displacement * (k * PI * x).sin();
-                }
-            }
-        }
     }
 }
 
@@ -188,7 +141,6 @@ impl Beats {
 #[derive(Default)]
 struct Simulation {
     bands: [Band; 5],
-    strings: Strings,
     liquid: Liquid,
     beats: Beats,
     time: f32,
@@ -196,16 +148,20 @@ struct Simulation {
 
 pub(super) struct Motion {
     simulation: Simulation,
-    points: [[Live<[f32; 4]>; GROUPS]; 3],
+    points: [Live<[f32; 4]>; GROUPS],
+    tail: Live<[f32; 2]>,
     energy: Live<f32>,
+    meter: Live<f32>,
 }
 
 impl Default for Motion {
     fn default() -> Self {
         Self {
             simulation: Simulation::default(),
-            points: std::array::from_fn(|_| std::array::from_fn(|_| Live::new([0.; 4]))),
+            points: std::array::from_fn(|_| Live::new([0.; 4])),
+            tail: Live::new([0.; 2]),
             energy: Live::new(0.),
+            meter: Live::new(0.),
         }
     }
 }
@@ -213,60 +169,85 @@ impl Default for Motion {
 impl Motion {
     pub(super) fn reset(&mut self) {
         self.simulation = Simulation::default();
-        for group in self.points.iter().flatten() {
+        for group in &self.points {
             group.set([0.; 4]);
         }
+        self.tail.set([0.; 2]);
         self.energy.set(0.);
+        self.meter.set(0.);
     }
 
-    pub(super) fn advance(&mut self, dt: f32, input: [f32; 5], settings: &[[f32; 6]; 3]) {
+    pub(super) fn advance(&mut self, dt: f32, input: [f32; 5], settings: [f32; 6]) {
+        let [mix, gain, speed, idle, spread, decay] = settings;
         let sim = &mut self.simulation;
         for (i, band) in sim.bands.iter_mut().enumerate() {
             if let Some(hit) = band.update(i, input[i], dt) {
-                sim.strings.pluck(hit);
                 sim.beats.strike(hit);
             }
         }
-        let energy = sim.bands.iter().map(|b| b.level).fold(0., f32::max);
-        self.energy.set(energy);
+        let levels = std::array::from_fn(|i| sim.bands[i].level);
+        self.meter.set(pack(levels));
+        self.energy.set(levels.into_iter().fold(0., f32::max));
         sim.time = (sim.time + dt) % (TAU * 10.);
-        let mut curves = [Curves::default(); 3];
-        let [a, b, c] = settings;
-        sim.strings.step(dt, a[1], a[4] * 0.001, &mut curves[0]);
+
+        // Keep both models running at the endpoints so dragging the mix
+        // never restarts a swell or loses a recent attack. The original
+        // envelopes decay in 440 ms and 180 ms at the default setting.
+        let mut paths = Curves::default();
+        let mut hits = Curves::default();
         sim.liquid
-            .step(dt, b[1], b[4] * 0.001, &sim.bands, &mut curves[1]);
-        sim.beats.step(dt, c[1], c[4] * 0.001, &mut curves[2]);
-        for (i, paths) in curves.iter_mut().enumerate() {
-            let [gain, _, spread, idle, _, _] = settings[i];
-            for (line, path) in paths.iter_mut().enumerate() {
-                let f = line as f32 - 1.;
-                for (p, y) in path.iter_mut().enumerate() {
-                    let x = p as f32 / (POINTS - 1) as f32;
-                    let rest = (PI * x).sin()
-                        * (TAU * x * (1.3 + 0.2 * f) + f * 2.1).sin()
-                        * (sim.time * (1.2 + 0.2 * f) + f).cos();
-                    let v = *y * gain * 0.01 + rest * idle * 0.01;
-                    *y = 0.43 * (v + f * spread * 0.005).tanh();
-                }
-            }
-            for (j, group) in self.points[i].iter().enumerate() {
-                group.set(std::array::from_fn(|k| {
-                    let n = 4 * j + k;
-                    paths.as_flattened().get(n).copied().unwrap_or_default()
-                }));
+            .step(dt, speed, decay * 0.001, &sim.bands, &mut paths);
+        sim.beats
+            .step(dt, speed, decay * 0.001 * (180. / 440.), &mut hits);
+        let (beat, liquid) = (mix * PI / 200.).sin_cos();
+        for (line, path) in paths.iter_mut().enumerate() {
+            let f = line as f32 - 1.;
+            for (p, y) in path.iter_mut().enumerate() {
+                let x = p as f32 / (POINTS - 1) as f32;
+                let rest = (PI * x).sin()
+                    * (TAU * x * (1.3 + 0.2 * f) + f * 2.1).sin()
+                    * (sim.time * (1.2 + 0.2 * f) + f).cos();
+                let signal = 1.1 * liquid * *y + 1.7 * beat * hits[line][p];
+                let v = signal * gain * 0.01 + rest * idle * 0.01;
+                *y = 0.43 * (v + f * spread * 0.005).tanh();
             }
         }
+        let (groups, tail) = paths.as_flattened().as_chunks::<4>();
+        for (group, points) in self.points.iter().zip(groups) {
+            group.set(*points);
+        }
+        self.tail.set([tail[0], tail[1]]);
     }
 
-    pub(super) fn shader(&self, style: usize, glow: f32, motion: bool) -> ElementShader {
+    pub(super) fn shader(
+        &self,
+        style: usize,
+        finish: [f32; 3],
+        mask: Option<&RowMask>,
+        motion: bool,
+    ) -> ElementShader {
+        let [blur, glow, brightness] = finish.map(|v| v * 0.01);
         let mut shader = ElementShader::new(&*SHADER)
             .live_f32(&self.energy)
-            .uniform_f32(glow * 0.01)
-            .uniform_vec2([0.; 2])
-            .uniform_vec4([0., 0., 6., 0.])
+            .uniform_f32(blur)
+            .uniform_vec2([glow, brightness]);
+        shader = match mask {
+            Some(m) => shader.live_f32(&m.title_end),
+            None => shader.uniform_f32(-1.),
+        };
+        shader = shader
+            .uniform_f32(if theme::color(BG) == BG { 0. } else { 1. })
+            .uniform_f32(6. + style as f32)
+            .live_f32(&self.meter)
             .clock(motion);
-        for group in &self.points[style] {
+        // The last group has two heights. Use the two remaining slots
+        // for the start and measured width of the artist/album column.
+        for group in &self.points {
             shader = shader.live_vec4(group);
+        }
+        shader = shader.live_vec2(&self.tail);
+        if let Some(m) = mask.filter(|m| m.column > 0.) {
+            shader = shader.uniform_f32(m.column).live_f32(&m.credit_width);
         }
         shader
     }
@@ -276,14 +257,15 @@ impl Motion {
 mod tests {
     use super::*;
 
-    fn paths(lab: &Lab) -> [Curves; 3] {
-        std::array::from_fn(|style| {
-            let groups = &lab.curves.points[style];
-            std::array::from_fn(|line| {
-                std::array::from_fn(|point| {
-                    let i = line * POINTS + point;
-                    groups[i / 4].get()[i % 4]
-                })
+    fn paths(lab: &Lab) -> Curves {
+        std::array::from_fn(|line| {
+            std::array::from_fn(|point| {
+                let i = line * POINTS + point;
+                if i / 4 < lab.curves.points.len() {
+                    lab.curves.points[i / 4].get()[i % 4]
+                } else {
+                    lab.curves.tail.get()[i % 4]
+                }
             })
         })
     }
@@ -291,43 +273,62 @@ mod tests {
     #[test]
     fn one_band_drives_three_distinct_curves_then_settles() {
         let mut lab = Lab::default();
-        for style in &mut lab.drift.tuning {
-            style[3] = 0.; // no idle motion
-        }
+        lab.drift.tuning[3] = 0.;
+        lab.drift.tuning[4] = 0.;
         lab.drift.solo = Some(1);
-        lab.advance(0., [0.; 5]);
-        lab.advance(0.1, [1., 0., 1., 1., 1.]);
-        assert_eq!(paths(&lab), [Curves::default(); 3]);
+        lab.advance(0., [0.; 5], false);
+        lab.advance(0.1, [1., 0., 1., 1., 1.], false);
+        assert_eq!(paths(&lab), Curves::default());
         for i in 1..=12 {
-            lab.advance(0.1 + i as f64 * 0.01, [0.8; 5]);
+            lab.advance(0.1 + i as f64 * 0.01, [0.8; 5], false);
         }
-        let attack = paths(&lab);
+        let start = paths(&lab);
         for i in 13..=60 {
-            lab.advance(0.1 + i as f64 * 0.01, [0.8; 5]);
+            lab.advance(0.1 + i as f64 * 0.01, [0.8; 5], false);
         }
+        let later = paths(&lab);
         assert_eq!(lab.curves.simulation.bands[1].strikes, 1);
-        for (start, later) in attack.iter().zip(paths(&lab)) {
-            for i in 0..LINES {
-                let distance = |path: &[f32; POINTS]| {
-                    start[i]
-                        .iter()
-                        .zip(path)
-                        .map(|(x, y)| (x - y).abs())
-                        .sum::<f32>()
-                };
-                assert!(distance(&start[(i + 1) % LINES]) > 0.02);
-                assert!(distance(&later[i]) > 0.02);
-            }
+        for i in 0..LINES {
+            let distance = |path: &[f32; POINTS]| {
+                start[i]
+                    .iter()
+                    .zip(path)
+                    .map(|(x, y)| (x - y).abs())
+                    .sum::<f32>()
+            };
+            assert!(distance(&start[(i + 1) % LINES]) > 0.02);
+            assert!(distance(&later[i]) > 0.02);
         }
         for i in 1..=80 {
-            lab.advance(0.7 + i as f64 * 0.1, [0.; 5]);
+            lab.advance(0.7 + i as f64 * 0.1, [0.; 5], false);
         }
-        assert!(
+        assert!(paths(&lab).iter().flatten().all(|v| v.abs() < 1e-5));
+    }
+
+    #[test]
+    fn mix_traces_both_models_and_the_library_ignores_solo() {
+        let sample = |mix| {
+            let mut lab = Lab::default();
+            lab.drift.tuning[0] = mix;
+            lab.drift.solo = Some(4);
+            lab.advance(0., [0.; 5], true);
+            for i in 1..=6 {
+                lab.advance(i as f64 * 0.01, [1., 0., 0., 0., 0.], true);
+            }
+            assert!(lab.curves.meter.get() > 0.);
             paths(&lab)
-                .iter()
-                .flatten()
-                .flatten()
-                .all(|v| v.abs() < 1e-5)
-        );
+        };
+        let liquid = sample(0.);
+        let beats = sample(100.);
+        let blend = sample(25.);
+        for source in [liquid, beats] {
+            assert!(
+                source
+                    .iter()
+                    .flatten()
+                    .zip(blend.iter().flatten())
+                    .any(|(x, y)| (x - y).abs() > 0.05)
+            );
+        }
     }
 }

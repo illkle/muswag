@@ -52,7 +52,7 @@ struct Music {
     icons: Icons<Pixels>,
     visible: bool,
     lab: visualizers::Lab,
-    waves: RefCell<HashMap<usize, bool>>,
+    waves: RefCell<HashMap<usize, library::PlayingRow>>,
     meter: Cell<bool>,
     bands: rune::Live<[f32; 4]>,
     treble: rune::Live<f32>,
@@ -109,7 +109,7 @@ impl Music {
             if self.meter.get()
                 && let Event::Position(_, [a, b, c, d, e]) = event
             {
-                if self.m.view == View::Visualizers {
+                if self.lab.motion.get() {
                     self.lab.sample_time = Some(tx.clock());
                 }
                 self.bands.set([a, b, c, d]);
@@ -125,7 +125,7 @@ impl Music {
             self.m.update(event, make);
         }
         if self.m.playing && !was_playing {
-            tx.prewarm_shader(&*library::PLAYING);
+            tx.prewarm_shader(self.playing_shader());
         }
         self.refresh_inputs(old, tx);
         self.scroll(tx);
@@ -521,29 +521,31 @@ impl Music {
             && !m.buffering
             && !m.recovering
             && !cx.is_reduced_motion()
-            && cx.is_shader_ready(&library::PLAYING);
+            && cx.is_shader_ready(self.playing_shader());
         // Virtual rows can unmount without a final on_visible(false). Watch
         // their keys too, including duplicate occurrences in playlists.
         let mut showing = false;
-        self.waves.borrow_mut().retain(|i, laid_out| {
+        self.waves.borrow_mut().retain(|i, row| {
             let present = cx
                 .window_layout_with(&format!("playing-wave-{i}"), move |[_, y, _, height]| {
                     (TOP..h - PLAYER).contains(&(y + height / 2.))
                 });
             // The first layout read can resolve one commit after on_visible.
             if let Some(visible) = present {
-                *laid_out = true;
+                row.laid_out = true;
                 showing |= visible;
                 true
             } else {
-                !*laid_out
+                !row.laid_out
             }
         });
         // Rune suspends drawing covered windows. Keep the shader mounted and
         // use window visibility only to suspend the separate mpv filter.
         let lab_shader = lab.then(|| cx.shader_status(&visualizers::SHADER));
         let lab_motion = lab_shader == Some(rune::ShaderStatus::Ready) && !cx.is_reduced_motion();
-        self.lab.motion.set(lab_motion);
+        self.lab
+            .motion
+            .set(lab_motion || (animate_track && self.lab.use_in_library()));
         let lab_live = lab_motion && self.lab.wants_audio(m);
         self.set_meter(self.visible && (lab_live || (animate_track && showing)));
         let version = (
