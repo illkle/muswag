@@ -1,4 +1,5 @@
-//! Side-by-side experiments. One signal and one short history feed all eight rows.
+//! Side-by-side experiments. One signal and one short history feed the gallery and Drift lab.
+mod drift;
 use super::*;
 use rune::{ElementShader, Live, ShaderSpec};
 use std::sync::LazyLock;
@@ -30,6 +31,7 @@ const SAMPLES: usize = 48;
 
 pub(super) struct Lab {
     input: Input,
+    drift: drift::Drift,
     expanded: Option<usize>,
     pub motion: Cell<bool>,
     pub sample_time: Option<f64>,
@@ -44,6 +46,7 @@ impl Default for Lab {
     fn default() -> Self {
         Self {
             input: Input::Live,
+            drift: Default::default(),
             expanded: None,
             motion: Cell::new(false),
             sample_time: None,
@@ -100,6 +103,7 @@ impl Lab {
         if dt == 0. {
             return;
         }
+        self.drift.advance(dt);
         let [a, b, c, d] = self.levels.get();
         let mut values = [a, b, c, d, self.high_phase.get()[0]];
         for (v, input) in values.iter_mut().zip(target) {
@@ -128,7 +132,7 @@ impl Lab {
             .uniform_f32(index as f32)
             .uniform_f32(if theme::color(BG) == 0xffffff { 1. } else { 0. })
             .clock(self.motion.get());
-        if matches!(index, 1 | 4 | 6) {
+        if matches!(index, 1 | 4 | 6) || index >= EXAMPLES.len() {
             for group in &self.history {
                 shader = shader.live_vec4(group);
             }
@@ -159,7 +163,7 @@ impl Music {
         false
     }
 
-    pub(super) fn visualizers(&self, l: Layout, shader: rune::ShaderStatus) -> El {
+    pub(super) fn visualizers(&self, l: Layout, height: f32, shader: rune::ShaderStatus) -> El {
         let lab = &self.lab;
         let mut controls = line()
             .gap(2.)
@@ -210,16 +214,73 @@ impl Music {
                 Input::Live => "Playing audio · five bands",
             }
         };
+        let toggle = if lab.drift.open {
+            "Gallery"
+        } else {
+            "Drift lab"
+        };
+        let switch = line()
+            .key("viz-switch")
+            .label(toggle)
+            .role("button")
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .h(26.)
+            .px(9.)
+            .gap(5.)
+            .radius(7.)
+            .fill(rgb(PANEL))
+            .hover_fill(rgb(SELECT))
+            .border(1., rgb(BORDER))
+            .child(self.icon(
+                if lab.drift.open {
+                    CaretLeftFill
+                } else {
+                    SlidersHorizontal
+                },
+                ACCENT,
+            ))
+            .child(weight(toggle, 13., INK, 500.))
+            .on_press(|s: &mut Self, tx: &mut Tx| {
+                tx.instant();
+                s.lab.drift.open = !s.lab.drift.open;
+                s.revision += 1;
+                tx.scroll_to_instant("viewport", 0., 0.);
+            });
         let title = col()
             .min_w(0.)
             .grow(1.)
-            .child(weight("Visualizers", 22., INK, 600.))
+            .child(
+                line()
+                    .gap(12.)
+                    .child(weight(
+                        if lab.drift.open {
+                            "Drift lab"
+                        } else {
+                            "Visualizers"
+                        },
+                        22.,
+                        INK,
+                        600.,
+                    ))
+                    .child(switch),
+            )
             .child(label(status, 12., DIM));
         let header = if l.main < 500. {
             col().gap(8.).child(title).child(line().child(controls))
         } else {
             line().gap(8.).child(title).child(controls)
         };
+        let page = col()
+            .grow(1.)
+            .min_h(0.)
+            .on_visible(|s: &mut Music, _, tx| s.visible = tx.window_visible())
+            .pt(TOP + 8.)
+            .pb(PLAYER)
+            .child(header.px(16.).pb(10.));
+        if lab.drift.open {
+            return page.child(lab.drift_panel(l.main, height));
+        }
         let mut list = col()
             .key("viewport")
             .grow(1.)
@@ -286,14 +347,7 @@ impl Music {
                 );
             list = list.child(row);
         }
-        col()
-            .grow(1.)
-            .min_h(0.)
-            .on_visible(|s: &mut Music, _, tx| s.visible = tx.window_visible())
-            .pt(TOP + 8.)
-            .pb(PLAYER)
-            .child(header.px(16.).pb(10.))
-            .child(list.scroll_bar_styled(bar_style().hover_target()))
+        page.child(list.scroll_bar_styled(bar_style().hover_target()))
     }
 }
 

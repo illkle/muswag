@@ -156,6 +156,18 @@ pub struct PlaylistLayout {
     pub seconds: f64,
 }
 
+// A server can list guests alongside co-headliners in album credits. Match
+// the credited ID *and* its name in the normalized album billing. Avoid
+// expanding the JSON of every album when searching for a single artist.
+const OWN_ALBUMS: &str = "own(id) AS (
+    SELECT id FROM albums WHERE artist=?1
+    UNION
+    SELECT a.id FROM albums a, json_each(a.data,'$.credits') c
+    WHERE instr(a.data,json_quote(?1)) > 0 AND c.value=?1
+      AND instr(', ' || json_extract(a.data,'$.artist') || ', ',
+                ', ' || json_extract(a.data,'$.credit_names[' || c.key || ']') || ', ') > 0
+)";
+
 impl Library {
     pub fn replace_playlists(&mut self, remote: &[Playlist]) -> Result<()> {
         let tx = self.db.transaction()?;
@@ -194,6 +206,31 @@ impl Library {
     pub fn artists(&self) -> Result<Vec<Record>> {
         read(&self.db, "SELECT id,data FROM artists ORDER BY name,id", [])
     }
+    pub fn artist_info(&self, id: &str) -> Result<Option<Record>> {
+        Ok(read(&self.db, "SELECT id,data FROM artists WHERE id=?", [id])?.pop())
+    }
+    /// Keep direct releases first, then unique albums with credited tracks.
+    /// Both sections use the same release order as the artist playback source.
+    pub fn artist_albums(&self, id: &str) -> Result<(Vec<Record>, usize)> {
+        let mut stmt = self.db.prepare_cached(&format!(
+            "WITH {OWN_ALBUMS}, matches(id) AS (
+                SELECT id FROM own
+                UNION SELECT album FROM songs WHERE artist=?1
+                UNION SELECT s.album FROM credits c JOIN songs s ON s.id=c.song WHERE c.artist=?1
+            )
+            SELECT a.id,a.data,a.id IN own AS primary_release
+            FROM matches m JOIN albums a ON a.id=m.id
+            ORDER BY primary_release DESC,a.released DESC,a.id"
+        ))?;
+        let mut rows = stmt.query([id])?;
+        let mut albums = vec![];
+        let mut own = 0;
+        while let Some(row) = rows.next()? {
+            albums.push(song(row)?);
+            own += usize::from(row.get::<_, bool>(2)?);
+        }
+        Ok((albums, own))
+    }
     pub fn album_info(&self, id: &str) -> Result<Option<Record>> {
         Ok(read(&self.db, "SELECT id,data FROM albums WHERE id=?", [id])?.pop())
     }
@@ -218,14 +255,16 @@ impl Library {
     pub fn artist(&self, id: &str) -> Result<Vec<Record>> {
         read(
             &self.db,
-            "WITH matches(id) AS (
-                SELECT s.id FROM albums a JOIN songs s ON s.album=a.id WHERE a.artist=?1
+            &format!(
+                "WITH {OWN_ALBUMS}, matches(id) AS (
+                SELECT s.id FROM own a JOIN songs s ON s.album=a.id
                 UNION SELECT id FROM songs WHERE artist=?1
                 UNION SELECT song FROM credits WHERE artist=?1
             )
             SELECT s.id,s.data FROM matches m JOIN songs s ON s.id=m.id
             LEFT JOIN albums a ON a.id=s.album
-            ORDER BY a.artist=?1 DESC,a.released DESC,s.album,s.disc,s.track,s.id",
+            ORDER BY a.id IN own DESC,a.released DESC,s.album,s.disc,s.track,s.id"
+            ),
             [id],
         )
     }
@@ -324,7 +363,12 @@ mod tests {
             albums: vec![
                 album("a", "hero", "2022"),
                 album("b", "hero", "2024"),
-                album("c", "other", "2026"),
+                Record {
+                    artist: "Other, Partner".into(),
+                    credits: vec!["other".into(), "partner".into(), "hero".into()],
+                    credit_names: vec!["Other".into(), "Partner".into(), "Hero".into()],
+                    ..album("c", "other", "2026")
+                },
             ],
             songs: vec![
                 track("1", "a", "other", &[]),
@@ -336,6 +380,15 @@ mod tests {
             ..Default::default()
         })?;
         let songs = db.artist("hero")?;
+        let (albums, own) = db.artist_albums("hero")?;
+        assert_eq!(own, 2);
+        assert_eq!(
+            albums.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["b", "a", "c"]
+        );
+        assert_eq!(db.artist_albums("other")?.0.len(), 2);
+        assert_eq!(db.artist_albums("partner")?.1, 1);
+        assert_eq!(db.artist("partner")?.len(), 2);
         assert_eq!(
             songs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
             ["2", "1", "3", "4"]

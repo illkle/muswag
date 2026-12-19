@@ -78,7 +78,7 @@ impl Music {
         }
     }
     pub(super) fn album_key(&mut self, key: &str, shift: bool, cmd: bool) -> bool {
-        if self.m.view != View::Albums || self.m.search.focused || self.m.total == 0 {
+        if !self.m.view.album_grid() || self.m.search.focused || self.m.total == 0 {
             return false;
         }
         let last = self.m.total - 1;

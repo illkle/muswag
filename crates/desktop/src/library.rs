@@ -57,7 +57,94 @@ impl Music {
             self.art(it, n)
         }
     }
-    pub(super) fn artist_view(&self, l: Layout, animate: bool) -> El {
+    pub(super) fn artist_page(&self, l: Layout) -> El {
+        let m = &self.m;
+        let mut page = col()
+            .key("viewport")
+            .grow(1.)
+            .min_h(0.)
+            .scroll(ScrollSpec::default())
+            .scroll_margin(PLAYER)
+            .on_scroll_offset({
+                let offset = self.offset.clone();
+                move |p| offset.set(p)
+            })
+            .pl(8.)
+            .pr(18.)
+            .child(el().h(TOP));
+        if let Some(artist) = &m.detail {
+            let size = if l.main < 480. { 112. } else { 200. };
+            page = page.child(
+                line()
+                    .key("artist-header")
+                    .pl(8.)
+                    .pt(12.)
+                    .pb(16.)
+                    .gap(20.)
+                    .child(self.art(artist, size))
+                    .child(
+                        col()
+                            .grow(1.)
+                            .min_w(0.)
+                            .h(size)
+                            .justify_end()
+                            .gap(6.)
+                            .child(weight(
+                                &artist.title,
+                                if l.main < 700. { 24. } else { 36. },
+                                INK,
+                                700.,
+                            ))
+                            .child(label(&m.metadata, 14., DIM))
+                            .child(
+                                secondary(click("shuffle", A::ShuffleSource))
+                                    .size(126., 40.)
+                                    .center()
+                                    .gap(6.)
+                                    .disabled(m.total == 0)
+                                    .child(self.icon(Shuffle, INK))
+                                    .child(weight("Shuffle", 16., INK, 500.)),
+                            ),
+                    ),
+            );
+            for (key, title, range) in [
+                ("artist-albums", "Albums", 0..artist.own_albums),
+                ("appears-on", "Appears On", artist.own_albums..m.total),
+            ] {
+                if range.is_empty() {
+                    continue;
+                }
+                let start = range.start;
+                page = page
+                    .child(
+                        line()
+                            .key(key)
+                            .h(48.)
+                            .pl(8.)
+                            .child(weight(title, 24., INK, 600.)),
+                    )
+                    .child(
+                        col()
+                            .key(format!("{key}-grid"))
+                            .virtual_grid(
+                                range.len(),
+                                (l.tile, l.tile + 44.),
+                                move |_: &Self, i| format!("tile-{}", start + i).into(),
+                                move |s, i| s.tile(start + i, l.tile),
+                            )
+                            .virtual_rows_version(m.generation),
+                    );
+            }
+        } else {
+            page = page.child(label(m.status(), 14., DIM).key("status").padding(8.));
+        }
+        col().grow(1.).min_h(0.).child(
+            page.child(el().h(PLAYER + 16.))
+                .scroll_bar_styled(library_bar()),
+        )
+    }
+
+    pub(super) fn discography(&self, l: Layout, animate: bool) -> El {
         let m = &self.m;
         let mut split = row().grow(1.).min_h(0.);
         if l.main >= 600. {
@@ -73,7 +160,7 @@ impl Music {
                         let Some(artist) = s.m.artists.get(i) else {
                             return el().key(key).h(44.);
                         };
-                        let view = artist.artist_view();
+                        let view = artist.discography();
                         let active = s.m.view == view;
                         let entry = click(key, A::Open(view))
                             .w_full()
@@ -134,13 +221,14 @@ impl Music {
         tracks = tracks
             .pl(8.)
             .pr(18.)
+            .pb(PLAYER)
             .child(el().h(TOP))
-            .child(self.heading(l))
-            .child(list);
+            .child(self.heading(l));
         if m.total == 0 {
             tracks = tracks.child(label(m.status(), 14., DIM).key("status"))
+        } else {
+            tracks = tracks.child(list);
         }
-        tracks = tracks.child(el().key("end-padding").h(PLAYER));
         split.child(
             col()
                 .key("discography")
@@ -279,7 +367,7 @@ impl Music {
             );
         } else if matches!(
             m.view,
-            View::Songs(_) | View::Playlist { .. } | View::Artist { .. }
+            View::Songs(_) | View::Playlist { .. } | View::Discography { .. }
         ) {
             let mut buttons = line().h(40.).pl(9.).pb(8.).gap(12.).child(
                 secondary(click("shuffle", A::ShuffleSource))
@@ -289,7 +377,7 @@ impl Music {
                     .child(self.icon(Shuffle, INK))
                     .child(weight("Shuffle", 14., INK, 500.)),
             );
-            if matches!(m.view, View::Artist { .. }) {
+            if matches!(m.view, View::Discography { .. }) {
                 return bar.child(buttons);
             }
             if !matches!(m.view, View::Songs(_)) {
@@ -340,7 +428,7 @@ impl Music {
         let selected = self.m.selected.rows.contains(&i);
         let playing = self.m.now.as_ref().is_some_and(|n| n.id == it.id);
 
-        let detail = matches!(self.m.view, View::Album { .. } | View::Artist { .. });
+        let detail = matches!(self.m.view, View::Album { .. } | View::Discography { .. });
         let number = if detail {
             it.track.unwrap_or(i + 1)
         } else {
@@ -432,6 +520,18 @@ impl Music {
         } else {
             d
         };
+        let caption = if matches!(self.m.view, View::Artist { .. })
+            && self
+                .m
+                .detail
+                .as_ref()
+                .is_some_and(|artist| i < artist.own_albums)
+            && it.credits.len() <= 1
+        {
+            it.year.clone()
+        } else {
+            it.caption()
+        };
         self.draggable(
             d.child(
                 col()
@@ -444,7 +544,7 @@ impl Music {
                     .child(self.art(it, n - 16.))
                     .child(el().h(8.))
                     .child(weight(&it.title, 14., INK, 500.).w_full())
-                    .child(label(it.caption(), 12., DIM).w_full()),
+                    .child(label(caption, 12., DIM).w_full()),
             ),
             Source::Album(it.id.clone(), Some(i)),
         )

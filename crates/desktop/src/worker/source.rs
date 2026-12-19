@@ -71,14 +71,12 @@ impl State {
                 self.playlist_start(id, index)?,
             ),
             _ => {
-                let ids = if let View::Album { id, .. } = &view {
-                    self.db.album_song_ids(id)?
-                } else {
-                    self.page(&view, 0)?
-                        .rows
-                        .into_iter()
-                        .map(|r| r.id)
-                        .collect()
+                let ids = match &view {
+                    View::Album { id, .. } => self.db.album_song_ids(id)?,
+                    View::Artist { id, .. } | View::Discography { id, .. } => {
+                        self.db.artist(id)?.into_iter().map(|r| r.id).collect()
+                    }
+                    _ => bail!("No playback source for this view"),
                 };
                 ensure!(
                     !ids.is_empty() && index.is_none_or(|i| i < ids.len()),

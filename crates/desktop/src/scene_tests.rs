@@ -357,6 +357,79 @@ fn links_underline_only_the_hovered_credit() {
 }
 
 #[test]
+fn artist_links_and_sidebar_have_separate_history() {
+    let mut rt = scene();
+    rt.update(|s, _| {
+        s.m.artists = ["One", "Two"]
+            .into_iter()
+            .map(|name| Item {
+                id: name.into(),
+                title: name.into(),
+                ..Default::default()
+            })
+            .collect();
+    });
+    let link = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("link-underline") && e.path.contains("/row-0/"))
+        .unwrap();
+    let [x, y, w, _] = rt.presented(&link.path).unwrap().0;
+    rt.pointer_down(x + w / 2., y - 6.);
+    rt.pointer_up(x + w / 2., y - 6.);
+    draw(&mut rt);
+    assert!(matches!(&rt.state.m.view, View::Artist { id, .. } if id == "artist"));
+    assert!(rt.presented("artist-list").is_none());
+    assert!(!rt.state.m.nav_items()[1].2);
+    rt.click("Artists");
+    draw(&mut rt);
+    assert!(rt.presented("artist-list").is_some());
+    assert!(rt.state.m.nav_items()[1].2);
+    rt.click("artist-1");
+    draw(&mut rt);
+    assert!(matches!(&rt.state.m.view, View::Discography { id, .. } if id == "Two"));
+    rt.click("history-CaretLeftFill");
+    draw(&mut rt);
+    assert!(matches!(&rt.state.m.view, View::Artist { id, .. } if id == "artist"));
+    key(&mut rt, Key::Escape, false, false);
+    assert_eq!(rt.state.m.view, View::songs());
+}
+
+#[test]
+fn artist_sections_open_the_correct_album_and_restore_scroll() {
+    let mut rt = scene();
+    rt.update(|s, _| {
+        s.m.view = View::Artist {
+            id: "artist".into(),
+            name: "Test artist".into(),
+        };
+        s.m.detail = Some(Item {
+            title: "Test artist".into(),
+            own_albums: 57,
+            ..Default::default()
+        });
+        s.refresh_library();
+    });
+    draw(&mut rt);
+    assert!(rt.presented("artist-header").is_some());
+    assert!(rt.presented("artist-albums").is_some());
+    assert!(rt.presented("appears-on").is_some());
+    assert!(rt.presented("artist-list").is_none());
+    rt.update(|s, tx| {
+        s.scroll(tx);
+        tx.scroll_to_instant("viewport", 0., 10000.);
+    });
+    draw(&mut rt);
+    let y = rt.presented("tile-89").unwrap().0[1];
+    assert!(y > TOP && y < HEIGHT - PLAYER);
+    rt.click("tile-89");
+    draw(&mut rt);
+    assert!(matches!(&rt.state.m.view, View::Album { id, .. } if id == "89"));
+    key(&mut rt, Key::Escape, false, false);
+    assert_eq!(rt.presented("tile-89").unwrap().0[1], y);
+}
+
+#[test]
 fn scrolled_tracks_pass_under_the_fixed_header() {
     let mut rt = scene();
     let start = rt.presented("top-bar").unwrap().0;
@@ -658,6 +731,47 @@ fn last_visualizer_expands_above_the_player_in_a_small_window() {
 }
 
 #[test]
+fn drift_controls_keep_per_mode_settings_and_reset() {
+    let mut rt = scene_size((900., 600.));
+    rt.update(|s, tx| s.act(A::ShowQueue, tx));
+    rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
+    draw(&mut rt);
+    for button in ["Visualizers", "viz-demo", "viz-switch"] {
+        rt.click(button);
+        draw(&mut rt);
+    }
+    let has_text = |rt: &Runtime<Music>, text: &str| {
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(text))
+    };
+    assert!(has_text(&rt, "100%"));
+    let [_, y, _, h] = rt.presented("drift-slider-5").unwrap().0;
+    assert!(y + h <= 600. - PLAYER, "last slider at {y}, height {h}");
+    let [x, y, w, h] = rt.presented("drift-slider-0").unwrap().0;
+    rt.pointer_down(x + 0.5 * w, y + h / 2.);
+    rt.pointer_move(x + 0.75 * w, y + h / 2.);
+    rt.pointer_up(x + 0.75 * w, y + h / 2.);
+    draw(&mut rt);
+    assert!(has_text(&rt, "150%"));
+    rt.focus_by_role("slider", "Response");
+    key(&mut rt, Key::Left, false, false);
+    assert!(has_text(&rt, "145%"));
+    rt.click("drift-mode-1");
+    draw(&mut rt);
+    assert!(has_text(&rt, "140%"));
+    rt.click("drift-mode-0");
+    draw(&mut rt);
+    assert!(has_text(&rt, "145%"));
+    rt.click("drift-reset");
+    draw(&mut rt);
+    assert!(has_text(&rt, "100%"));
+    rt.click("viz-switch");
+    draw(&mut rt);
+    assert!(rt.presented("viz-shader-0").is_some());
+}
+
+#[test]
 #[ignore = "requires a GPU"]
 fn all_visualizers_animate_on_gpu() {
     use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
@@ -668,6 +782,7 @@ fn all_visualizers_animate_on_gpu() {
     let target = Offscreen::new(dev, WIDTH as u32, HEIGHT as u32);
     let mut rt = scene();
     rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
+    rt.update(|s, _| s.m.now = s.m.item(0).cloned());
     rt.click("Visualizers");
     draw(&mut rt);
     rt.click("viz-demo");
@@ -681,24 +796,89 @@ fn all_visualizers_animate_on_gpu() {
     }
     let status = ren.shader_status(dev, &visualizers::SHADER);
     assert!(status.is_ready(), "{status:?}");
-    let mut capture = || {
+    let mut capture = |rt: &mut Runtime<Music>| {
         for _ in 0..20 {
             rt.frame(1. / 60.);
         }
-        ren.render_runtime_to_offscreen(dev, &gpu.queue, &target, &mut rt);
+        ren.render_runtime_to_offscreen(dev, &gpu.queue, &target, rt);
         target.read(dev)
     };
-    let before = capture();
-    let after = capture();
+    let changed = |[x, y, w, h]: [f32; 4], before: &[u8], after: &[u8]| {
+        (y as usize..(y + h) as usize).any(|line| {
+            let start = 4 * (line * WIDTH as usize + x as usize);
+            let area = start..start + 4 * w as usize;
+            before[area.clone()] != after[area]
+        })
+    };
+    let before = capture(&mut rt);
+    let after = capture(&mut rt);
     for i in 0..8 {
-        let [x, y, w, h] = rt.presented(&format!("viz-shader-{i}")).unwrap().0;
+        let rect = rt.presented(&format!("viz-shader-{i}")).unwrap().0;
         assert!(
-            (y as usize..(y + h) as usize).any(|line| {
-                let start = 4 * (line * WIDTH as usize + x as usize);
-                let area = start..start + 4 * w as usize;
-                before[area.clone()] != after[area]
-            }),
+            changed(rect, &before, &after),
             "visualizer {i} did not animate"
         );
     }
+    rt.click("viz-switch");
+    draw(&mut rt);
+    let rect = rt.presented("drift-preview").unwrap().0;
+    for mode in 0..4 {
+        rt.click(&format!("drift-mode-{mode}"));
+        draw(&mut rt);
+        let before = capture(&mut rt);
+        let after = capture(&mut rt);
+        assert!(
+            changed(rect, &before, &after),
+            "Drift {mode} did not animate"
+        );
+    }
+
+    // Isolate treble with no idle oscillation. The pixels changed by a
+    // single burst should move across the preview even as the input goes quiet.
+    for button in ["drift-mode-0", "drift-band-4", "viz-live"] {
+        rt.click(button);
+        draw(&mut rt);
+    }
+    rt.focus_by_role("slider", "Idle height");
+    key(&mut rt, Key::Home, false, false);
+    rt.update(|s, tx| {
+        s.events(
+            vec![
+                Event::MeterAvailable(true),
+                Event::Player(Update::Pause(false)),
+            ],
+            tx,
+        )
+    });
+    for _ in 0..210 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.state.meter.get());
+    let idle = capture(&mut rt);
+    let center = |frame: &[u8]| {
+        let [x, y, w, h] = rect;
+        let mut sum = 0.;
+        let mut count = 0.;
+        for row in y as usize..(y + h) as usize {
+            for col in x as usize..(x + w) as usize {
+                let start = 4 * (row * WIDTH as usize + col);
+                if frame[start].abs_diff(idle[start]) > 25 {
+                    sum += (col as f32 - x) / w;
+                    count += 1.;
+                }
+            }
+        }
+        assert!(count > 50.);
+        sum / count
+    };
+    rt.update(|s, tx| s.events(vec![Event::Position(1., [0., 0., 0., 0., 1.])], tx));
+    let early = center(&capture(&mut rt));
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    let late = center(&capture(&mut rt));
+    assert!(
+        early < 0.3 && late > early + 0.3,
+        "burst moved from {early} to {late}"
+    );
 }

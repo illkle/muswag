@@ -674,6 +674,7 @@ impl State {
                     }
                     View::Songs(sort) => self.db.song_ids(SongOrder::parse(&sort), ranges)?,
                     View::Playlist { id, .. } => self.playlist_ids(&id, ranges)?,
+                    View::Artist { id, .. } => self.artist_selection(&id, ranges)?,
                     _ => {
                         let page = self.page(&view, 0)?;
                         ranges
@@ -760,6 +761,7 @@ impl State {
                 let ids = match view {
                     View::Songs(sort) => self.db.song_ids(SongOrder::parse(&sort), ranges)?,
                     View::Playlist { id, .. } => self.playlist_ids(&id, ranges)?,
+                    View::Artist { id, .. } => self.artist_selection(&id, ranges)?,
                     _ => bail!("Unsupported selection"),
                 };
                 if let Some(id) = playlist {
@@ -826,6 +828,17 @@ impl State {
         }
         Ok(ids)
     }
+    fn artist_selection(&self, id: &str, ranges: Vec<Range<u32>>) -> Result<Vec<String>> {
+        let (albums, _) = self.db.artist_albums(id)?;
+        let mut songs = Vec::new();
+        for i in ranges.into_iter().flatten() {
+            if let Some(album) = albums.get(i as usize) {
+                songs.extend(self.db.album_song_ids(&album.id)?);
+            }
+        }
+        Ok(songs)
+    }
+
     fn page(&mut self, v: &View, start: usize) -> Result<Page> {
         let mut page = Page::default();
         let data = match v {
@@ -858,7 +871,30 @@ impl State {
                 }
                 songs
             }
-            View::Artist { id, .. } => {
+            View::Artist { id, name } => {
+                let (albums, own) = self.db.artist_albums(id)?;
+                let mut artist = self.db.artist_info(id)?.unwrap_or_default();
+                if artist.title.is_empty() {
+                    artist.title.clone_from(name);
+                }
+                page.detail = Some(Item {
+                    own_albums: own,
+                    ..Item::from(artist)
+                });
+                page.metadata = [(own, "album"), (albums.len() - own, "appearance")]
+                    .into_iter()
+                    .filter(|(count, _)| *count > 0)
+                    .map(|(count, kind)| {
+                        format!("{count} {kind}{}", if count == 1 { "" } else { "s" })
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" • ");
+                if albums.is_empty() {
+                    page.metadata = "No albums in the synced local library.".into();
+                }
+                albums
+            }
+            View::Discography { id, .. } => {
                 let songs = self.db.artist(id)?;
                 for (i, s) in songs.iter().enumerate() {
                     if (i == 0 || s.album_id != songs[i - 1].album_id)
@@ -1042,6 +1078,54 @@ mod tests {
             std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, Event::Library(..)))
         );
         assert_eq!(state.db.playlists()?, [remote]);
+        Ok(())
+    }
+
+    #[test]
+    fn artist_profile_lists_albums_but_shuffles_tracks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut state, _) = state(dir.path())?;
+        let album = |id: &str, artist: &str| Record {
+            id: id.into(),
+            artist_id: artist.into(),
+            ..Default::default()
+        };
+        let song = |id: &str, album: &str, artist: &str| Record {
+            id: id.into(),
+            album_id: album.into(),
+            artist_id: artist.into(),
+            ..Default::default()
+        };
+        state.db.replace(&Snapshot {
+            albums: vec![album("a", "artist"), album("b", "other")],
+            songs: vec![
+                song("1", "a", "artist"),
+                song("2", "b", "artist"),
+                song("3", "b", "other"),
+            ],
+            ..Default::default()
+        })?;
+        let view = View::Artist {
+            id: "artist".into(),
+            name: "Credited name".into(),
+        };
+        let page = state.page(&view, 0)?;
+        assert_eq!(page.metadata, "1 album • 1 appearance");
+        let detail = page.detail.unwrap();
+        assert_eq!(detail.title, "Credited name");
+        assert_eq!(detail.own_albums, 1);
+        assert_eq!(page.rows[1].id, "b");
+        assert_eq!(
+            state.artist_selection("artist", std::iter::once(1..2).collect())?,
+            ["2", "3"]
+        );
+        state.start_source(view, None)?;
+        let mut ids = std::iter::once(state.queue.current.as_ref().unwrap())
+            .chain(state.queue.upcoming())
+            .map(|song| song.id.as_str())
+            .collect::<Vec<_>>();
+        ids.sort();
+        assert_eq!(ids, ["1", "2"]);
         Ok(())
     }
 

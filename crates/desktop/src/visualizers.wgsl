@@ -26,6 +26,78 @@ fn seed(p: vec2<f32>) -> f32 {
     return fract(52.982 * fract(dot(p,vec2(0.06711056, 0.00583715))));
 }
 
+// Drift lab. Keep all five bands separate, including the two treble bands.
+// A quadratic spline smooths the 50 ms samples as they cross the preview.
+fn band_at(i: u32, band: u32) -> f32 {
+    let v = u32(rune_param(8u + min(i, 47u)));
+    return f32((v >> (5u * band)) & 31u) / select(31., 15., band == 4u);
+}
+fn envelope(age: f32, band: u32) -> f32 {
+    let sample = max(0., age + .5);
+    let i = u32(sample);
+    let k = fract(sample);
+    let a = select(band_at(max(i, 1u) - 1u, band), rune_param(band), i == 0u);
+    let b = band_at(i, band);
+    let c = band_at(i+1u, band);
+    return b + .5 * ((a-b)*(1.-k)*(1.-k) + (c-b)*k*k);
+}
+fn drift(uv: vec2<f32>, style: u32, base: vec3<f32>, light: f32) -> vec3<f32> {
+    // Slots 0–7 are shared with the gallery and 8–55 contain the history.
+    let cfg = u_rune.params[14]; // response, travel seconds, separation, idle
+    let shape = u_rune.params[15]; // density, glow, isolated band (-1 = all), cycles
+    let mode = style & 15u;
+    let green = (style & 16u) != 0u;
+    let palette = array<vec3<f32>, 5>(
+        vec3(.69,.96,.30), vec3(.16,.92,.68), vec3(.26,.79,1.),
+        vec3(.675,.565,1.), vec3(1.,.475,.70)
+    );
+    let x = uv.x;
+    let mirror = mode == 10u;
+    let travel = select(x, abs(2.*x - 1.), mirror);
+    let age = travel * cfg.y * 20. - u_rune.params[1].y;
+    let fade = smoothstep(0., .045, min(x, 1.-x));
+    let taper = .46 + .54*sin(3.141593*x);
+    var ink = vec3(0.);
+    var total = 0.;
+    for (var i = 0u; i < 5u; i++) {
+        let f = f32(i);
+        if shape.z >= 0. && f != shape.z { continue; }
+        let level = envelope(age,i);
+        var signal = level;
+        var weight = 1.;
+        var path = travel;
+        if mirror {
+            // Round the point where the two halves meet.
+            path = sqrt(travel*travel + .003);
+        } else if mode == 9u {
+            // Emphasize new attacks over sustained notes.
+            let onset = max(0., level - envelope(age + 2.5, i));
+            signal = .18*level + 1.8*onset;
+        } else if mode == 11u {
+            // Overlapping regions from bass on the left to air on the right.
+            let dx = x - (.10 + .20*f);
+            weight = exp2(-57.*dx*dx);
+        }
+        let phase = 6.283185 * (shape.x * path - shape.w) * (1. + .3*f) + 2.4*f;
+        let carrier = .78*sin(phase) + .22*sin(phase*2. + f);
+        let spread = cfg.z * select(1., weight, mode == 11u);
+        let center = (.36 - .18*f)*spread;
+        let amplitude = (.30*cfg.w + .36*cfg.x*signal) * (1. - .76*spread);
+        let wave = center + (.48 - abs(center))*tanh(amplitude*carrier*taper*weight/(.48-abs(center)));
+        let dist = abs(uv.y - .5 - wave)*u_rune.size.y;
+        // Measure the stroke perpendicular to the curve to keep steep attacks legible.
+        let slope = dpdx(wave) / max(.000001, abs(dpdy(uv.y)));
+        let line = 1. - smoothstep(.3, 1.4, dist*inverseSqrt(1.+slope*slope));
+        let glow = .52*exp2(-.42*dist) + .15*exp2(-.09*dist);
+        let power = (line + shape.y*glow*smoothstep(0.,145.,u_rune.size.y)) * weight * (.67 + .6*signal*cfg.x);
+        let jade = mix(vec3(.63,.95,.18), vec3(.12,.86,.54), f*.25);
+        ink += select(palette[i], jade, green) * power;
+        total += power;
+    }
+    let hue = ink/max(.001,total) * (1. - .42*light);
+    return mix(base, hue, fade*min(1.,total));
+}
+
 @fragment
 fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let uv = in.uv;
@@ -42,6 +114,9 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let energy = bass*.45 + mid*.35 + hi*.2;
     let mode = u32(u_rune.params[1].z);
     let light = u_rune.params[1].w;
+    if mode >= 8u {
+        return rune_from_srgb(vec4(drift(uv, mode, base.rgb, light), base.a));
+    }
     let fade = smoothstep(0., .045, min(x,1.-x));
     let bell = sin(3.141593*x);
     var ink = vec3(.62,.95,.18);

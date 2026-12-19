@@ -71,6 +71,7 @@ pub enum View {
     Visualizers,
     Albums,
     Artists,
+    Discography { id: String, name: String },
     Artist { id: String, name: String },
     Playlist { id: String, name: String },
     Album { id: String, name: String },
@@ -79,13 +80,18 @@ impl View {
     pub fn songs() -> Self {
         Self::Songs("title".into())
     }
+    pub fn album_grid(&self) -> bool {
+        matches!(self, Self::Albums | Self::Artist { .. })
+    }
     pub fn name(&self) -> &str {
         match self {
             Self::Songs(_) => "Songs",
             Self::Visualizers => "Visualizers",
             Self::Albums => "Albums",
             Self::Artists => "Artists",
-            Self::Artist { name, .. } | Self::Playlist { name, .. } => name,
+            Self::Artist { name, .. }
+            | Self::Discography { name, .. }
+            | Self::Playlist { name, .. } => name,
             Self::Album { name, .. } => name,
         }
     }
@@ -101,6 +107,7 @@ pub struct Item {
     pub credits: Vec<(String, String)>,
     pub cover: String,
     pub portrait: bool,
+    pub own_albums: usize,
     pub unavailable: bool,
     pub release_info: String,
     pub hide_credit: bool,
@@ -150,8 +157,8 @@ impl From<Record> for Item {
     }
 }
 impl Item {
-    pub fn artist_view(&self) -> View {
-        View::Artist {
+    pub fn discography(&self) -> View {
+        View::Discography {
             id: self.id.clone(),
             name: self.title.clone(),
         }
@@ -566,7 +573,7 @@ impl<I> Model<I> {
         found.map(|(_, hit)| &hit.image)
     }
     pub fn layout(&self, width: f32) -> Layout {
-        let artist = matches!(self.view, View::Artist { .. });
+        let artist = matches!(self.view, View::Discography { .. });
         let mut layout = Layout::new(
             width,
             self.prefs.queue_open,
@@ -576,7 +583,7 @@ impl<I> Model<I> {
             layout.title += layout.album + 12.;
             layout.album = 0.;
         }
-        if self.view == View::Albums {
+        if self.view.album_grid() {
             let width = [130., 180., 240., 300.][self.prefs.tile_size.min(3)];
             layout.cols = (((layout.main - 32.) / width) as usize).max(1);
             layout.tile = (layout.main - 32.) / layout.cols as f32;
@@ -599,11 +606,23 @@ impl<I> Model<I> {
         }
     }
     fn navigate(&mut self, view: View) {
-        if self.view != view {
-            self.back.push(self.view.clone());
-            self.forward.clear();
-            self.open(view);
+        if self.view == view {
+            return;
         }
+        // Picking a different artist in the browser replaces its selection.
+        // Back leaves the browser instead of replaying every selection.
+        if matches!(self.view, View::Discography { .. }) {
+            if view == View::Artists {
+                return;
+            }
+            if matches!(view, View::Discography { .. }) {
+                self.open(view);
+                return;
+            }
+        }
+        self.back.push(self.view.clone());
+        self.forward.clear();
+        self.open(view);
     }
     fn open(&mut self, view: View) {
         // Keep only small first pages. Move their rows instead of cloning tracks
@@ -633,7 +652,7 @@ impl<I> Model<I> {
         self.releases.clear();
         self.playlist_art.clear();
         let view = if view == View::Artists {
-            self.artists.first().map(Item::artist_view).unwrap_or(view)
+            self.artists.first().map(Item::discography).unwrap_or(view)
         } else {
             view
         };
@@ -737,14 +756,14 @@ impl<I> Model<I> {
             self.detail = data.detail;
             self.metadata = data.metadata;
             // Warm the first viewport even when the OS has suspended presentation.
-            for row in data.rows.iter().take(if self.view == View::Albums {
+            for row in data.rows.iter().take(if self.view.album_grid() {
                 8
             } else if matches!(self.view, View::Songs(_)) {
                 12
             } else {
                 0
             }) {
-                self.artwork(row, self.view == View::Albums);
+                self.artwork(row, self.view.album_grid());
             }
         }
         self.total = data.total;
@@ -1066,7 +1085,7 @@ impl<I> Model<I> {
                 }
             }
             Action::Select(i, shift, toggle) => {
-                if self.view == View::Artists || (self.view == View::Albums && !shift && !toggle) {
+                if self.view == View::Artists || (self.view.album_grid() && !shift && !toggle) {
                     self.act(Action::Activate(i))
                 } else if i < self.total {
                     self.find_id += 1;
@@ -1079,7 +1098,7 @@ impl<I> Model<I> {
                         self.error = "This song is unavailable".into();
                         return;
                     }
-                    if self.view == View::Albums {
+                    if self.view.album_grid() {
                         self.navigate(View::Album {
                             id: row.id.clone(),
                             name: row.title.clone(),
@@ -1166,7 +1185,10 @@ impl<I> Model<I> {
                 playlist,
                 before,
             ));
-        } else if matches!(self.view, View::Playlist { .. } | View::Songs(_)) {
+        } else if matches!(
+            self.view,
+            View::Playlist { .. } | View::Songs(_) | View::Artist { .. }
+        ) {
             self.send(Request::Selection(
                 self.view.clone(),
                 self.selected.ranges(),
@@ -1251,7 +1273,7 @@ impl<I> Model<I> {
             }
             " " if !typing => self.act(Action::Toggle),
             "up" | "down" | "home" | "end" | "pageup" | "pagedown"
-                if self.total > 0 && self.view != View::Albums =>
+                if self.total > 0 && !self.view.album_grid() =>
             {
                 let at = self.selected.cursor.unwrap_or(0);
                 let i = match key {

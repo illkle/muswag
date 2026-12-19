@@ -175,9 +175,9 @@ impl Music {
             } else {
                 tx.scroll_center_unless_visible_in_instant(
                     "viewport",
-                    if matches!(self.m.view, View::Artist { .. }) {
+                    if matches!(self.m.view, View::Discography { .. }) {
                         format!("release-row-{i}")
-                    } else if self.m.view == View::Albums {
+                    } else if self.m.view.album_grid() {
                         format!("tile-{i}")
                     } else {
                         format!("row-{i}")
@@ -558,9 +558,11 @@ impl Music {
         );
         let content = rune::memo("library-content", version, || {
             if let Some(status) = lab_shader {
-                self.visualizers(l, status)
+                self.visualizers(l, h, status)
+            } else if matches!(m.view, View::Discography { .. }) {
+                self.discography(l, animate_track)
             } else if matches!(m.view, View::Artist { .. }) {
-                self.artist_view(l, animate_track)
+                self.artist_page(l)
             } else {
                 let mut content = col().grow(1.).min_h(0.);
                 let heading = if albums || m.view == View::Artists {
