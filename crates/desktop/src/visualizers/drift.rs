@@ -57,9 +57,27 @@ const CONTROLS: [(&str, f32, f32, f32, &str); 9] = [
     ("Link bands", 0., 100., 5., "%"),
 ];
 
+const STYLES: [(&str, [f32; 6]); 3] = [
+    ("Strings", [90., 1., 0., 17., 580., 55.]),
+    ("Liquid", [110., 1., 0., 16., 440., 60.]),
+    ("Beats", [170., 1., 0., 16., 180., 65.]),
+];
+const MOTION_CONTROLS: [(&str, f32, f32, f32, &str); 6] = [
+    CONTROLS[0],
+    ("Speed", 0.4, 2., 0.1, "×"),
+    CONTROLS[2],
+    CONTROLS[3],
+    CONTROLS[7],
+    CONTROLS[5],
+];
+
 pub(super) struct Drift {
+    pub(super) compare: bool,
+    pub(super) tuning: [[f32; 6]; STYLES.len()],
+    selected: usize,
+    row_size: bool,
     mode: usize,
-    solo: Option<usize>,
+    pub(super) solo: Option<usize>,
     green: bool,
     settings: [[f32; 9]; MODES.len()],
     cycles: Live<f32>,
@@ -68,6 +86,10 @@ pub(super) struct Drift {
 impl Default for Drift {
     fn default() -> Self {
         Self {
+            compare: true,
+            selected: 0,
+            row_size: false,
+            tuning: STYLES.map(|(_, values)| values),
             mode: 0,
             solo: None,
             green: false,
@@ -78,6 +100,43 @@ impl Default for Drift {
 }
 
 impl Drift {
+    pub(super) fn title(&self) -> El {
+        let switch = if self.compare { "Classic" } else { "Compare" };
+        let mut title = line()
+            .gap(6.)
+            .child(weight("Drift lab", 22., INK, 600.))
+            .child(
+                button("drift-switch", switch, false)
+                    .px(8.)
+                    .child(weight(switch, 13., DIM, 500.))
+                    .on_press(|s: &mut Music, tx: &mut Tx| {
+                        tx.instant();
+                        s.lab.drift.compare = !s.lab.drift.compare;
+                        s.lab.reset();
+                        s.revision += 1;
+                        tx.scroll_to_instant("viewport", 0., 0.);
+                    }),
+            );
+        if self.compare {
+            title = title.child(
+                button("drift-size", "Row size", self.row_size)
+                    .px(8.)
+                    .child(weight(
+                        "Row size",
+                        13.,
+                        if self.row_size { INK } else { DIM },
+                        500.,
+                    ))
+                    .on_press(|s: &mut Music, tx: &mut Tx| {
+                        tx.instant();
+                        s.lab.drift.row_size = !s.lab.drift.row_size;
+                        s.revision += 1;
+                    }),
+            );
+        }
+        title
+    }
+
     pub(super) fn response(&self) -> Response {
         let [.., smoothing, decay, link] = self.settings[self.mode];
         Response {
@@ -104,6 +163,9 @@ impl Drift {
     }
 
     fn control(&self, i: usize) -> (&'static str, f32, f32, f32, &'static str) {
+        if self.compare {
+            return MOTION_CONTROLS[i];
+        }
         match (self.mode, i) {
             (STANDING, 1) => ("Accents", 0., 100., 5., "%"),
             (1, 1) => ("Cycle time", 0.6, 2.3, 0.1, " s"),
@@ -111,14 +173,27 @@ impl Drift {
         }
     }
 
+    fn value(&self, i: usize) -> f32 {
+        if self.compare {
+            self.tuning[self.selected][i]
+        } else {
+            self.settings[self.mode][i]
+        }
+    }
+
     fn set(&mut self, i: usize, value: f32) {
         let (_, min, max, step, _) = self.control(i);
-        self.settings[self.mode][i] = ((value / step).round() * step).clamp(min, max);
+        let value = ((value / step).round() * step).clamp(min, max);
+        if self.compare {
+            self.tuning[self.selected][i] = value;
+        } else {
+            self.settings[self.mode][i] = value;
+        }
     }
 
     fn slider(&self, i: usize, compact: bool) -> El {
         let (name, min, max, step, unit) = self.control(i);
-        let value = self.settings[self.mode][i];
+        let value = self.value(i);
         let progress = (value - min) / (max - min);
         let text = if step < 1. {
             format!("{value:.1}{unit}")
@@ -129,7 +204,7 @@ impl Drift {
             .key(format!("drift-slider-{i}"))
             .label(name)
             .help(match i {
-                1 if self.mode == STANDING => {
+                1 if !self.compare && self.mode == STANDING => {
                     "Blend sustained levels with the attacks of new notes"
                 }
                 6 => "Soften the rise of each new impulse",
@@ -165,7 +240,7 @@ impl Drift {
                 }
             })
             .on_key(move |s: &mut Music, ev: &KeyEvent, tx: &mut Tx| {
-                let v = s.lab.drift.settings[s.lab.drift.mode][i];
+                let v = s.lab.drift.value(i);
                 let next = match ev.key {
                     Key::Left | Key::Down => v - step,
                     Key::Right | Key::Up => v + step,
@@ -209,7 +284,70 @@ fn button(key: impl Into<String>, name: &str, active: bool) -> El {
 }
 
 impl Lab {
-    pub(super) fn drift_panel(&self, width: f32, height: f32) -> El {
+    fn comparison(&self, width: f32, height: f32, legend: El) -> El {
+        let d = &self.drift;
+        let small = width < 500.;
+        let reserve = if small {
+            508.
+        } else if width < 625. {
+            468.
+        } else {
+            426.
+        };
+        let h = if d.row_size {
+            ROW
+        } else {
+            ((height - reserve) / 3.).clamp(ROW, 200.)
+        };
+        let mut rows = col().px(16.).gap(6.);
+        for (i, (name, _)) in STYLES.iter().copied().enumerate() {
+            let active = i == d.selected;
+            let surface = el()
+                .key(format!("motion-{i}"))
+                .grow(1.)
+                .min_w(0.)
+                .h(h)
+                .fill(rgb(PANEL))
+                .shader(self.curves.shader(i, d.tuning[i][5], self.motion.get()));
+            rows = rows.child(
+                line()
+                    .key(format!("drift-style-{i}"))
+                    .label(name)
+                    .role("button")
+                    .focusable(true)
+                    .cursor(Cursor::Pointer)
+                    .fill(rgb(PANEL))
+                    .radius(10.)
+                    .border(
+                        1.,
+                        if active {
+                            rgb(ACCENT).alpha(0.65)
+                        } else {
+                            rgb(BORDER)
+                        },
+                    )
+                    .hover_border(rgb(ACCENT).alpha(if active { 1. } else { 0.4 }))
+                    .py(1.)
+                    .px(if small { 9. } else { 16. })
+                    .child(
+                        weight(name, 13., if active { INK } else { DIM }, 550.).w(if small {
+                            58.
+                        } else {
+                            76.
+                        }),
+                    )
+                    .child(surface)
+                    .on_press(move |s: &mut Music, tx: &mut Tx| {
+                        tx.instant();
+                        s.lab.drift.selected = i;
+                        s.revision += 1;
+                    }),
+            );
+        }
+        rows.child(legend)
+    }
+
+    fn classic(&self, width: f32, height: f32, legend: El) -> El {
         let d = &self.drift;
         let small = width < 500.;
         let compact = width < 625.;
@@ -254,72 +392,7 @@ impl Lab {
             .radius(10.)
             .fill(rgb(PANEL))
             .shader(shader);
-        let mut legend = line().gap(3.).center();
-        for (i, (name, range, color)) in BANDS.into_iter().enumerate() {
-            let solo = d.solo == Some(i);
-            let visible = solo || d.solo.is_none();
-            let color = if d.green { GREEN[i] } else { color };
-            let dot = rgb(color).alpha(if visible { 1. } else { 0.25 });
-            let tab = button(format!("drift-band-{i}"), name, solo)
-                .help(format!("{range} · Click to isolate or restore"))
-                .gap(if small { 3. } else { 6. })
-                .px(if small { 1. } else { 10. })
-                .child(el().size(7., 7.).radius(4.).fill(dot))
-                .child(label(name, 12., if visible { INK } else { QUIET }))
-                .on_press(move |s: &mut Music, tx: &mut Tx| {
-                    tx.instant();
-                    s.lab.drift.solo = (!solo).then_some(i);
-                    s.revision += 1;
-                });
-            legend = legend.child(if small { tab.grow(1.) } else { tab });
-        }
-        let green = button("drift-green", "Drift green", d.green)
-            .gap(6.)
-            .px(8.)
-            .child(el().size(8., 8.).radius(4.).fill(rgb(ACCENT)))
-            .child(label("Drift green", 12., if d.green { INK } else { DIM }))
-            .on_press(|s: &mut Music, tx: &mut Tx| {
-                tx.instant();
-                s.lab.drift.green = !s.lab.drift.green;
-                s.revision += 1;
-            });
-        let reset = button("drift-reset", "Reset", false)
-            .px(9.)
-            .child(weight("Reset", 13., DIM, 500.))
-            .on_press(|s: &mut Music, tx: &mut Tx| {
-                tx.instant();
-                let d = &mut s.lab.drift;
-                d.settings[d.mode] = MODES[d.mode].2;
-                d.solo = None;
-                d.green = false;
-                s.revision += 1;
-            });
-        let mut settings = col()
-            .gap(if compact { 4. } else { 10. })
-            .px(17.)
-            .pb(if compact { 6. } else { 12. })
-            .pt(if compact { 4. } else { 6. })
-            .fill(rgb(PANEL))
-            .radius(10.)
-            .border(1., rgb(BORDER))
-            .child(
-                line()
-                    .child(weight("Wave settings", 14., INK, 550.).grow(1.))
-                    .child(green)
-                    .child(reset),
-            );
-        let columns = if compact { 2 } else { 3 };
-        for start in (0..CONTROLS.len()).step_by(columns) {
-            let mut row = line().gap(if small { 23. } else { 36. });
-            for i in start..(start + columns).min(CONTROLS.len()) {
-                row = row.child(d.slider(i, compact));
-            }
-            settings = settings.child(row);
-        }
         col()
-            .min_h(0.)
-            .grow(1.)
-            .pt(3.)
             .gap(if compact { 5. } else { 8. })
             .child(tabs.px(16.))
             .child(label(MODES[d.mode].1, 12., DIM).px(18.))
@@ -336,6 +409,104 @@ impl Lab {
                         .child(legend),
                 ),
             )
+    }
+
+    pub(super) fn drift_panel(&self, width: f32, height: f32) -> El {
+        let d = &self.drift;
+        let small = width < 500.;
+        let compact = width < 625.;
+        let mut legend = line().gap(3.).center();
+        for (i, (name, range, color)) in BANDS.into_iter().enumerate() {
+            let solo = d.solo == Some(i);
+            let visible = solo || d.solo.is_none();
+            let color = if d.compare || d.green {
+                GREEN[i]
+            } else {
+                color
+            };
+            let dot = rgb(color).alpha(if visible { 1. } else { 0.25 });
+            let tab = button(format!("drift-band-{i}"), name, solo)
+                .help(format!("{range} · Click to isolate or restore"))
+                .gap(if small { 3. } else { 6. })
+                .px(if small { 1. } else { 10. })
+                .child(el().size(7., 7.).radius(4.).fill(dot))
+                .child(label(name, 12., if visible { INK } else { QUIET }))
+                .on_press(move |s: &mut Music, tx: &mut Tx| {
+                    tx.instant();
+                    s.lab.drift.solo = (!solo).then_some(i);
+                    if s.lab.drift.compare {
+                        s.lab.curves.reset();
+                    }
+                    s.revision += 1;
+                });
+            legend = legend.child(if small { tab.grow(1.) } else { tab });
+        }
+        let heading = if d.compare {
+            line().child(
+                weight(format!("{} settings", STYLES[d.selected].0), 14., INK, 550.).grow(1.),
+            )
+        } else {
+            let green = button("drift-green", "Drift green", d.green)
+                .gap(6.)
+                .px(8.)
+                .child(el().size(8., 8.).radius(4.).fill(rgb(ACCENT)))
+                .child(label("Drift green", 12., if d.green { INK } else { DIM }))
+                .on_press(|s: &mut Music, tx: &mut Tx| {
+                    tx.instant();
+                    s.lab.drift.green = !s.lab.drift.green;
+                    s.revision += 1;
+                });
+            line()
+                .child(weight("Wave settings", 14., INK, 550.).grow(1.))
+                .child(green)
+        };
+        let reset = button("drift-reset", "Reset", false)
+            .px(9.)
+            .child(weight("Reset", 13., DIM, 500.))
+            .on_press(|s: &mut Music, tx: &mut Tx| {
+                tx.instant();
+                let d = &mut s.lab.drift;
+                if d.compare {
+                    d.tuning[d.selected] = STYLES[d.selected].1;
+                } else {
+                    d.settings[d.mode] = MODES[d.mode].2;
+                    d.solo = None;
+                    d.green = false;
+                }
+                s.revision += 1;
+            });
+        let mut settings = col()
+            .gap(if compact { 4. } else { 10. })
+            .px(17.)
+            .pb(if compact { 6. } else { 12. })
+            .pt(if compact { 4. } else { 6. })
+            .fill(rgb(PANEL))
+            .radius(10.)
+            .border(1., rgb(BORDER))
+            .child(heading.child(reset));
+        let count = if d.compare {
+            MOTION_CONTROLS.len()
+        } else {
+            CONTROLS.len()
+        };
+        let columns = if compact { 2 } else { 3 };
+        for start in (0..count).step_by(columns) {
+            let mut row = line().gap(if small { 23. } else { 36. });
+            for i in start..(start + columns).min(count) {
+                row = row.child(d.slider(i, compact));
+            }
+            settings = settings.child(row);
+        }
+        col()
+            .min_h(0.)
+            .grow(1.)
+            .pt(3.)
+            .gap(if compact { 5. } else { 8. })
+            .child(if d.compare {
+                self.comparison(width, height, legend)
+            } else {
+                self.classic(width, height, legend)
+            })
             .child(
                 col()
                     .key("viewport")

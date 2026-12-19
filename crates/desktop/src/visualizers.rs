@@ -1,5 +1,6 @@
 //! Drift uses the existing mpv meter. The short signal history stays in memory.
 mod drift;
+mod motion;
 use super::*;
 use rune::{ElementShader, Live, ShaderSpec};
 use std::sync::LazyLock;
@@ -72,6 +73,7 @@ impl Envelope {
 pub(super) struct Lab {
     input: Input,
     drift: drift::Drift,
+    curves: motion::Motion,
     envelope: Envelope,
     pub motion: Cell<bool>,
     pub sample_time: Option<f64>,
@@ -87,6 +89,7 @@ impl Default for Lab {
         Self {
             input: Input::Live,
             drift: Default::default(),
+            curves: Default::default(),
             envelope: Envelope::default(),
             motion: Cell::new(false),
             sample_time: None,
@@ -131,6 +134,7 @@ impl Lab {
         if self.previous.take().is_some() {
             self.phase = 0.;
             self.envelope = Envelope::default();
+            self.curves.reset();
             self.levels.set([0.; 4]);
             self.high_phase.set([0.; 2]);
             for group in &self.history {
@@ -142,6 +146,18 @@ impl Lab {
     fn advance(&mut self, now: f64, target: [f32; 5]) {
         let dt = (now - self.previous.replace(now).unwrap_or(now)).clamp(0., 0.25);
         if dt == 0. {
+            return;
+        }
+        if self.drift.compare {
+            let input = match self.drift.solo {
+                Some(i) => {
+                    let mut isolated = [0.; 5];
+                    isolated[i] = target[i];
+                    isolated
+                }
+                None => target,
+            };
+            self.curves.advance(dt as f32, input, &self.drift.tuning);
             return;
         }
         self.drift.advance(dt);
@@ -259,7 +275,7 @@ impl Music {
         let title = col()
             .min_w(0.)
             .grow(1.)
-            .child(weight("Drift lab", 22., INK, 600.))
+            .child(lab.drift.title())
             .child(label(status, 12., DIM));
         let header = if l.main < 500. {
             col().gap(8.).child(title).child(line().child(controls))
@@ -335,6 +351,7 @@ mod tests {
     #[test]
     fn history_shifts_at_fixed_intervals_and_silence_fades() {
         let mut lab = Lab::default();
+        lab.drift.compare = false;
         assert_eq!(pack([1.; 5]), 16_777_215.);
         lab.advance(0., [0.; 5]);
         lab.advance(0.051, [1.; 5]);

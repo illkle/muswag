@@ -686,7 +686,9 @@ fn visualizers_share_playback_and_suspend_analysis() {
         rt.frame(1. / 60.);
     }
     assert_eq!(frames, rt.state.m.rendered_frames());
-    assert!(rt.presented("drift-preview").is_some());
+    for i in 0..3 {
+        assert!(rt.presented(&format!("motion-{i}")).is_some());
+    }
     rt.click("viz-silence");
     draw(&mut rt);
     assert!(!rt.state.meter.get());
@@ -724,6 +726,25 @@ fn drift_controls_keep_per_mode_settings_and_reset() {
             .iter()
             .any(|e| e.text.as_deref() == Some(text))
     };
+    assert!(has_text(&rt, "Strings settings"));
+    rt.click("drift-style-1");
+    draw(&mut rt);
+    assert!(has_text(&rt, "Liquid settings"));
+    rt.focus_by_role("slider", "Response");
+    key(&mut rt, Key::End, false, false);
+    assert!(has_text(&rt, "200%"));
+    rt.click("drift-style-2");
+    draw(&mut rt);
+    assert!(has_text(&rt, "Beats settings"));
+    assert!(!has_text(&rt, "200%"));
+    rt.click("drift-style-1");
+    draw(&mut rt);
+    assert!(has_text(&rt, "200%"));
+    rt.click("drift-reset");
+    draw(&mut rt);
+    assert!(has_text(&rt, "110%"));
+    rt.click("drift-switch");
+    draw(&mut rt);
     for value in [
         "50%", "1.8 s", "10%", "42%", "1.1×", "72%", "60 ms", "320 ms",
     ] {
@@ -781,10 +802,10 @@ fn all_visualizers_animate_on_gpu() {
     let target = Offscreen::new(dev, WIDTH as u32, HEIGHT as u32);
     let mut rt = scene();
     rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
-    rt.update(|s, _| s.m.now = s.m.item(0).cloned());
-    rt.click("Visualizers");
-    draw(&mut rt);
-    rt.click("viz-demo");
+    for button in ["Visualizers", "viz-demo", "drift-band-1", "drift-size"] {
+        rt.click(button);
+        draw(&mut rt);
+    }
     for _ in 0..100 {
         rt.frame(1. / 60.);
         ren.render_runtime_to_offscreen(dev, &gpu.queue, &target, &mut rt);
@@ -812,6 +833,23 @@ fn all_visualizers_animate_on_gpu() {
                 .any(|(a, b)| a.abs_diff(*b) > 20)
         })
     };
+    let before = capture(&mut rt);
+    let after = capture(&mut rt);
+    for i in 0..3 {
+        let rect = rt.presented(&format!("motion-{i}")).unwrap().0;
+        assert_eq!(rect[3], ROW);
+        assert!(changed(rect, &before, &after), "Motion {i} did not animate");
+    }
+
+    // Start the classic timeline after shader compilation so its variable
+    // duration cannot shift the wave phase in the travel test.
+    let mut rt = scene();
+    rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
+    rt.update(|s, _| s.m.now = s.m.item(0).cloned());
+    for button in ["Visualizers", "drift-switch", "viz-demo"] {
+        rt.click(button);
+        draw(&mut rt);
+    }
     let rect = rt.presented("drift-preview").unwrap().0;
     for mode in 0..6 {
         rt.click(&format!("drift-mode-{mode}"));

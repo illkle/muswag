@@ -1,4 +1,4 @@
-// Slots 0–4 are the latest five levels, then history phase, mode and palette.
+// Classic: slots 0–4 are the latest five levels, then history phase, mode and palette.
 // The next 48 slots each hold a 50 ms sample, with the newest first.
 fn band_at(i: u32, band: u32) -> f32 {
     let v = u32(rune_param(8u + min(i, 47u)));
@@ -13,6 +13,45 @@ fn envelope(age: f32, band: u32) -> f32 {
     let c = band_at(i+1u, band);
     return b + .5 * ((a-b)*(1.-k)*(1.-k) + (c-b)*k*k);
 }
+// Comparison: slots 8–61 hold three sets of 18 equally spaced heights.
+// Interpolate adjacent segments with matching tangents at each knot.
+fn strand(x: f32, i: u32) -> f32 {
+    let p = clamp(x, 0., 1.) * 17.;
+    let j = min(u32(p), 16u);
+    let start = 8u + 18u * i;
+    let a = rune_param(start + max(j, 1u) - 1u);
+    let b = rune_param(start + j);
+    let c = rune_param(start + j + 1u);
+    let d = rune_param(start + min(17u, j + 2u));
+    let t = p - f32(j);
+    return b + .5*t*((c-a) + t*((2.*a - 5.*b + 4.*c - d) + t*(3.*(b-c) + d-a)));
+}
+
+fn strands(uv: vec2<f32>, base: vec4<f32>, light: f32) -> vec4<f32> {
+    let palette = array<vec3<f32>, 3>(
+        vec3(.70,.98,.28), vec3(.27,.93,.50), vec3(.09,.83,.63)
+    );
+    let energy = rune_param(0u);
+    let glow = rune_param(1u);
+    let scale = smoothstep(0., 140., u_rune.size.y);
+    let fade = smoothstep(0., .065, min(uv.x, 1.-uv.x));
+    var ink = vec3(0.);
+    var total = 0.;
+    for (var i = 0u; i < 3u; i++) {
+        let wave = strand(uv.x, i);
+        let slope = dpdx(wave) / max(.000001, abs(dpdy(uv.y)));
+        let dist = abs(uv.y - .5 - wave)*u_rune.size.y*inverseSqrt(1.+slope*slope);
+        let line = 1. - smoothstep(.18 + .12*scale, 1.12 + .30*scale, dist);
+        let halo = (.23 + .20*scale)*exp2(-.55*dist) + .14*scale*exp2(-.14*dist);
+        let power = (line + glow*halo)*(.82 + .28*energy);
+        ink += palette[i]*power;
+        total += power;
+    }
+    let highlight = .12*smoothstep(1.45, 2.6, total);
+    let hue = (ink/max(.001,total) + highlight) * (1. - .48*light);
+    return rune_from_srgb(vec4(mix(base.rgb, hue, fade*min(1.,total)), base.a));
+}
+
 @fragment
 fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let uv = in.uv;
@@ -21,6 +60,9 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let cfg = u_rune.params[14]; // response, travel seconds, separation, idle
     let shape = u_rune.params[15]; // density, glow, isolated band (-1 = all), cycles
     let mode = u32(u_rune.params[1].z);
+    if mode >= 6u {
+        return strands(uv, base, light);
+    }
     let green = u_rune.params[1].w > .5;
     let palette = array<vec3<f32>, 5>(
         vec3(.69,.96,.30), vec3(.16,.92,.68), vec3(.26,.79,1.),

@@ -46,11 +46,13 @@ The five bars follow the playing track from bass to treble. An mpv audio filter 
 
 Open **Visualizers** in the sidebar to try Drift. **Live** follows the current track. **Demo** simulates a beat and **No signal** lets the waves settle into their idle motion. Neither changes playback. These experiments leave the playing indicator in the library unchanged.
 
-**Pulse** sends each attack from left to right with a fading tail. **Together** responds across the full width immediately. **Five waves** carries the five levels to the right, **Mirror** starts in the center, and **Bands** places bass on the left and treble on the right. The moving waves use a rolling 2.4 seconds of data in memory.
+Compare three green strands on the same input. **Strings** vibrates after each attack, **Liquid** bends and merges with sustained notes, and **Beats** creates short local ripples. Click a preview to adjust its settings. **Row size** shows all three previews at the height of a track row. Click a frequency band to drive all three strands with just that band and click it again to restore the full mix.
+
+**Classic** opens the earlier experiments. **Pulse** sends each attack from left to right with a fading tail. **Together** responds across the full width immediately. **Five waves** carries the five levels to the right, **Mirror** starts in the center, and **Bands** places bass on the left and treble on the right. The moving waves use a rolling 2.4 seconds of data in memory.
 
 **Standing** keeps the peaks in place. Each of the five lines changes height with its own frequency band and settles into a fixed shape in silence. **Accents** shifts the response from sustained levels toward sharp attacks.
 
-Click a band below the preview to isolate it and click again to restore all five. Adjust the sliders by dragging or using the arrow keys. **Smoothing** rounds off attacks, **Decay** controls the tail, and **Link bands** blends independent reactions into a shared pulse. Each style keeps its slider values until you quit. **Reset** restores the current style’s defaults and clears the solo and green palette choices.
+Adjust the sliders by dragging or using the arrow keys. **Smoothing** rounds off attacks, **Decay** controls the tail, and **Link bands** blends independent reactions into a shared pulse. Each style keeps its slider values until you quit. **Reset** restores the current style’s defaults. In Classic it also clears the solo and green palette choices.
 
 See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-live.md).
 
