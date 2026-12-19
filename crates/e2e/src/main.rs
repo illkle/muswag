@@ -169,13 +169,42 @@ fn playlists(mut app: App, profile: &Path, faults: &Faults, client: &Client) -> 
         covers == faults.covers.load(SeqCst),
         "cover downloaded again"
     );
-    faults.offline.store(false, SeqCst);
+    // Check the recording survives restart without any visualizer sidecars.
+    let mut cached = false;
+    for entry in std::fs::read_dir(profile.join("audio"))? {
+        let path = entry?.path();
+        ensure!(
+            !path.extension().is_some_and(|ext| ext == "bands"),
+            "unexpected spectrum"
+        );
+        cached |= path.extension().is_some_and(|ext| ext == "media");
+    }
+    ensure!(cached, "missing cached audio");
     app.click("control-3")?;
     app.wait("id:now-playing label:'Song 1 by Local Artist'")?;
+    app.wait("id:play-status-0 label:Paused")?;
+    app.click("control-2")?;
+    app.wait("id:play-status-0 label:Playing")?;
+    until("offline audio progress", || {
+        Ok(app.find("id:elapsed")?.is_some_and(|c| c["text"] == "0:01"))
+    })?;
+    faults.offline.store(false, SeqCst);
     until("offline edit reconciled", || {
         Ok(app.find(pending)?.is_none() && order(&[3, 2])?)
     })?;
-    println!("Passed offline restart, cached artwork, queue and reconciliation");
+    app.click("server")?;
+    app.click("playback-settings")?;
+    app.click("audio-cache")?;
+    app.click("field-0")?;
+    app.input(json!([{"type":"key","name":"a","cmd":true}]))?;
+    app.type_text("0")?;
+    app.click("submit")?;
+    until("clearing the cache from playback settings", || {
+        Ok(std::fs::read_dir(profile.join("audio"))?.next().is_none())
+    })?;
+    println!(
+        "Passed offline restart, cached audio and artwork, queue, reconciliation and cache clearing"
+    );
     app.quit()
 }
 

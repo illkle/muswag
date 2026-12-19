@@ -38,6 +38,7 @@ pub struct Preferences {
     pub zoom_steps: i8,
     pub mpv_path: String,
     pub audio_device: String,
+    pub audio_cache_mb: u32,
     pub interval: u64,
     pub queue_open: bool,
     pub album_order: String,
@@ -51,6 +52,7 @@ impl Default for Preferences {
             zoom_steps: 0,
             mpv_path: String::new(),
             audio_device: String::new(),
+            audio_cache_mb: 1000,
             interval: 10080,
             tile_size: 1,
             queue_open: false,
@@ -208,6 +210,7 @@ pub enum Action {
     PlaybackSettings,
     SyncSettings,
     AudioDevice,
+    AudioCache,
     Discover(Option<String>),
     About,
     Install,
@@ -308,6 +311,7 @@ pub struct Model<I> {
     pub logging_out: bool,
     pub prefs: Preferences,
     pub engine: Option<Result<muswag_library::engine::Engine, String>>,
+    pub meter_available: bool,
     pub installers: muswag_library::engine::Installers,
     pub installer: usize,
     pub copied_install: bool,
@@ -406,6 +410,7 @@ impl<I> Model<I> {
             logging_out: false,
             prefs: Preferences::default(),
             engine: None,
+            meter_available: false,
             installers: Default::default(),
             installer: 0,
             copied_install: false,
@@ -454,6 +459,9 @@ impl<I> Model<I> {
     }
     fn send(&self, r: Request) {
         let _ = self.worker.requests.try_send(r);
+    }
+    pub fn set_meter_visible(&self, visible: bool) {
+        self.send(Request::Meter(visible))
     }
     fn control(&self, c: Control) {
         self.send(Request::Control(c))
@@ -746,6 +754,7 @@ impl<I> Model<I> {
     pub fn update(&mut self, event: Event, make: impl FnOnce(RgbaImage) -> I) -> Vec<I> {
         let mut removed = vec![];
         match event {
+            Event::MeterAvailable(available) => self.meter_available = available,
             Event::EnginePath(path) => self.prefs.mpv_path = path,
             Event::Installers(options) => {
                 self.installers = options;
@@ -903,6 +912,7 @@ impl<I> Model<I> {
                 }
             }
             Event::ClearUnplayable => self.unplayable.clear(),
+            Event::Position(p, _) => self.pos = p,
             Event::Player(u) => match u {
                 Update::Position(p) => self.pos = p,
                 Update::Duration(d) => self.duration = d,
@@ -1289,6 +1299,24 @@ mod tests {
         model.view = View::songs();
         (model, requests)
     }
+    #[test]
+    fn audio_cache_defaults_to_one_gb_and_accepts_zero() {
+        let prefs: Preferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(prefs.audio_cache_mb, 1000);
+        let (mut m, requests) = model();
+        m.act(Action::AudioCache);
+        assert_eq!(m.form.fields[0].1, "1000");
+        m.form.fields[0].1 = "-1".into();
+        m.act(Action::Submit);
+        assert_eq!(m.dialog, Some(Dialog::Cache));
+        assert!(!m.error.is_empty());
+        assert!(requests.try_recv().is_err());
+        m.form.fields[0].1 = "0".into();
+        m.act(Action::Submit);
+        assert_eq!(m.dialog, None);
+        assert!(matches!(requests.try_recv(),Ok(Request::Preferences(p)) if p.audio_cache_mb==0));
+    }
+
     #[test]
     fn lengths_display_hours_and_drop_partial_seconds() {
         assert_eq!(time(59.94), "0:59");

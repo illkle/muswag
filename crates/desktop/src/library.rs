@@ -1,5 +1,37 @@
 use super::*;
+use rune::{ElementShader, ShaderSpec};
+use std::sync::LazyLock;
+
+pub(super) static PLAYING: LazyLock<ShaderSpec> =
+    LazyLock::new(|| ShaderSpec::new(include_str!("playing.wgsl")));
+
+// Isolate only the decoration. Text, covers and pointer targets stay in the normal row.
 impl Music {
+    fn playing_layer(&self, i: usize) -> El {
+        let tint = rgb(ACCENT).alpha(0.10);
+        el().key(format!("playing-wave-{i}"))
+            .on_visible(move |s: &mut Music, on, tx| {
+                s.visible = tx.window_visible();
+                if on {
+                    s.waves.get_mut().insert(i, false);
+                } else {
+                    s.waves.get_mut().remove(&i);
+                }
+            })
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .radius(8.)
+            .fill(tint)
+            .shader(
+                ElementShader::new(&*PLAYING)
+                    .uniform_color(tint)
+                    .live_vec4(&self.bands)
+                    .live_f32(&self.treble)
+                    .with_clock(),
+            )
+    }
+
     fn hero_art(&self, it: &Item, n: f32) -> El {
         if matches!(self.m.view, View::Playlist { .. }) && self.m.playlist_art.len() >= 4 {
             let mut grid = col().size(n, n);
@@ -25,7 +57,7 @@ impl Music {
             self.art(it, n)
         }
     }
-    pub(super) fn artist_view(&self, l: Layout) -> El {
+    pub(super) fn artist_view(&self, l: Layout, animate: bool) -> El {
         let m = &self.m;
         let mut split = row().grow(1.).min_h(0.);
         if l.main >= 600. {
@@ -88,7 +120,7 @@ impl Music {
                 m.total,
                 ROW,
                 |_: &Self, i| format!("release-row-{i}").into(),
-                move |s, i| s.release_row(i, l),
+                move |s, i| s.release_row(i, l, animate),
             )
             .virtual_row_heights(|s: &Self, i| {
                 if s.m.releases.contains_key(&i) {
@@ -117,7 +149,7 @@ impl Music {
                 .child(tracks.scroll_bar_styled(library_bar())),
         )
     }
-    fn release_row(&self, i: usize, l: Layout) -> El {
+    fn release_row(&self, i: usize, l: Layout, animate: bool) -> El {
         let mut tracks = col().key(format!("release-row-{i}")).w_full();
         if let Some(album) = self.m.releases.get(&i) {
             let play = primary(click(format!("release-{i}"), A::Activate(i)))
@@ -157,7 +189,7 @@ impl Music {
             );
         }
 
-        tracks.child(self.track(i, l))
+        tracks.child(self.track(i, l, animate))
     }
     pub(super) fn heading(&self, l: Layout) -> El {
         let m = &self.m;
@@ -300,7 +332,7 @@ impl Music {
             .child(el().h(1.).fill(rgb(BORDER)))
             .pb(4.)
     }
-    pub(super) fn track(&self, i: usize, l: Layout) -> El {
+    pub(super) fn track(&self, i: usize, l: Layout, animate: bool) -> El {
         let outer = col().key(format!("row-{i}")).w_full().h(ROW).padding(2.);
         let Some(it) = self.m.item(i) else {
             return outer;
@@ -320,36 +352,44 @@ impl Music {
             .h(44.)
             .px(6.)
             .gap(12.)
-            .radius(8.)
-            .child(if playing {
-                let (icon, status) = if self.m.recovering || self.m.buffering {
-                    (ArrowsClockwise, "Buffering")
-                } else if self.m.playing {
-                    (Waveform, "Playing")
-                } else {
-                    (PauseFill, "Paused")
-                };
-                line()
-                    .w(32.)
-                    .key(format!("play-status-{i}"))
-                    .label(status)
-                    .child(self.icon(icon, ACCENT))
-            } else if it.unavailable || self.m.unplayable.contains(&it.id) {
-                line().w(32.).child(self.icon(WarningCircle, 0xffaaaa))
+            .radius(8.);
+        if playing && animate {
+            song = song.child(self.playing_layer(i));
+        }
+        song = song.child(if playing {
+            let (icon, status) = if self.m.recovering || self.m.buffering {
+                (ArrowsClockwise, "Buffering")
+            } else if self.m.playing {
+                (Waveform, "Playing")
             } else {
-                line()
-                    .w(32.)
-                    .h(32.)
-                    .child(label(number.to_string(), 12., DIM).group_opacity(1., 0.))
-                    .child(
-                        click(format!("play-row-{i}"), A::Activate(i))
-                            .label(format!("Play {}", it.title))
-                            .absolute(0., 0.)
-                            .size(32., 32.)
-                            .group_opacity(0., 1.)
-                            .child(self.icon(PlayFill, INK)),
-                    )
-            });
+                (PauseFill, "Paused")
+            };
+            let slot = line()
+                .size(32., 32.)
+                .center()
+                .key(format!("play-status-{i}"))
+                .label(status);
+            if animate {
+                slot
+            } else {
+                slot.child(self.icon(icon, ACCENT))
+            }
+        } else if it.unavailable || self.m.unplayable.contains(&it.id) {
+            line().w(32.).child(self.icon(WarningCircle, 0xffaaaa))
+        } else {
+            line()
+                .w(32.)
+                .h(32.)
+                .child(label(number.to_string(), 12., DIM).group_opacity(1., 0.))
+                .child(
+                    click(format!("play-row-{i}"), A::Activate(i))
+                        .label(format!("Play {}", it.title))
+                        .absolute(0., 0.)
+                        .size(32., 32.)
+                        .group_opacity(0., 1.)
+                        .child(self.icon(PlayFill, INK)),
+                )
+        });
         if detail {
             song = song.child(label(&it.title, 14., if playing { ACCENT } else { INK }).w(l.title));
             if self.m.show_credits {

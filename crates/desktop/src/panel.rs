@@ -264,6 +264,7 @@ impl Music {
             Playback => ("Playback engine", ""),
             Sync => ("Library sync", "Save"),
             Audio => ("Audio device", "Save"),
+            Cache => ("Audio cache", "Save"),
             About => ("Updates", ""),
         };
         let top = matches!(d, Playback | About | Sync | Logout);
@@ -292,12 +293,13 @@ impl Music {
             Sync=>self.sync_panel(panel),
             About=>self.updates_panel(panel),
             Playback=>self.engine_panel(panel),
+            Cache=>panel.child(self.fields(d)).child(prose("Tracks you haven’t played recently are removed first. Enter 0 to clear and disable the cache.",14.,DIM)),
             Login|Create|Edit|Audio=>panel.child(self.fields(d)),
             Delete=>{
                 let name=m.form.original.as_ref().map_or("",|p|p.name.as_str());
                 panel.child(prose(format!("“{name}” will be removed from this device and from the server. This action cannot be undone."),14.,DIM))
             }
-            Logout=>panel.child(prose("Playback will stop and the library and queue will be cleared on this computer. Your music and playlists stay on the server and sync again when you log back in.",14.,DIM)),
+            Logout=>panel.child(prose("Playback will stop and the library, audio cache and queue will be cleared on this computer. Your music and playlists stay on the server and sync again when you log back in.",14.,DIM)),
             _=>unreachable!(),
         };
         panel = self.feedback(panel);

@@ -28,6 +28,8 @@ fn scene_size(size: (f32, f32)) -> Runtime<Music> {
                 .collect();
             Music::from_model(Model::scene_fixture(rows), handle)
         })
+        .on_visibility(Music::visibility)
+        .on_focus(Music::focus)
         .on_key_capture(Music::key)
         .headless_runtime(size, Env::default());
     rt.update(|s, tx| s.scroll(tx));
@@ -487,5 +489,80 @@ fn album_title_uses_the_space_of_an_unused_artist_column() {
         assert_eq!(l.album > 0., show);
         let [x, _, w, _] = rt.presented("row-0").unwrap().0;
         assert!(x + w <= WIDTH);
+    }
+}
+
+#[test]
+fn playing_shader_only_runs_for_visible_playback() {
+    let mut rt = scene();
+    let wave = "playing-wave-0";
+    rt.update(|s, tx| {
+        s.m.now = s.m.item(0).cloned();
+        s.events(vec![Event::Player(Update::Pause(false))], tx);
+    });
+    draw(&mut rt);
+    assert!(rt.presented("play-status-0").is_some());
+    assert!(rt.presented(wave).is_none());
+    rt.set_shader_status(&library::PLAYING, rune::ShaderStatus::Ready);
+    draw(&mut rt);
+    assert!(!rt.state.meter.get());
+    assert!(rt.presented(wave).is_none());
+    rt.update(|s, tx| s.events(vec![Event::MeterAvailable(true)], tx));
+    draw(&mut rt);
+    assert!(rt.presented(wave).is_some());
+    assert!(rt.presented("playing-wave-1").is_none());
+    assert!(rt.state.meter.get());
+    rt.set_live_visible(false);
+    assert!(!rt.state.meter.get());
+    rt.set_live_visible(true);
+    draw(&mut rt);
+    assert!(rt.state.meter.get());
+    rt.window_focus(true);
+    rt.window_focus(false);
+    assert!(!rt.state.meter.get());
+    draw(&mut rt);
+    assert!(rt.presented(wave).is_none());
+    rt.window_focus(true);
+    draw(&mut rt);
+    assert!(rt.state.meter.get());
+    assert!(rt.animating());
+    let revision = rt.state.revision;
+    rt.update(|s, tx| s.events(vec![Event::Position(1., [0.1, 0.2, 0.3, 0.4, 0.5])], tx));
+    assert_eq!(rt.state.bands.get(), [0.1, 0.2, 0.3, 0.4]);
+    assert_eq!(rt.state.treble.get(), 0.5);
+    assert_eq!(revision, rt.state.revision);
+    draw(&mut rt);
+    let frames = rt.state.m.rendered_frames();
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(frames, rt.state.m.rendered_frames());
+    rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., 1600.));
+    for _ in 0..45 {
+        rt.frame(1. / 60.);
+    }
+    assert!(!rt.animating());
+    assert!(!rt.state.meter.get());
+    rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., 0.));
+    draw(&mut rt);
+    assert!(rt.presented(wave).is_some());
+    assert!(rt.state.meter.get());
+    rt.set_system_reduced_motion(true);
+    draw(&mut rt);
+    assert!(!rt.state.meter.get());
+    assert!(rt.presented(wave).is_none());
+    rt.set_system_reduced_motion(false);
+    draw(&mut rt);
+    assert!(rt.presented(wave).is_some());
+    for (event, visible) in [
+        (Update::Buffering(true), false),
+        (Update::Buffering(false), true),
+        (Update::Pause(true), false),
+    ] {
+        rt.update(|s, tx| s.events(vec![Event::Player(event)], tx));
+        draw(&mut rt);
+        assert_eq!(rt.presented(wave).is_some(), visible);
+        assert_eq!(rt.state.meter.get(), visible);
+        assert!(rt.presented("play-status-0").is_some());
     }
 }

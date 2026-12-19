@@ -204,15 +204,27 @@ impl Music {
                 }
             }
         }
-        panel.child(divider()).child(setting(
-            "Audio device",
-            if m.prefs.audio_device.is_empty() {
-                "Automatic"
-            } else {
-                &m.prefs.audio_device
-            },
-            button("audio", "Change…", A::AudioDevice, false),
-        ))
+        panel
+            .child(divider())
+            .child(setting(
+                "Audio device",
+                if m.prefs.audio_device.is_empty() {
+                    "Automatic"
+                } else {
+                    &m.prefs.audio_device
+                },
+                button("audio", "Change…", A::AudioDevice, false),
+            ))
+            .child(divider())
+            .child(setting(
+                "Audio cache",
+                &match m.prefs.audio_cache_mb {
+                    0 => "Off".into(),
+                    n if n.is_multiple_of(1000) => format!("{} GB", n / 1000),
+                    n => format!("{n} MB"),
+                },
+                button("audio-cache", "Change…", A::AudioCache, false),
+            ))
     }
     pub(super) fn updates_panel(&self, mut panel: El) -> El {
         use updates::Status;

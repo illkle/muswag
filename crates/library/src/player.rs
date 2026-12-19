@@ -1,4 +1,5 @@
 //! mpv's IPC stream carries the authenticated URL privately, never in argv.
+pub(crate) mod meter;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
@@ -25,6 +26,7 @@ pub enum Update {
 }
 pub struct Player {
     child: Child,
+    meter: meter::Meter,
     pipe: Pipe,
     generation: u64,
 }
@@ -165,16 +167,17 @@ impl Player {
             "--gapless-audio=weak",
             "--prefetch-playlist=yes",
         ])
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null());
         if audio == "null" {
             cmd.arg("--ao=null");
         } else if !audio.is_empty() {
             cmd.arg(format!("--audio-device={audio}"));
         }
-        let (child, pipe) =
+        let (mut child, pipe) =
             spawn(&mut cmd).context("Could not start mpv. Install mpv or set MUSWAG_MPV")?;
         let mut player = Self {
+            meter: meter::Meter::drain(child.stdout.take().unwrap()),
             child,
             pipe,
             generation: 0,
@@ -208,6 +211,22 @@ impl Player {
     fn command(&mut self, cmd: Value) -> Result<()> {
         writeln!(self.pipe, "{}", json!({"command":cmd})).context("mpv disconnected")
     }
+    /// Enable only after the selected engine has passed its meter probe.
+    pub fn set_meter(&mut self, enabled: bool) -> Result<()> {
+        if self.meter.enabled != enabled {
+            self.command(if enabled {
+                json!(["af", "add", meter::TAP])
+            } else {
+                json!(["af", "remove", "@meter"])
+            })?;
+            self.meter.enabled = enabled;
+            self.meter.reset();
+        }
+        Ok(())
+    }
+    pub fn bands(&self, seconds: f64) -> [f32; 5] {
+        self.meter.at(seconds)
+    }
     pub fn load(&mut self, url: &str, start: f64) -> Result<()> {
         self.load_at(url, start, false)
     }
@@ -218,6 +237,7 @@ impl Player {
         if !start.is_finite() || start < 0. {
             bail!("Invalid playback position")
         }
+        self.meter.reset();
         self.generation += 1;
         if paused {
             self.pause(true)?
@@ -241,6 +261,7 @@ impl Player {
         self.command(json!(["set_property", "pause", paused]))
     }
     pub fn seek(&mut self, seconds: f64) -> Result<()> {
+        self.meter.reset();
         self.command(json!(["seek", seconds, "absolute+exact"]))
     }
     pub fn volume(&mut self, percent: u8, muted: bool) -> Result<()> {
@@ -261,6 +282,89 @@ impl Drop for Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires mpv with lavfi"]
+    fn live_meter_can_detach_resume_seek_and_advance() -> Result<()> {
+        use std::{
+            sync::mpsc,
+            time::{Duration, Instant},
+        };
+        let engine = crate::engine::discover("", "")?;
+        assert!(
+            engine.supports_meter(),
+            "mpv did not pass the live audio probe"
+        );
+        let (send, recv) = mpsc::channel();
+        let mut p = Player::with_path(engine.path.to_str().unwrap(), "null", move |event| {
+            let _ = send.send(event);
+        })?;
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("tones.wav");
+        let mut wav = b"RIFF".to_vec();
+        let rate = 24000_u32;
+        let size = 8 * rate;
+        wav.extend((size + 36).to_le_bytes());
+        wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        wav.extend(rate.to_le_bytes());
+        wav.extend((2 * rate).to_le_bytes());
+        wav.extend(b"\x02\0\x10\0data");
+        wav.extend(size.to_le_bytes());
+        for i in 0..size / 2 {
+            let hz = if i < 2 * rate { 900. } else { 75. };
+            let sample = (std::f32::consts::TAU * hz * i as f32 / rate as f32).sin();
+            wav.extend(((sample * 16000.) as i16).to_le_bytes());
+        }
+        std::fs::write(&file, wav)?;
+        p.load(file.to_str().unwrap(), 0.)?;
+        p.prefetch(Some("av://lavfi:sine=frequency=3000:duration=2"))?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut stage = 0;
+        loop {
+            let event = recv.recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+            match event {
+                Update::Position(pos) => {
+                    let levels = p.bands(pos);
+                    match stage {
+                        0 if pos > 0.05 => {
+                            assert_eq!(levels, [0.; 5]);
+                            p.set_meter(true)?;
+                            stage = 1;
+                        }
+                        1 if levels[2] > 0.7 => {
+                            p.set_meter(false)?;
+                            assert_eq!(p.bands(pos), [0.; 5]);
+                            stage = 2;
+                        }
+                        2 if pos > 0.8 => {
+                            assert_eq!(levels, [0.; 5]);
+                            p.set_meter(true)?;
+                            stage = 3;
+                        }
+                        3 if levels[2] > 0.7 => {
+                            p.seek(3.)?;
+                            assert_eq!(p.bands(pos), [0.; 5]);
+                            stage = 4;
+                        }
+                        4 if pos >= 3. && levels[0] > 0.7 => {
+                            assert!(levels[2] < 0.3);
+                            stage = 5;
+                        }
+                        6 if levels[3] > 0.5 => {
+                            assert!(levels[0] < 0.3);
+                            return Ok(());
+                        }
+                        _ => (),
+                    }
+                }
+                Update::Ended if stage == 5 => stage = 6,
+                Update::Error | Update::Exited | Update::Ended => {
+                    bail!("Unexpected end at meter stage {stage}")
+                }
+                _ => (),
+            }
+        }
+    }
+
     #[test]
     fn old_stream_events_cannot_advance_replacement_and_stalls_overlap() {
         let mut d = Decoder::default();

@@ -26,7 +26,11 @@ fn bar_style() -> ScrollBarStyle {
         .webkit_parts(10., 3., 0.)
         .min_thumb(40.)
 }
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 mod theme;
 use theme::rgb;
 
@@ -45,6 +49,12 @@ enum DropTarget {
 
 struct Music {
     icons: Icons<Pixels>,
+    focused: bool,
+    visible: bool,
+    waves: RefCell<HashMap<usize, bool>>,
+    meter: Cell<bool>,
+    bands: rune::Live<[f32; 4]>,
+    treble: rune::Live<f32>,
     m: Model<Pixels>,
     dragging: Option<(String, [f32; 2])>,
     marker: Option<[f32; 3]>,
@@ -84,16 +94,23 @@ impl Music {
     fn events(&mut self, batch: Vec<Event>, tx: &mut Tx) {
         tx.instant();
         let old = self.m.dialog;
+        let was_playing = self.m.playing;
         // A playback tick changes only the transport. Keep the cached list and its artwork priorities.
         if batch.iter().any(|e| {
             !matches!(
                 e,
-                Event::Player(muswag_library::player::Update::Position(_))
+                Event::Position(..) | Event::Player(muswag_library::player::Update::Position(_))
             )
         }) {
             self.refresh_library();
         }
         for event in batch {
+            if self.meter.get()
+                && let Event::Position(_, [a, b, c, d, e]) = event
+            {
+                self.bands.set([a, b, c, d]);
+                self.treble.set(e);
+            }
             if let Event::Results(query, hits) = &event
                 && !hits.is_empty()
                 && query == &self.m.search.text
@@ -102,6 +119,9 @@ impl Music {
                 tx.scroll_to_instant("matches", 0., 0.);
             }
             self.m.update(event, make);
+        }
+        if self.m.playing && !was_playing {
+            tx.prewarm_shader(&*library::PLAYING);
         }
         self.refresh_inputs(old, tx);
         self.scroll(tx);
@@ -126,6 +146,12 @@ impl Music {
             search: TextEdit::new(""),
             seeking: None,
             icons: Icons::new(make),
+            focused: true,
+            visible: true,
+            waves: RefCell::default(),
+            meter: Cell::new(false),
+            bands: rune::Live::new([0.; 4]),
+            treble: rune::Live::new(0.),
             dragging: None,
             marker: None,
             zoom: Cell::new(1.),
@@ -451,6 +477,31 @@ impl Music {
             .padding(5.)
             .child(list)
     }
+    fn set_meter(&self, enabled: bool) {
+        if self.meter.replace(enabled) != enabled {
+            self.m.set_meter_visible(enabled);
+            if !enabled {
+                self.bands.set([0.; 4]);
+                self.treble.set(0.);
+            }
+        }
+    }
+
+    fn visibility(&mut self, visible: bool, _: &mut Tx) {
+        self.visible = visible;
+        // A hidden window might never get another frame.
+        if !visible {
+            self.set_meter(false);
+        }
+    }
+
+    fn focus(&mut self, focused: bool, _: &mut Tx) {
+        self.focused = focused;
+        if !focused {
+            self.set_meter(false);
+        }
+    }
+
     fn view(&self, cx: &mut Cx<Self>) -> El {
         theme::update(self.m.prefs.theme, cx.system_dark());
         let (width, h) = cx.window_size();
@@ -465,7 +516,34 @@ impl Music {
         self.queue_left.set(NAV + l.main);
         let albums = m.view == View::Albums;
         let mut library = col().key("library").w(l.main).scroll_bar_hover("viewport");
+        let animate_track = self.visible
+            && self.focused
+            && m.meter_available
+            && m.playing
+            && !m.buffering
+            && !m.recovering
+            && !cx.is_reduced_motion()
+            && cx.is_shader_ready(&library::PLAYING);
+        // Virtual rows can unmount without a final on_visible(false). Watch
+        // their keys too, including duplicate occurrences in playlists.
+        let mut showing = false;
+        self.waves.borrow_mut().retain(|i, laid_out| {
+            let present = cx
+                .window_layout_with(&format!("playing-wave-{i}"), move |[_, y, _, height]| {
+                    (TOP..h - PLAYER).contains(&(y + height / 2.))
+                });
+            // The first layout read can resolve one commit after on_visible.
+            if let Some(visible) = present {
+                *laid_out = true;
+                showing |= visible;
+                true
+            } else {
+                !*laid_out
+            }
+        });
+        self.set_meter(animate_track && showing);
         let version = (
+            animate_track,
             self.revision,
             m.generation,
             l.main.to_bits(),
@@ -474,7 +552,7 @@ impl Music {
         );
         let content = rune::memo("library-content", version, || {
             if matches!(m.view, View::Artist { .. }) {
-                self.artist_view(l)
+                self.artist_view(l, animate_track)
             } else {
                 let mut content = col().grow(1.).min_h(0.);
                 let heading = if albums || m.view == View::Artists {
@@ -497,7 +575,7 @@ impl Music {
                             m.total + 2,
                             ROW,
                             |_: &Self, i| format!("row-{i}").into(),
-                            move |s, i| s.track(i, l),
+                            move |s, i| s.track(i, l, animate_track),
                         )
                     }
                     .virtual_rows_version(m.generation);
@@ -698,6 +776,8 @@ fn main() {
     let app = commands::menus(app);
     let handle = app.handle();
     app.init(move || Music::new(handle))
+        .on_visibility(Music::visibility)
+        .on_focus(Music::focus)
         .on_key_capture(Music::key)
         .on_quit(Music::install_on_quit)
         .run();

@@ -90,6 +90,36 @@ impl State {
         })));
         Ok(())
     }
+    fn stream(&self, id: &str, current: bool) -> Result<(String, Option<audio::Source>)> {
+        let client = self.client()?;
+        if let Some(cache) = &self.audio {
+            let source = cache.source(&client, id, current)?;
+            Ok((source.url.clone(), Some(source)))
+        } else {
+            Ok((client.stream(id)?, None))
+        }
+    }
+
+    pub(super) fn sync_meter(&mut self) {
+        let enabled = self.meter_visible
+            && self.playing
+            && !self.buffering
+            && !self.recovering
+            && self.meter_ready;
+        if let Some(player) = &mut self.player {
+            // A disconnected player is recovered through the normal exit event.
+            let _ = player.set_meter(enabled);
+        }
+    }
+
+    fn emit_position(&self) {
+        let bands = self
+            .player
+            .as_ref()
+            .map_or([0.; 5], |player| player.bands(self.position));
+        self.emit(Event::Position(self.position, bands));
+    }
+
     pub(super) fn prefetch(&mut self) -> Result<()> {
         if self.player.is_none() || self.queue.current.is_none() {
             return Ok(());
@@ -101,10 +131,16 @@ impl State {
             .or_else(|| self.queue.upcoming().next());
         let key = next.map(|i| i.key);
         if key != self.prefetched {
-            let url = next.map(|i| self.client()?.stream(&i.id)).transpose()?;
+            let (url, source) = if let Some(i) = next {
+                let (url, source) = self.stream(&i.id, false)?;
+                (Some(url), source)
+            } else {
+                (None, None)
+            };
             if let Some(p) = &mut self.player {
                 p.prefetch(url.as_deref())?
             }
+            self.next_source = source;
             self.prefetched = key;
         }
         Ok(())
@@ -139,13 +175,20 @@ impl State {
     }
     fn play(&mut self, paused: bool) -> Result<()> {
         self.prefetched = None;
+        self.source = None;
+        self.next_source = None;
+        if let Some(player) = &mut self.player {
+            player.set_meter(false)?;
+        }
+        self.emit_position();
         let Some(current) = &self.queue.current else {
             self.player = None;
             self.playing = false;
             self.buffering = false;
             return Ok(());
         };
-        let url = self.client()?.stream(&current.id)?;
+        let (url, source) = self.stream(&current.id, true)?;
+        self.source = source;
         if self.player.is_none() {
             self.session += 1;
             let tx = self.tx.clone();
@@ -176,6 +219,11 @@ impl State {
     /// Retry this same occurrence once, including its seek position and pause
     /// state. Duplicate end-file / exit events are filtered by session.
     fn recover(&mut self, stream_error: bool) -> Result<()> {
+        if stream_error && let Some(source) = &self.source {
+            source.invalidate();
+        }
+        self.source = None;
+        self.next_source = None;
         self.player = None;
         self.session += 1;
         let failed_twice = self.attempt.retried;
@@ -217,10 +265,18 @@ impl State {
         match u {
             Update::Position(pos) => {
                 self.position = pos;
+                if self.playing
+                    && pos > 0.
+                    && let Some(source) = &self.source
+                {
+                    source.listen();
+                }
+                self.emit_position();
                 if self.last_save.elapsed() > Duration::from_secs(3) {
                     self.db.save("position", &pos)?;
                     self.last_save = Instant::now();
                 }
+                return Ok(());
             }
             Update::Pause(p) => self.playing = !p && self.queue.current.is_some(),
             Update::Loaded => {
@@ -233,6 +289,8 @@ impl State {
             Update::Buffering(value) => self.buffering = value,
             Update::Ended => {
                 if !self.queue.advance() {
+                    self.source = None;
+                    self.next_source = None;
                     self.player = None;
                     self.playing = false;
                     self.buffering = false;
@@ -245,10 +303,13 @@ impl State {
                 self.position = 0.;
                 let next = self.queue.current.as_ref().map(|o| o.key);
                 if next.is_some() && next == self.prefetched.take() {
+                    self.source = self.next_source.take();
+                    self.buffering = true;
+                    self.sync_meter();
+                    self.emit_position();
                     self.playing = true;
                     self.attempt.retried = false;
                     self.recovering = false;
-                    self.buffering = true;
                     self.prefetch()?;
                 } else {
                     self.begin(false)?
@@ -259,6 +320,7 @@ impl State {
             Update::Exited | Update::Error => return self.recover(matches!(u, Update::Error)),
             _ => (),
         }
+        self.sync_meter();
         self.emit(Event::Player(u));
         Ok(())
     }
@@ -281,11 +343,15 @@ impl State {
                 } else if let Some(p) = &mut self.player {
                     p.pause(self.playing)?;
                     self.playing = !self.playing;
+                    self.sync_meter();
                     self.emit(Event::Player(Update::Pause(!self.playing)));
                     return Ok(());
                 } else {
                     self.attempt = Default::default();
                     self.begin(false)?;
+                    // A first play attempted during engine discovery can leave
+                    // a selected occurrence that has never been saved.
+                    self.persist()?;
                     return self.transport();
                 }
             }
@@ -330,7 +396,7 @@ impl State {
                 self.position = seconds;
                 self.db.save("position", &seconds)?;
                 self.last_save = Instant::now();
-                self.emit(Event::Player(Update::Position(seconds)));
+                self.emit_position();
                 return Ok(());
             }
             Volume(n, muted) => {
@@ -425,6 +491,23 @@ mod tests {
         a.retried = true;
         a.loaded();
         assert!(!a.failed_early() && !a.backward && a.retried);
+    }
+
+    #[test]
+    #[ignore = "requires mpv"]
+    fn retry_after_discovery_saves_the_selected_track() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut s, _events) = state(dir.path())?;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}", listener.local_addr()?);
+        s.client = Some(Client::new(Credentials::new(&url, "fixture", "fixture")?)?);
+        s.prefs.audio_device = "null".into();
+        s.queue.start(vec!["selected".into()], Some(0));
+        assert!(s.control(Control::Toggle).is_err());
+        s.engine = Some(engine::discover("", "")?);
+        s.control(Control::Toggle)?;
+        assert_eq!(s.db.load_queue()?.current, s.queue.current);
+        Ok(())
     }
 
     #[test]

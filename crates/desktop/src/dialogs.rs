@@ -11,6 +11,7 @@ pub enum Dialog {
     Playback,
     Sync,
     Audio,
+    Cache,
     About,
     Setup,
     Create,
@@ -82,7 +83,7 @@ impl<I> Model<I> {
                 self.dialog = Some(Settings);
                 self.form = Form::default()
             }
-            A::PlaybackSettings | A::About | A::SyncSettings | A::AudioDevice => {
+            A::PlaybackSettings | A::About | A::SyncSettings | A::AudioDevice | A::AudioCache => {
                 self.form = Form::default();
                 self.dialog = Some(match a {
                     A::SyncSettings => {
@@ -97,6 +98,12 @@ impl<I> Model<I> {
                             (minutes / SYNC_UNITS[unit].1).to_string(),
                         ));
                         Sync
+                    }
+                    A::AudioCache => {
+                        self.form
+                            .fields
+                            .push(("Maximum size (MB)", self.prefs.audio_cache_mb.to_string()));
+                        Cache
                     }
                     A::AudioDevice => {
                         self.form
@@ -187,6 +194,18 @@ impl<I> Model<I> {
                 }
             }
             A::Submit => match self.dialog {
+                Some(Cache) => {
+                    let Ok(limit) = self.form.fields[0].1.trim().parse::<u32>() else {
+                        self.error =
+                            "Enter a whole number of megabytes, or 0 to turn off caching.".into();
+                        return;
+                    };
+                    self.error.clear();
+                    self.prefs.audio_cache_mb = limit;
+                    self.save_preferences();
+                    self.form = Form::default();
+                    self.dialog = None;
+                }
                 Some(Sync | Audio) => {
                     if self.dialog == Some(Sync) {
                         if !self.save_interval() {

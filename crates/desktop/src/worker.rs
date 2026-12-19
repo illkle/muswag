@@ -47,6 +47,7 @@ pub struct Transport {
 pub enum Event {
     Engine(Option<Result<engine::Engine>>),
     EnginePath(String),
+    MeterAvailable(bool),
     Installers(engine::Installers),
     SyncedAt(u64),
     Preferences(Preferences),
@@ -68,6 +69,7 @@ pub enum Event {
     AlbumArt(std::collections::HashMap<String, String>),
     Image(Art, Option<image::RgbaImage>),
     Player(Update),
+    Position(f64, [f32; 5]),
     Unplayable(String, bool),
     ClearUnplayable,
     Error(String),
@@ -126,6 +128,8 @@ pub enum Request {
     Saved(String, Result<Option<String>>),
     FlushEdits,
     Playback(u64, u64, Update),
+    Meter(bool),
+    MeterReady(u64),
     Shutdown,
 }
 pub struct Worker {
@@ -190,7 +194,13 @@ fn run(events: Sender<Event>, tx: Sender<Request>, work: Receiver<Request>) -> R
         .context("Muswag is already running with this library")?;
     let images = covers::start(root.join("covers"), events.clone());
     let mut state = State::new(db, events, tx, images);
+    state.audio = audio::AudioCache::open(&root).ok();
     state.restore()?;
+    if state.audio.is_none() {
+        state.emit(Event::Error(
+            "Audio cache unavailable. Streaming directly from the server.".into(),
+        ));
+    }
     state.handle(Request::Discover(None))?;
     state.flush_edits()?;
     let timer = state.tx.downgrade();
@@ -231,6 +241,11 @@ struct State {
     engine: Option<engine::Engine>,
     probe: u64,
     player: Option<Player>,
+    meter_visible: bool,
+    meter_ready: bool,
+    audio: Option<audio::AudioCache>,
+    source: Option<audio::Source>,
+    next_source: Option<audio::Source>,
     prefetched: Option<u64>,
     manual_keys: Arc<[u64]>,
     buffering: bool,
@@ -270,6 +285,11 @@ impl State {
             engine: None,
             probe: 0,
             player: None,
+            meter_visible: false,
+            meter_ready: false,
+            audio: None,
+            source: None,
+            next_source: None,
             prefetched: None,
             manual_keys: Arc::default(),
             buffering: false,
@@ -297,9 +317,23 @@ impl State {
     fn client(&self) -> Result<Client> {
         self.client.clone().context("Please sign in")
     }
+    fn resize_cache(&self, mb: u32) {
+        let bytes = if self.client.is_some() {
+            u64::from(mb) * 1_000_000
+        } else {
+            0
+        };
+        if let Some(cache) = &self.audio
+            && cache.resize(bytes).is_err()
+        {
+            self.emit(Event::Error("Could not resize the audio cache".into()));
+        }
+    }
     fn restore(&mut self) -> Result<()> {
         self.writes = Default::default();
         self.player = None;
+        self.source = None;
+        self.next_source = None;
         self.prefetched = None;
         self.buffering = false;
         self.recovering = false;
@@ -314,6 +348,7 @@ impl State {
         }
         self.last_sync = self.db.load("synced_at")?;
         self.emit(Event::SyncedAt(self.last_sync));
+        self.resize_cache(prefs.audio_cache_mb);
         self.prefs = prefs.clone();
         self.emit(Event::Preferences(prefs));
         self.queue = self.db.load_queue()?;
@@ -448,7 +483,12 @@ impl State {
                     if result.is_err() {
                         let _ = events.try_send(Event::Installers(engine::Installers::detect()));
                     }
-                    let _ = tx.try_send(Request::Discovered(id, choice, result));
+                    let candidate = result.as_ref().ok().cloned();
+                    if tx.try_send(Request::Discovered(id, choice, result)).is_ok()
+                        && candidate.is_some_and(|engine| engine.supports_meter())
+                    {
+                        let _ = tx.try_send(Request::MeterReady(id));
+                    }
                 });
             }
             Request::Discovered(id, choice, result) => {
@@ -488,7 +528,10 @@ impl State {
                         self.emit(Event::EnginePath(self.prefs.mpv_path.clone()));
                     }
                 }
+                self.meter_ready = false;
+                self.sync_meter();
                 self.emit(Event::Engine(Some(result)));
+                self.emit(Event::MeterAvailable(false));
                 if path_changed {
                     self.restart_player()?;
                 }
@@ -522,6 +565,9 @@ impl State {
                 p.setup_done |= self.prefs.setup_done;
                 let reset = self.prefs.audio_device != p.audio_device;
                 self.db.save("preferences", &p)?;
+                if self.prefs.audio_cache_mb != p.audio_cache_mb {
+                    self.resize_cache(p.audio_cache_mb);
+                }
                 self.prefs = p;
                 if reset {
                     self.restart_player()?;
@@ -674,6 +720,15 @@ impl State {
             Request::Page(g, v, start) => {
                 let page = self.page(&v, start)?;
                 self.emit(Event::Page(g, start, Box::new(page)));
+            }
+            Request::MeterReady(id) if id == self.probe && self.engine.is_some() => {
+                self.meter_ready = true;
+                self.emit(Event::MeterAvailable(true));
+                self.sync_meter();
+            }
+            Request::Meter(visible) => {
+                self.meter_visible = visible;
+                self.sync_meter();
             }
             Request::Control(c) => self.control(c)?,
             Request::ManualPage(keys, start) if Arc::ptr_eq(&keys, &self.manual_keys) => {
@@ -1121,10 +1176,7 @@ mod tests {
         let (mut s, events) = state(dir.path())?;
         s.queue.start(vec!["track".into()], Some(0));
         s.control(Control::Seek(7.5))?;
-        assert!(matches!(
-            events.try_recv(),
-            Ok(Event::Player(Update::Position(7.5)))
-        ));
+        assert!(matches!(events.try_recv(), Ok(Event::Position(7.5, _))));
         assert_eq!(s.db.load::<f64>("position")?, 7.5);
         assert!(s.db.load::<Option<Queue>>("queue")?.is_none());
         Ok(())

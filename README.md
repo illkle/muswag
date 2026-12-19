@@ -34,6 +34,16 @@ Finish syncing pending edits in the old app before switching. Local playlist edi
 
 For an isolated development profile, set `MUSWAG_HOME` to a new directory. This disables automatic login import unless `MUSWAG_IMPORT_DB` also points to a source database. A separate local profile still uses the real server. Playlist edits affect that account.
 
+## Audio cache and visualizer
+
+Open the server menu and choose **Playback engine → Audio cache → Change**. The default limit is 1 GB (1,000 MB). Enter 0 to clear the files and disable disk caching. Changes apply immediately. Signing out clears cached audio.
+
+A local loopback stream saves the bytes requested by mpv. Completed tracks can replay and seek offline. The native profile keeps recordings under `audio/`. The budget includes complete files and in-progress downloads. The separate `audio.sqlite` index stores opaque track keys, sizes and listen order. Startup removes abandoned downloads, files without an index entry and entries with missing or truncated audio. Eviction uses the least recent listen first. Prefetching a track does not count as a listen. Audio is stored in its original format without encryption.
+
+The five bars follow the playing track from bass to treble. An mpv audio filter measures levels during playback, including Opus and cached recordings. The filter also works with disk caching disabled. Muswag removes it when the window loses focus or is hidden, the playing row scrolls away, playback pauses or stalls, or reduced motion is enabled. Builds of mpv without the required filters use the static playing icon. No analysis data is saved.
+
+See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-live.md).
+
 ## Controls
 
 - Click Title, Artist or Album to sort. Type in Songs to jump to a prefix. Double-click a track, click its play icon or press Enter to play. Space pauses or resumes.

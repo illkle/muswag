@@ -17,6 +17,13 @@ pub struct Engine {
     pub source: &'static str,
 }
 
+impl Engine {
+    /// Run separately from discovery so this optional check never delays playback.
+    pub fn supports_meter(&self) -> bool {
+        crate::player::meter::supported(&self.path)
+    }
+}
+
 fn version(output: &str) -> Result<String> {
     let v = output
         .lines()
@@ -37,7 +44,7 @@ fn version(output: &str) -> Result<String> {
     Ok(v.to_owned())
 }
 
-fn output(mut cmd: Command) -> Result<String> {
+pub(crate) fn output(mut cmd: Command) -> Result<String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
