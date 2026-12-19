@@ -14,7 +14,7 @@ On macOS with mpv 0.42.0 and FFmpeg 9.1, the five test tones peaked in their exp
 
 mpv decodes ahead of the audio clock. On null audio output the median lead was about 320 ms. Muswag keeps up to 64 timestamped frames, interpolates at `time-pos` and expires missing readings after 100 ms. A separate reader drains stdout independently of the UI and private IPC. Playback changes and seeks reset the timeline. No spectrum files are written.
 
-Engine discovery tests the filter with a short 900 Hz tone on the null output. If the probe fails, playback remains available with a static icon. The desktop attaches the filter only for an active, visible playing row with its shader ready. It removes the filter on focus loss, window hiding, scrolling away, pause, buffering or reduced motion. On resume the bars wait for the first new samples to reach the playback clock.
+Engine discovery tests the filter with a short 900 Hz tone on the null output. If the probe fails, playback remains available with a static icon. The desktop attaches the filter for the visible playing row when its shader is ready. Rune suspends drawing when the window is hidden or the OS reports it as fully covered. Muswag then detaches the filter, as it does on scrolling away, pause, buffering or reduced motion. A change of focus alone leaves both running. On resume the bars wait for the first new samples to reach the playback clock.
 
 ## Reproduce
 

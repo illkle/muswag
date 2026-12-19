@@ -49,7 +49,6 @@ enum DropTarget {
 
 struct Music {
     icons: Icons<Pixels>,
-    focused: bool,
     visible: bool,
     waves: RefCell<HashMap<usize, bool>>,
     meter: Cell<bool>,
@@ -146,7 +145,6 @@ impl Music {
             search: TextEdit::new(""),
             seeking: None,
             icons: Icons::new(make),
-            focused: true,
             visible: true,
             waves: RefCell::default(),
             meter: Cell::new(false),
@@ -495,13 +493,6 @@ impl Music {
         }
     }
 
-    fn focus(&mut self, focused: bool, _: &mut Tx) {
-        self.focused = focused;
-        if !focused {
-            self.set_meter(false);
-        }
-    }
-
     fn view(&self, cx: &mut Cx<Self>) -> El {
         theme::update(self.m.prefs.theme, cx.system_dark());
         let (width, h) = cx.window_size();
@@ -516,9 +507,7 @@ impl Music {
         self.queue_left.set(NAV + l.main);
         let albums = m.view == View::Albums;
         let mut library = col().key("library").w(l.main).scroll_bar_hover("viewport");
-        let animate_track = self.visible
-            && self.focused
-            && m.meter_available
+        let animate_track = m.meter_available
             && m.playing
             && !m.buffering
             && !m.recovering
@@ -541,7 +530,9 @@ impl Music {
                 !*laid_out
             }
         });
-        self.set_meter(animate_track && showing);
+        // Rune suspends drawing covered windows. Keep the shader mounted and
+        // use window visibility only to suspend the separate mpv filter.
+        self.set_meter(self.visible && animate_track && showing);
         let version = (
             animate_track,
             self.revision,
@@ -777,7 +768,6 @@ fn main() {
     let handle = app.handle();
     app.init(move || Music::new(handle))
         .on_visibility(Music::visibility)
-        .on_focus(Music::focus)
         .on_key_capture(Music::key)
         .on_quit(Music::install_on_quit)
         .run();

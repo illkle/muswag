@@ -40,7 +40,7 @@ Open the server menu and choose **Playback engine → Audio cache → Change**. 
 
 A local loopback stream saves the bytes requested by mpv. Completed tracks can replay and seek offline. The native profile keeps recordings under `audio/`. The budget includes complete files and in-progress downloads. The separate `audio.sqlite` index stores opaque track keys, sizes and listen order. Startup removes abandoned downloads, files without an index entry and entries with missing or truncated audio. Eviction uses the least recent listen first. Prefetching a track does not count as a listen. Audio is stored in its original format without encryption.
 
-The five bars follow the playing track from bass to treble. An mpv audio filter measures levels during playback, including Opus and cached recordings. The filter also works with disk caching disabled. Muswag removes it when the window loses focus or is hidden, the playing row scrolls away, playback pauses or stalls, or reduced motion is enabled. Builds of mpv without the required filters use the static playing icon. No analysis data is saved.
+The five bars follow the playing track from bass to treble. An mpv audio filter measures levels during playback, including Opus and cached recordings. The filter also works with disk caching disabled. The visualizer keeps running when another window has focus. Muswag removes the filter when Rune reports the window as hidden or fully covered, the playing row scrolls away, playback pauses or stalls, or reduced motion is enabled. Builds of mpv without the required filters use the static playing icon. No analysis data is saved.
 
 See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-live.md).
 

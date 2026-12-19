@@ -29,7 +29,6 @@ fn scene_size(size: (f32, f32)) -> Runtime<Music> {
             Music::from_model(Model::scene_fixture(rows), handle)
         })
         .on_visibility(Music::visibility)
-        .on_focus(Music::focus)
         .on_key_capture(Music::key)
         .headless_runtime(size, Env::default());
     rt.update(|s, tx| s.scroll(tx));
@@ -512,26 +511,35 @@ fn playing_shader_only_runs_for_visible_playback() {
     assert!(rt.presented(wave).is_some());
     assert!(rt.presented("playing-wave-1").is_none());
     assert!(rt.state.meter.get());
+    rt.window_focus(true);
+    rt.window_focus(false);
+    draw(&mut rt);
+    assert!(rt.state.meter.get());
+    assert!(rt.presented(wave).is_some());
+    assert!(rt.animating());
+    // The host may stop drawing entirely when covered. The filter must
+    // stop immediately, then resume even if another window still has focus.
     rt.set_live_visible(false);
     assert!(!rt.state.meter.get());
+    rt.update(|s, tx| s.events(vec![Event::Position(0.5, [1.; 5])], tx));
+    draw(&mut rt);
+    assert!(!rt.state.meter.get());
+    assert_eq!(rt.state.bands.get(), [0.; 4]);
+    assert!(rt.presented(wave).is_some());
     rt.set_live_visible(true);
     draw(&mut rt);
     assert!(rt.state.meter.get());
-    rt.window_focus(true);
-    rt.window_focus(false);
-    assert!(!rt.state.meter.get());
-    draw(&mut rt);
-    assert!(rt.presented(wave).is_none());
-    rt.window_focus(true);
-    draw(&mut rt);
-    assert!(rt.state.meter.get());
+    assert!(rt.presented(wave).is_some());
     assert!(rt.animating());
     let revision = rt.state.revision;
     rt.update(|s, tx| s.events(vec![Event::Position(1., [0.1, 0.2, 0.3, 0.4, 0.5])], tx));
     assert_eq!(rt.state.bands.get(), [0.1, 0.2, 0.3, 0.4]);
     assert_eq!(rt.state.treble.get(), 0.5);
-    assert_eq!(revision, rt.state.revision);
+    rt.window_focus(true);
     draw(&mut rt);
+    assert!(rt.state.meter.get());
+    assert_eq!(rt.state.treble.get(), 0.5);
+    assert_eq!(revision, rt.state.revision);
     let frames = rt.state.m.rendered_frames();
     for _ in 0..10 {
         rt.frame(1. / 60.);
