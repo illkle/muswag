@@ -1,7 +1,7 @@
 use crate::{Action as A, Icon::*, *};
 
 impl<I> Model<I> {
-    pub fn nav_items(&self) -> [(Icon, &'static str, bool, A); 4] {
+    pub fn nav_items(&self) -> [(Icon, &'static str, bool, A); 3] {
         let albums = self.view == View::Albums;
         let artists = matches!(self.view, View::Artists | View::Discography { .. });
         let songs = matches!(self.view, View::Songs(_));
@@ -27,12 +27,6 @@ impl<I> Model<I> {
                 "Songs",
                 songs,
                 A::Open(View::songs()),
-            ),
-            (
-                Waveform,
-                "Visualizers",
-                self.view == View::Visualizers,
-                A::Open(View::Visualizers),
             ),
         ]
     }

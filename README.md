@@ -42,23 +42,13 @@ Open the server menu and choose **Playback engine → Audio cache → Change**. 
 
 A local loopback stream saves the bytes requested by mpv. Completed tracks can replay and seek offline. The native profile keeps recordings under `audio/`. The budget includes complete files and in-progress downloads. The separate `audio.sqlite` index stores opaque track keys, sizes and listen order. Startup removes abandoned downloads, files without an index entry and entries with missing or truncated audio. Eviction uses the least recent listen first. Prefetching a track does not count as a listen. Audio is stored in its original format without encryption.
 
-The playing row shows a soft gradient with three slowly orbiting areas of colour. Bass, mids and treble brighten and expand them independently. Dots move outward from the centre during playback.
+The playing row shows a soft gradient with three slowly orbiting areas of colour. Bass, mids and treble brighten and expand them independently. A ring of twelve dots expands and contracts to the beat. On pause, the dots form two vertical bars and the gradient dims and stops moving.
 
-During buffering, a highlight circles the dots and the gradient moves without reacting to audio. The brighter part fills from left to right with the fraction downloaded when the length is known. When playback stalls, mpv reports the buffer fill needed to resume. If neither source has a measurement, only the dim background moves.
+During buffering, a highlight circles the dots and the gradient moves without reacting to audio. The brighter part fills from left to right with the fraction downloaded when the length is known. When playback stalls, mpv reports the buffer fill needed to resume. If neither source has a measurement, only the dim background moves until the audio starts. The full sweep takes at least 300 ms, even on cache hits, without delaying playback.
 
 The shared artwork cache supplies cover pixels for Material Color Utilities’ Celebi quantizer and Score ranking. A background worker keeps the ranked colours and tonal accents in memory by server session and cover ID. Missing, loading and monochrome covers use neutral greys.
 
 An mpv audio filter measures five frequency bands during playback, including Opus and cached recordings. The filter also works with disk caching disabled. The visualizer keeps running when another window has focus. Muswag removes the filter when Rune reports the window as hidden or fully covered, the playing row scrolls away, playback pauses or stalls, or reduced motion is enabled. Builds of mpv without the required filters retain the idle animation. Reduced motion uses a static ring of dots. No analysis data is saved.
-
-Open **Visualizers** in the sidebar. **Glow** is the default for track lists. Adjust its response, brightness, spread, decay, drift speed, dot speed and smoothing for this session. **Live** follows the current track. **Demo** simulates a beat and **No signal** lets the effect settle. Neither changes playback. On a wave preview, enable **Use in library** to try that design in track lists. Track lists always use live playback and the full frequency range. Click **In library** or select **Glow** to return to the gradient.
-
-**Liquid + Beats** combines sustained swells with short ripples. Set **Beat mix** to 0% for Liquid or 100% for Beats. **Silk** has three soft strands in cover colours, **Mist** diffuses them into a glow, and **Tide** fills the lower edge. The three previews share one motion simulation. Click a row to adjust its own blur, glow and brightness. **Reset** restores the mix and selected finish. **Enlarge** hides the track text for a closer look. Click a frequency band to isolate it in the lab and click it again to restore the full mix.
-
-**Classic** opens the earlier experiments. **Pulse** sends each attack from left to right with a fading tail. **Together** responds across the full width immediately. **Five waves** carries the five levels to the right, **Mirror** starts in the center, and **Bands** places bass on the left and treble on the right. The moving waves use a rolling 2.4 seconds of data in memory.
-
-**Standing** keeps the peaks in place. Each of the five lines changes height with its own frequency band and settles into a fixed shape in silence. **Accents** shifts the response from sustained levels toward sharp attacks.
-
-Adjust the sliders by dragging or using the arrow keys. **Smoothing** rounds off attacks, **Decay** controls the tail, and **Link bands** blends independent reactions into a shared pulse. Each style keeps its slider values until you quit. **Reset** restores the current style’s defaults. In Classic it also clears the isolated band.
 
 See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-live.md).
 

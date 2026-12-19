@@ -8,7 +8,7 @@ fn scene() -> Runtime<Music> {
 }
 fn scene_size(size: (f32, f32)) -> Runtime<Music> {
     let app = App::new(AppSpec {
-        poll: Some(Music::poll_visualizers),
+        poll: Some(Music::poll_indicator),
         ..AppSpec::new("Test", (WIDTH, HEIGHT), || unreachable!(), Music::view)
     });
     let app = commands::menus(app);
@@ -566,7 +566,7 @@ fn album_title_uses_the_space_of_an_unused_artist_column() {
 fn track_columns_and_credits_keep_stable_keys() {
     let mut rt = scene();
     rt.enable_key_warnings();
-    rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
+    rt.set_shader_status(&playing::SHADER, rune::ShaderStatus::Ready);
     let mut warnings = Vec::new();
     for (album, count, playing) in [
         (true, 1, 1),
@@ -663,8 +663,9 @@ fn playing_shader_only_runs_for_visible_playback() {
     });
     draw(&mut rt);
     assert!(rt.presented("play-status-0").is_some());
+    assert!(rt.presented("static-highlight-0").is_some());
     assert!(rt.presented(wave).is_none());
-    rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
+    rt.set_shader_status(&playing::SHADER, rune::ShaderStatus::Ready);
     draw(&mut rt);
     assert!(!rt.state.meter.get());
     // The animation is independent of mpv's optional analysis filter.
@@ -687,7 +688,7 @@ fn playing_shader_only_runs_for_visible_playback() {
     rt.update(|s, tx| s.events(vec![Event::Position(0.5, [1.; 5])], tx));
     draw(&mut rt);
     assert!(!rt.state.meter.get());
-    assert_eq!(rt.state.bands.get(), [0.; 4]);
+    assert!(rt.state.indicator.sample.get().is_none());
     assert!(rt.presented(wave).is_some());
     rt.set_live_visible(true);
     draw(&mut rt);
@@ -696,12 +697,12 @@ fn playing_shader_only_runs_for_visible_playback() {
     assert!(rt.animating());
     let revision = rt.state.revision;
     rt.update(|s, tx| s.events(vec![Event::Position(1., [0.1, 0.2, 0.3, 0.4, 0.5])], tx));
-    assert_eq!(rt.state.bands.get(), [0.1, 0.2, 0.3, 0.4]);
-    assert_eq!(rt.state.treble.get(), 0.5);
+    let sample = rt.state.indicator.sample.get();
+    assert_eq!(sample.unwrap().1, [0.1, 0.2, 0.3, 0.4, 0.5]);
     rt.window_focus(true);
     draw(&mut rt);
     assert!(rt.state.meter.get());
-    assert_eq!(rt.state.treble.get(), 0.5);
+    assert_eq!(rt.state.indicator.sample.get(), sample);
     assert_eq!(revision, rt.state.revision);
     let frames = rt.state.m.rendered_frames();
     for _ in 0..10 {
@@ -721,7 +722,8 @@ fn playing_shader_only_runs_for_visible_playback() {
     rt.set_system_reduced_motion(true);
     draw(&mut rt);
     assert!(!rt.state.meter.get());
-    assert!(rt.presented(wave).is_none());
+    assert!(rt.presented(wave).is_some());
+    assert!(!rt.state.indicator.running.get());
     rt.set_system_reduced_motion(false);
     draw(&mut rt);
     assert!(rt.presented(wave).is_some());
@@ -748,460 +750,150 @@ fn playing_shader_only_runs_for_visible_playback() {
         assert!(rt.animating());
         assert!(!rt.state.meter.get());
     }
-    for (event, visible) in [
+    for (event, meter) in [
         (Update::Buffering(false), true),
         (Update::Pause(true), false),
     ] {
         rt.update(|s, tx| s.events(vec![Event::Player(event)], tx));
         draw(&mut rt);
-        assert_eq!(rt.presented(wave).is_some(), visible);
-        assert_eq!(rt.state.meter.get(), visible);
+        assert!(rt.presented(wave).is_some());
+        assert_eq!(rt.state.meter.get(), meter);
         assert!(rt.presented("play-status-0").is_some());
     }
-}
-
-#[test]
-fn visualizers_share_playback_and_suspend_analysis() {
-    let mut rt = scene();
-    rt.update(|s, tx| {
-        s.m.now = s.m.item(0).cloned();
-        s.events(
-            vec![
-                Event::MeterAvailable(true),
-                Event::Player(Update::Pause(false)),
-            ],
-            tx,
-        );
-    });
-    draw(&mut rt);
-    rt.click("Visualizers");
-    draw(&mut rt);
-    assert_eq!(rt.state.m.view, View::Visualizers);
-    assert!(!rt.state.meter.get());
-    rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
-    draw(&mut rt);
-    assert!(rt.state.meter.get());
-    rt.update(|s, tx| s.events(vec![Event::Position(1., [0.8; 5])], tx));
-    draw(&mut rt);
-    assert_eq!(rt.state.bands.get(), [0.8; 4]);
-    assert!(rt.state.lab.sample_time.is_some());
-    rt.set_live_visible(false);
-    assert!(rt.state.lab.sample_time.is_none());
-    assert!(!rt.state.meter.get());
-    rt.set_live_visible(true);
-    draw(&mut rt);
-    assert!(rt.state.meter.get());
-    rt.click("viz-demo");
-    draw(&mut rt);
-    assert!(!rt.state.meter.get());
     assert!(rt.animating());
-    let frames = rt.state.m.rendered_frames();
-    for _ in 0..10 {
+    for _ in 0..40 {
         rt.frame(1. / 60.);
     }
-    assert_eq!(frames, rt.state.m.rendered_frames());
-    for i in 0..4 {
-        assert!(rt.presented(&format!("motion-{i}")).is_some());
-    }
-    rt.click("viz-silence");
-    draw(&mut rt);
-    assert!(!rt.state.meter.get());
-    rt.click("viz-live");
+    assert!(rt.presented(wave).is_some());
+    assert!(rt.state.indicator.paused());
+    assert!(!rt.animating());
+    rt.update(|s, tx| s.events(vec![Event::Player(Update::Pause(false))], tx));
     draw(&mut rt);
     assert!(rt.state.meter.get());
-    rt.window_focus(true);
-    rt.window_focus(false);
-    draw(&mut rt);
-    assert!(rt.state.meter.get());
-    rt.set_system_reduced_motion(true);
-    draw(&mut rt);
-    assert!(!rt.state.meter.get());
-    assert!(!rt.state.lab.motion.get());
-    rt.set_system_reduced_motion(false);
-    draw(&mut rt);
-    assert!(rt.state.meter.get());
-    key(&mut rt, Key::Escape, false, false);
-    assert!(matches!(rt.state.m.view, View::Songs(_)));
-    // The same prewarmed shader now drives the visible playing row.
-    assert!(rt.presented("playing-wave-0").is_some());
-    assert!(rt.state.meter.get());
-}
-
-#[test]
-fn drift_library_preview_uses_live_playback_only_while_visible() {
-    let mut rt = scene();
-    assert!(!rt.state.lab.waves_in_library());
-    rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
-    for button in ["Visualizers", "viz-demo", "drift-style-2", "drift-library"] {
-        rt.click(button);
-        draw(&mut rt);
-    }
-    assert!(rt.state.lab.waves_in_library());
-    assert!(!rt.state.meter.get());
-    rt.update(|s, tx| {
-        s.m = Model::scene_fixture(vec![Item {
-            id: "track".into(),
-            title: "Test track".into(),
-            ..Default::default()
-        }]);
-        s.m.now = s.m.item(0).cloned();
-        s.events(
-            vec![
-                Event::MeterAvailable(true),
-                Event::Player(Update::Pause(false)),
-            ],
-            tx,
-        );
-    });
-    draw(&mut rt);
-    assert!(rt.presented("playing-wave-0").is_some());
-    assert!(rt.state.meter.get());
-    rt.update(|s, tx| s.events(vec![Event::Position(1., [0.4; 5])], tx));
-    draw(&mut rt);
-    assert!(rt.state.lab.sample_time.is_some());
-    assert_eq!(rt.state.bands.get(), [0.4; 4]);
-    rt.set_live_visible(false);
-    assert!(!rt.state.meter.get());
-    assert!(rt.state.lab.sample_time.is_none());
-    rt.set_live_visible(true);
-    draw(&mut rt);
-    assert!(rt.state.meter.get());
-    rt.set_system_reduced_motion(true);
-    draw(&mut rt);
-    assert!(!rt.state.meter.get());
-    assert!(rt.presented("playing-wave-0").is_none());
-    rt.set_system_reduced_motion(false);
-    draw(&mut rt);
-    rt.click("Visualizers");
-    draw(&mut rt);
-    rt.click("drift-library");
-    draw(&mut rt);
-    assert!(!rt.state.lab.waves_in_library());
-}
-
-#[test]
-fn drift_controls_keep_per_mode_settings_and_reset() {
-    let mut rt = scene_size((900., 600.));
-    rt.update(|s, tx| s.act(A::ShowQueue, tx));
-    rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
-    draw(&mut rt);
-    for button in ["Visualizers", "viz-demo"] {
-        rt.click(button);
-        draw(&mut rt);
-    }
-    let has_text = |rt: &Runtime<Music>, text: &str| {
-        rt.elements()
-            .iter()
-            .any(|e| e.text.as_deref() == Some(text))
-    };
-    assert!(has_text(&rt, "Cover glow"));
-    rt.focus_by_role("slider", "Dot speed");
-    key(&mut rt, Key::End, false, false);
-    assert!(has_text(&rt, "2.0×"));
-    rt.click("drift-reset");
-    draw(&mut rt);
-    assert!(!has_text(&rt, "2.0×"));
-    rt.click("drift-style-0");
-    draw(&mut rt);
-    assert!(has_text(&rt, "Liquid + Beats"));
-    assert!(has_text(&rt, "Silk finish"));
-    rt.click("drift-style-1");
-    draw(&mut rt);
-    assert!(has_text(&rt, "Mist finish"));
-    rt.focus_by_role("slider", "Beat mix");
-    key(&mut rt, Key::End, false, false);
-    rt.focus_by_role("slider", "Blur");
-    key(&mut rt, Key::Home, false, false);
-    assert!(has_text(&rt, "0%"));
-    rt.click("drift-style-2");
-    draw(&mut rt);
-    assert!(has_text(&rt, "Tide finish"));
-    assert!(!has_text(&rt, "0%"));
-    assert!(!has_text(&rt, "25%"));
-    rt.click("drift-style-1");
-    draw(&mut rt);
-    assert!(has_text(&rt, "0%"));
-    rt.click("drift-reset");
-    draw(&mut rt);
-    assert!(has_text(&rt, "75%"));
-    assert!(has_text(&rt, "25%"));
-    rt.click("drift-switch");
-    draw(&mut rt);
-    for value in [
-        "50%", "1.8 s", "10%", "42%", "1.1×", "72%", "60 ms", "320 ms",
-    ] {
-        assert!(has_text(&rt, value), "missing preset value {value}");
-    }
-    let preview = rt.presented("drift-preview").unwrap().0;
-    rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., 1200.));
-    draw(&mut rt);
-    let [_, y, _, h] = rt.presented("drift-slider-8").unwrap().0;
-    assert!(y + h <= 600. - PLAYER, "last slider at {y}, height {h}");
-    assert_eq!(rt.presented("drift-preview").unwrap().0, preview);
-    rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., 0.));
-    draw(&mut rt);
-    let [x, y, w, h] = rt.presented("drift-slider-0").unwrap().0;
-    rt.pointer_down(x + 0.5 * w, y + h / 2.);
-    rt.pointer_move(x + 0.75 * w, y + h / 2.);
-    rt.pointer_up(x + 0.75 * w, y + h / 2.);
-    draw(&mut rt);
-    assert!(has_text(&rt, "150%"));
-    rt.focus_by_role("slider", "Response");
-    key(&mut rt, Key::Left, false, false);
-    assert!(has_text(&rt, "145%"));
-    rt.click("drift-mode-1");
-    draw(&mut rt);
-    assert!(has_text(&rt, "Cycle time"));
-    assert!(has_text(&rt, "100%"));
-    assert!(has_text(&rt, "50%"));
-    rt.click("drift-mode-0");
-    draw(&mut rt);
-    assert!(has_text(&rt, "145%"));
-    rt.click("drift-reset");
-    draw(&mut rt);
-    assert!(has_text(&rt, "50%"));
-    assert!(!has_text(&rt, "145%"));
-    rt.click("drift-mode-5");
-    draw(&mut rt);
-    assert!(has_text(&rt, "Accents"));
-    assert!(!has_text(&rt, "Travel time"));
-    rt.focus_by_role("slider", "Accents");
-    key(&mut rt, Key::End, false, false);
-    assert!(has_text(&rt, "100%"));
-    rt.click("drift-reset");
-    draw(&mut rt);
-    assert!(has_text(&rt, "60%"));
+    assert!(rt.animating());
+    rt.frame(1. / 60.);
+    assert!(!rt.state.indicator.paused());
 }
 
 #[test]
 #[ignore = "requires a GPU"]
-fn all_visualizers_animate_on_gpu() {
+fn playing_row_transitions_on_gpu() {
     use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
     let gpu = Gpu::headless();
     let dev = &gpu.device;
     let mut ren = Renderer::new(dev, OFFSCREEN_FORMAT);
-    ren.prewarm_shader(dev, &visualizers::SHADER);
+    ren.prewarm_shader(dev, &playing::SHADER);
     let target = Offscreen::new(dev, WIDTH as u32, HEIGHT as u32);
     let mut rt = scene();
-    rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
-    for button in ["Visualizers", "viz-demo", "drift-band-1"] {
-        rt.click(button);
-        draw(&mut rt);
-    }
-    for _ in 0..100 {
-        rt.frame(1. / 60.);
-        ren.render_runtime_to_offscreen(dev, &gpu.queue, &target, &mut rt);
-        if !ren.shader_status(dev, &visualizers::SHADER).is_pending() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(12));
-    }
-    let status = ren.shader_status(dev, &visualizers::SHADER);
-    assert!(status.is_ready(), "{status:?}");
-    let mut capture = |rt: &mut Runtime<Music>| {
-        for _ in 0..20 {
-            rt.frame(1. / 60.);
-        }
-        ren.render_runtime_to_offscreen(dev, &gpu.queue, &target, rt);
-        target.read(dev)
-    };
-    let changed = |[x, y, w, h]: [f32; 4], before: &[u8], after: &[u8]| {
-        (y as usize..(y + h) as usize).any(|line| {
-            let start = 4 * (line * WIDTH as usize + x as usize);
-            let area = start..start + 4 * w as usize;
-            before[area.clone()]
-                .iter()
-                .zip(&after[area])
-                .any(|(a, b)| a.abs_diff(*b) > 20)
-        })
-    };
-    let before = capture(&mut rt);
-    let after = capture(&mut rt);
-    for i in 0..4 {
-        let rect = rt.presented(&format!("motion-{i}")).unwrap().0;
-        assert_eq!(rect[3], ROW - 4.);
-        let [x, y, w, h] = rect;
-        assert!(
-            changed([x + 10., y, 24., h], &before, &after),
-            "Spinner {i}"
-        );
-        if i == 3 {
-            // With no cover even the highlighted spinner dots are achromatic.
-            for line in y as usize..(y + h) as usize {
-                let start = 4 * (line * WIDTH as usize + x as usize);
-                for px in after[start..start + 4 * w as usize]
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                {
-                    assert!(px[0].abs_diff(px[1]) <= 1 && px[1].abs_diff(px[2]) <= 1);
-                }
-            }
-            continue;
-        }
-        assert!(
-            changed([x + w * 0.4, y, w * 0.5, h], &before, &after),
-            "Finish {i} did not animate"
-        );
-    }
-
-    // Fix the pool centres so only the simulated beat can brighten the row.
-    rt.focus_by_role("slider", "Drift speed");
-    key(&mut rt, Key::Home, false, false);
-    rt.click("viz-silence");
-    draw(&mut rt);
-    for _ in 0..100 {
-        rt.frame(1. / 60.);
-    }
-    let idle = capture(&mut rt);
-    rt.click("drift-band-1");
-    rt.click("viz-demo");
-    draw(&mut rt);
-    let [x, y, w, h] = rt.presented("motion-3").unwrap().0;
-    let peak = capture(&mut rt);
-    assert!(changed([x + 48., y, w - 52., h], &idle, &peak), "Glow");
-
-    // Freeze orbit motion and compare different buffer levels on the GPU.
-    rt.click("viz-live");
-    draw(&mut rt);
+    rt.set_shader_status(&playing::SHADER, rune::ShaderStatus::Ready);
     rt.update(|s, tx| {
         s.m.now = s.m.item(0).cloned();
         s.events(
             vec![
+                Event::MeterAvailable(true),
                 Event::Player(Update::Pause(false)),
                 Event::Player(Update::Buffering(true)),
             ],
             tx,
         );
     });
-    let _ = capture(&mut rt);
-    let empty = capture(&mut rt);
-    let waiting = capture(&mut rt);
-    assert!(!changed([x + 48., y, w - 52., h], &empty, &waiting));
-    assert!(changed([x + 10., y, 24., h], &empty, &waiting));
+    for _ in 0..100 {
+        rt.frame(1. / 60.);
+        ren.render_runtime_to_offscreen(dev, &gpu.queue, &target, &mut rt);
+        if !ren.shader_status(dev, &playing::SHADER).is_pending() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(12));
+    }
+    let status = ren.shader_status(dev, &playing::SHADER);
+    assert!(status.is_ready(), "{status:?}");
+    let mut capture = |rt: &mut Runtime<Music>, frames| {
+        for _ in 0..frames {
+            rt.frame(1. / 60.);
+        }
+        ren.render_runtime_to_offscreen(dev, &gpu.queue, &target, rt);
+        target.read(dev)
+    };
+    let empty = capture(&mut rt, 24);
+    let [x, y, w, h] = rt.presented("playing-wave-0").unwrap().0;
+    let pixel = |frame: &[u8], dx: f32, dy: f32| {
+        let start = 4 * ((y + dy) as usize * WIDTH as usize + (x + dx) as usize);
+        let [r, g, b] = frame[start..start + 3] else {
+            unreachable!()
+        };
+        // Missing cover art must leave both the dots and the gradient neutral.
+        assert!(r.abs_diff(g) <= 1 && g.abs_diff(b) <= 1);
+        r
+    };
+    let strip = |frame: &[u8], center: f32| {
+        (-20..20)
+            .map(|dx| f32::from(pixel(frame, w * center + dx as f32, 3.)))
+            .sum::<f32>()
+            / 40.
+    };
+    let dots = |frame: &[u8]| {
+        let mut points = Vec::new();
+        for dy in -13..14 {
+            for dx in -13i32..14 {
+                if pixel(frame, 22. + dx as f32, h / 2. + dy as f32) > 160 {
+                    points.push((dx, dy));
+                }
+            }
+        }
+        assert!(!points.is_empty());
+        points
+    };
     rt.update(|s, tx| s.events(vec![Event::Player(Update::CacheFill(50))], tx));
-    let half = capture(&mut rt);
-    assert!(changed([x + w * 0.1, y, w * 0.3, h], &empty, &half));
-    assert!(!changed([x + w * 0.6, y, w * 0.3, h], &empty, &half));
+    let half = capture(&mut rt, 12);
+    assert_ne!(dots(&empty), dots(&half));
+    assert!(strip(&half, 0.2) > strip(&empty, 0.2) + 8.);
+    assert!((strip(&half, 0.8) - strip(&empty, 0.8)).abs() < 5.);
     rt.update(|s, tx| s.events(vec![Event::Player(Update::Buffering(false))], tx));
-    let _ = capture(&mut rt);
-    let full = capture(&mut rt);
-    assert!(changed([x + w * 0.6, y, w * 0.3, h], &half, &full));
+    let idle = capture(&mut rt, 32);
+    assert!(strip(&idle, 0.8) > strip(&half, 0.8) + 8.);
+    rt.update(|s, tx| s.events(vec![Event::Position(1., [1.; 5])], tx));
+    let hit = capture(&mut rt, 6);
+    let radius = |frame: &[u8]| {
+        let ring = dots(frame);
+        ring.iter()
+            .map(|&(x, y)| (x as f32).hypot(y as f32))
+            .sum::<f32>()
+            / ring.len() as f32
+    };
+    assert!(radius(&hit) > radius(&idle) + 2.);
+    assert!(strip(&hit, 0.2) > strip(&idle, 0.2));
+    rt.update(|s, tx| s.events(vec![Event::Player(Update::Pause(true))], tx));
+    let halfway = capture(&mut rt, 10);
+    let paused = capture(&mut rt, 24);
+    assert_ne!(dots(&halfway), dots(&hit));
+    assert_ne!(dots(&halfway), dots(&paused));
+    assert!(
+        dots(&paused)
+            .iter()
+            .all(|&(x, _)| (1..=5).contains(&x.abs()))
+    );
+    assert!((15.0..strip(&idle, 0.2)).contains(&strip(&paused, 0.2)));
+    let still = capture(&mut rt, 30);
+    assert_eq!(dots(&paused), dots(&still));
+    assert_eq!(strip(&paused, 0.2), strip(&still, 0.2));
+    rt.update(|s, tx| s.events(vec![Event::Player(Update::Pause(false))], tx));
+    let resumed = capture(&mut rt, 30);
+    assert_eq!(dots(&resumed), dots(&idle));
 
-    // Start the classic timeline after shader compilation so its variable
-    // duration cannot shift the wave phase in the travel test.
-    let mut rt = scene();
-    rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
-    rt.update(|s, _| s.m.now = s.m.item(0).cloned());
-    for button in ["Visualizers", "drift-switch", "viz-demo"] {
-        rt.click(button);
-        draw(&mut rt);
-    }
-    let rect = rt.presented("drift-preview").unwrap().0;
-    for mode in 0..6 {
-        rt.click(&format!("drift-mode-{mode}"));
-        draw(&mut rt);
-        let before = capture(&mut rt);
-        let after = capture(&mut rt);
-        assert!(
-            changed(rect, &before, &after),
-            "Drift {mode} did not animate"
-        );
-    }
-
-    // Isolate treble with no idle oscillation. The pixels changed by a
-    // single burst should move across the preview even as the input goes quiet.
-    for button in ["drift-mode-0", "drift-band-4", "viz-live"] {
-        rt.click(button);
-        draw(&mut rt);
-    }
-    rt.focus_by_role("slider", "Idle height");
-    key(&mut rt, Key::Home, false, false);
+    // A very fast load may begin and end before Rune renders a single frame.
     rt.update(|s, tx| {
         s.events(
             vec![
-                Event::MeterAvailable(true),
-                Event::Player(Update::Pause(false)),
+                Event::Player(Update::Buffering(true)),
+                Event::Player(Update::Buffering(false)),
             ],
             tx,
         )
     });
-    for _ in 0..210 {
-        rt.frame(1. / 60.);
-    }
-    assert!(rt.state.meter.get());
-    let idle = capture(&mut rt);
-    let center = |frame: &[u8]| {
-        let [x, y, w, h] = rect;
-        let mut sum = 0.;
-        let mut count = 0.;
-        for row in y as usize..(y + h) as usize {
-            for col in x as usize..(x + w) as usize {
-                let start = 4 * (row * WIDTH as usize + col);
-                if frame[start].abs_diff(idle[start]) > 25 {
-                    sum += (col as f32 - x) / w;
-                    count += 1.;
-                }
-            }
-        }
-        assert!(count > 50.);
-        sum / count
-    };
-    rt.update(|s, tx| s.events(vec![Event::Position(1., [0., 0., 0., 0., 1.])], tx));
-    let early = center(&capture(&mut rt));
-    for _ in 0..30 {
-        rt.frame(1. / 60.);
-    }
-    let late = center(&capture(&mut rt));
-    assert!(
-        early < 0.3 && late > early + 0.3,
-        "burst moved from {early} to {late}"
-    );
-
-    // Together links the five envelopes and bypasses the travel history.
-    // A bass-only hit must reach the far end of the isolated treble wave.
-    rt.click("drift-mode-1");
-    draw(&mut rt);
-    rt.focus_by_role("slider", "Idle height");
-    key(&mut rt, Key::Home, false, false);
-    for _ in 0..160 {
-        rt.frame(1. / 60.);
-    }
-    let idle = capture(&mut rt);
-    rt.update(|s, tx| s.events(vec![Event::Position(2., [1., 0., 0., 0., 0.])], tx));
-    draw(&mut rt);
-    ren.render_runtime_to_offscreen(dev, &gpu.queue, &target, &mut rt);
-    let hit = target.read(dev);
-    let [x, y, w, h] = rect;
-    for offset in [0., 0.75] {
-        assert!(changed([x + offset * w, y, w * 0.25, h], &idle, &hit));
-    }
-
-    // Standing has no clock-driven motion. With treble still isolated, a
-    // bass hit leaves the image unchanged and treble lifts it in place.
-    rt.click("drift-mode-5");
-    draw(&mut rt);
-    for _ in 0..40 {
-        rt.frame(0.1);
-    }
-    let mut snapshot = |rt: &mut Runtime<Music>| {
-        ren.render_runtime_to_offscreen(dev, &gpu.queue, &target, rt);
-        target.read(dev)
-    };
-    let idle = snapshot(&mut rt);
-    rt.update(|s, tx| s.events(vec![Event::Position(3., [1., 0., 0., 0., 0.])], tx));
-    for _ in 0..6 {
-        rt.frame(1. / 60.);
-    }
-    assert!(!changed(rect, &idle, &snapshot(&mut rt)));
-    rt.update(|s, tx| s.events(vec![Event::Position(3.1, [0., 0., 0., 0., 1.])], tx));
-    for _ in 0..6 {
-        rt.frame(1. / 60.);
-    }
-    let peak = snapshot(&mut rt);
-    assert!(changed(rect, &idle, &peak));
-    for _ in 0..40 {
-        rt.frame(0.1);
-    }
-    assert!(!changed(rect, &idle, &snapshot(&mut rt)));
+    let sweeping = capture(&mut rt, 9);
+    assert!(rt.state.m.playing && !rt.state.m.buffering);
+    assert!((strip(&sweeping, 0.2) - strip(&resumed, 0.2)).abs() < 5.);
+    assert!(strip(&sweeping, 0.8) < strip(&resumed, 0.8) - 8.);
+    let full = capture(&mut rt, 12);
+    assert!(strip(&full, 0.8) > strip(&sweeping, 0.8) + 8.);
 }

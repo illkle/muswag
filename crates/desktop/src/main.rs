@@ -7,6 +7,7 @@ mod navigation;
 mod palette;
 mod panel;
 mod player;
+mod playing;
 mod popovers;
 mod preferences;
 mod queue_panel;
@@ -14,7 +15,6 @@ mod queue_panel;
 mod scene_tests;
 mod sidebar;
 mod updates;
-mod visualizers;
 use drag::Source;
 use rune::TextEdit;
 use rune_kit_core::{ScrollBar, ScrollBarStyle};
@@ -52,12 +52,10 @@ enum DropTarget {
 struct Music {
     icons: Icons<Pixels>,
     visible: bool,
-    lab: visualizers::Lab,
+    indicator: playing::Indicator,
     palettes: RefCell<palette::Palettes>,
-    waves: RefCell<HashMap<usize, library::PlayingRow>>,
+    playing_rows: RefCell<HashMap<usize, bool>>,
     meter: Cell<bool>,
-    bands: rune::Live<[f32; 4]>,
-    treble: rune::Live<f32>,
     m: Model<Pixels>,
     dragging: Option<(String, [f32; 2])>,
     marker: Option<[f32; 3]>,
@@ -99,6 +97,7 @@ impl Music {
         tx.instant();
         let old = self.m.dialog;
         let previous_track = self.m.now.as_ref().map(|item| item.key);
+        let mut started_buffering = false;
         // A playback tick changes only the transport. Keep the cached list and its artwork priorities.
         if batch.iter().any(|e| {
             !matches!(
@@ -110,13 +109,9 @@ impl Music {
         }
         for event in batch {
             if self.meter.get()
-                && let Event::Position(_, [a, b, c, d, e]) = event
+                && let Event::Position(_, bands) = event
             {
-                if self.lab.motion.get() {
-                    self.lab.sample_time = Some(tx.clock());
-                }
-                self.bands.set([a, b, c, d]);
-                self.treble.set(e);
+                self.indicator.sample.set(Some((tx.clock(), bands)));
             }
             if let Event::Results(query, hits) = &event
                 && !hits.is_empty()
@@ -125,10 +120,15 @@ impl Music {
             {
                 tx.scroll_to_instant("matches", 0., 0.);
             }
+            let waiting = self.m.buffering || self.m.recovering;
             self.m.update(event, make);
+            started_buffering |= !waiting && (self.m.buffering || self.m.recovering);
         }
+        // A cache hit can start and finish loading in a single event batch.
         if previous_track != self.m.now.as_ref().map(|item| item.key) {
-            self.lab.track_changed(&self.m);
+            self.indicator.new_track(self.m.playing);
+        } else if started_buffering && self.m.playing {
+            self.indicator.start_buffering();
         }
         self.refresh_inputs(old, tx);
         self.scroll(tx);
@@ -154,12 +154,10 @@ impl Music {
             seeking: None,
             icons: Icons::new(make),
             visible: true,
-            lab: Default::default(),
+            indicator: Default::default(),
             palettes: Default::default(),
-            waves: RefCell::default(),
+            playing_rows: RefCell::default(),
             meter: Cell::new(false),
-            bands: rune::Live::new([0.; 4]),
-            treble: rune::Live::new(0.),
             dragging: None,
             marker: None,
             zoom: Cell::new(1.),
@@ -489,8 +487,7 @@ impl Music {
         if self.meter.replace(enabled) != enabled {
             self.m.set_meter_visible(enabled);
             if !enabled {
-                self.bands.set([0.; 4]);
-                self.treble.set(0.);
+                self.indicator.sample.set(None);
             }
         }
     }
@@ -499,7 +496,7 @@ impl Music {
         self.visible = visible;
         // A hidden window might never get another frame.
         if !visible {
-            self.lab.reset();
+            self.indicator.suspend(self.m.playing);
             self.set_meter(false);
         }
     }
@@ -518,46 +515,41 @@ impl Music {
         self.queue_left.set(NAV + l.main);
         let albums = m.view == View::Albums;
         let mut library = col().key("library").w(l.main).scroll_bar_hover("viewport");
-        let lab = m.view == View::Visualizers;
-        let animate_track = !lab
-            && m.playing
-            && !cx.is_reduced_motion()
-            && cx.is_shader_ready(&visualizers::SHADER);
+        let show_glow = m.now.is_some() && cx.is_shader_ready(&playing::SHADER);
+        let running =
+            show_glow && !cx.is_reduced_motion() && (m.playing || !self.indicator.paused());
+        self.indicator.running.set(running);
         // Virtual rows can unmount without a final on_visible(false). Watch
         // their keys too, including duplicate occurrences in playlists.
         let mut showing = false;
-        self.waves.borrow_mut().retain(|i, row| {
+        self.playing_rows.borrow_mut().retain(|i, laid_out| {
             let present = cx
                 .window_layout_with(&format!("playing-wave-{i}"), move |[_, y, _, height]| {
                     (TOP..h - PLAYER).contains(&(y + height / 2.))
                 });
             // The first layout read can resolve one commit after on_visible.
             if let Some(visible) = present {
-                row.laid_out = true;
+                *laid_out = true;
                 showing |= visible;
                 true
             } else {
-                !row.laid_out
+                !*laid_out
             }
         });
         // Rune suspends drawing covered windows. Keep the shader mounted and
         // use window visibility only to suspend the separate mpv filter.
-        let lab_shader = lab.then(|| cx.shader_status(&visualizers::SHADER));
-        let lab_motion = lab_shader == Some(rune::ShaderStatus::Ready) && !cx.is_reduced_motion();
-        self.lab.motion.set(lab_motion || animate_track);
-        let visible_motion = (lab_motion && self.lab.live_input()) || (animate_track && showing);
         self.set_meter(
             self.visible
-                && visible_motion
+                && running
+                && showing
                 && m.meter_available
                 && m.playing
                 && !m.buffering
                 && !m.recovering,
         );
         let version = (
-            lab_shader,
-            lab_motion,
-            animate_track,
+            show_glow,
+            running,
             self.revision,
             m.generation,
             l.main.to_bits(),
@@ -565,10 +557,8 @@ impl Music {
             theme::color(INK),
         );
         let content = rune::memo("library-content", version, || {
-            if let Some(status) = lab_shader {
-                self.visualizers(l, h, status)
-            } else if matches!(m.view, View::Discography { .. }) {
-                self.discography(l, animate_track)
+            if matches!(m.view, View::Discography { .. }) {
+                self.discography(l, show_glow)
             } else if matches!(m.view, View::Artist { .. }) {
                 self.artist_page(l)
             } else {
@@ -593,7 +583,7 @@ impl Music {
                             m.total + 2,
                             ROW,
                             |_: &Self, i| format!("row-{i}").into(),
-                            move |s, i| s.track(i, l, animate_track),
+                            move |s, i| s.track(i, l, show_glow),
                         )
                     }
                     .virtual_rows_version(m.generation);
@@ -806,13 +796,13 @@ fn click(key: impl Into<String>, a: A) -> El {
 }
 fn main() {
     let app = App::new(AppSpec {
-        poll: Some(Music::poll_visualizers),
+        poll: Some(Music::poll_indicator),
         min_size: Some((900., 600.)),
         ..AppSpec::new("muswag", (WIDTH, HEIGHT), || unreachable!(), Music::view)
     });
     let app = commands::menus(app);
     let handle = app.handle();
-    app.prewarm_shaders([visualizers::SHADER.clone()])
+    app.prewarm_shaders([playing::SHADER.clone()])
         .init(move || Music::new(handle))
         .on_visibility(Music::visibility)
         .on_key_capture(Music::key)

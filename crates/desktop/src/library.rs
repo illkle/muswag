@@ -1,13 +1,6 @@
 use super::*;
 
-// Virtual rows can be rebuilt without repeating their layout callbacks.
-// Retain the measured text bounds for as long as that row is visible.
-pub(super) struct PlayingRow {
-    pub(super) laid_out: bool,
-    mask: Option<visualizers::RowMask>,
-}
-
-// Match the animated spinner while the shader warms up or motion is disabled.
+// Match the animated spinner while the shader warms up or if it is unavailable.
 fn still_dots(mut slot: El) -> El {
     for i in 0..12 {
         let angle = std::f32::consts::TAU * i as f32 / 12.;
@@ -25,28 +18,27 @@ fn still_dots(mut slot: El) -> El {
 
 // Isolate only the decoration. Text, covers and pointer targets stay in the normal row.
 impl Music {
-    fn playing_layer(&self, i: usize, mask: Option<&visualizers::RowMask>) -> El {
-        let shader = self.lab.row_shader(mask, self.playing_palette());
-        let mask = mask.cloned();
-        el().key(format!("playing-wave-{i}"))
+    fn playing_layer(&self, i: usize, show_glow: bool) -> El {
+        let layer = el().absolute(0., 0.).w_full().h_full().radius(8.);
+        if !show_glow {
+            // Keep a neutral highlight while the shader warms up or if unavailable.
+            return layer
+                .key(format!("static-highlight-{i}"))
+                .fill(rgb(INK).alpha(if self.m.playing { 0.1 } else { 0.055 }));
+        }
+        let shader = self
+            .indicator
+            .shader(self.playing_palette(), self.m.playing);
+        layer
+            .key(format!("playing-wave-{i}"))
             .on_visible(move |s: &mut Music, on, tx| {
                 s.visible = tx.window_visible();
                 if on {
-                    s.waves.get_mut().insert(
-                        i,
-                        PlayingRow {
-                            laid_out: false,
-                            mask: mask.clone(),
-                        },
-                    );
+                    s.playing_rows.get_mut().insert(i, false);
                 } else {
-                    s.waves.get_mut().remove(&i);
+                    s.playing_rows.get_mut().remove(&i);
                 }
             })
-            .absolute(0., 0.)
-            .w_full()
-            .h_full()
-            .radius(8.)
             .fill(rgb(INK).alpha(0.1))
             .shader(shader)
     }
@@ -163,7 +155,7 @@ impl Music {
         )
     }
 
-    pub(super) fn discography(&self, l: Layout, animate: bool) -> El {
+    pub(super) fn discography(&self, l: Layout, show_glow: bool) -> El {
         let m = &self.m;
         let mut split = row().grow(1.).min_h(0.);
         if l.main >= 600. {
@@ -226,7 +218,7 @@ impl Music {
                 m.total,
                 ROW,
                 |_: &Self, i| format!("release-row-{i}").into(),
-                move |s, i| s.release_row(i, l, animate),
+                move |s, i| s.release_row(i, l, show_glow),
             )
             .virtual_row_heights(|s: &Self, i| {
                 if s.m.releases.contains_key(&i) {
@@ -256,7 +248,7 @@ impl Music {
                 .child(tracks.scroll_bar_styled(library_bar())),
         )
     }
-    fn release_row(&self, i: usize, l: Layout, animate: bool) -> El {
+    fn release_row(&self, i: usize, l: Layout, show_glow: bool) -> El {
         let mut tracks = col().key(format!("release-row-{i}")).w_full();
         if let Some(album) = self.m.releases.get(&i) {
             let play = primary(click(format!("release-{i}"), A::Activate(i)))
@@ -296,7 +288,7 @@ impl Music {
             );
         }
 
-        tracks.child(self.track(i, l, animate))
+        tracks.child(self.track(i, l, show_glow))
     }
     pub(super) fn heading(&self, l: Layout) -> El {
         let m = &self.m;
@@ -453,7 +445,7 @@ impl Music {
         .child(el().h(1.).fill(rgb(BORDER)))
         .pb(4.)
     }
-    pub(super) fn track(&self, i: usize, l: Layout, animate: bool) -> El {
+    pub(super) fn track(&self, i: usize, l: Layout, show_glow: bool) -> El {
         let outer = col().key(format!("row-{i}")).w_full().h(ROW).padding(2.);
         let Some(it) = self.m.item(i) else {
             return outer;
@@ -474,27 +466,8 @@ impl Music {
             .px(6.)
             .gap(12.)
             .radius(8.);
-        let mask = (playing && animate && self.lab.waves_in_library()).then(|| {
-            let column = if detail {
-                if self.m.show_credits && !it.hide_credit {
-                    62. + l.title
-                } else {
-                    0.
-                }
-            } else {
-                114. + l.title
-            };
-            let mut mask = self
-                .waves
-                .borrow()
-                .get(&i)
-                .and_then(|row| row.mask.clone())
-                .unwrap_or_else(|| visualizers::RowMask::new(column));
-            mask.column = column;
-            mask
-        });
-        if playing && animate {
-            song = song.child(self.playing_layer(i, mask.as_ref()));
+        if playing {
+            song = song.child(self.playing_layer(i, show_glow));
         }
         song = song.child(if playing {
             let status = if !self.m.playing {
@@ -509,7 +482,7 @@ impl Music {
                 .center()
                 .key(format!("play-status-{i}"))
                 .label(status);
-            if animate {
+            if show_glow {
                 slot
             } else if self.m.playing {
                 still_dots(slot)
@@ -537,42 +510,20 @@ impl Music {
                 )
         });
         if detail {
-            let title = if let Some(mask) = &mask {
-                mask.title(&it.title)
-            } else {
-                row_title(&it.title, playing)
-            };
-            song = song.child(title.key("track-title").w(l.title));
+            song = song.child(row_title(&it.title, playing).key("track-title").w(l.title));
             if self.m.show_credits {
                 let credits = if it.hide_credit {
                     el().key("empty-credits")
                 } else {
-                    let names = row_credits(it, 14., row_metadata(playing));
-                    if let Some(mask) = &mask {
-                        line().key("measured-credits").child(mask.credit(names))
-                    } else {
-                        names.key("track-credits")
-                    }
+                    row_credits(it, 14., row_metadata(playing)).key("track-credits")
                 };
                 song = song.child(credits.w(l.album));
             }
         } else {
-            let mut info = track_info(it, playing);
-            let mut album = link(&it.album, &it.album_id, false, 14., row_metadata(playing));
-            if let Some(mask) = &mask {
-                info = mask.info(info);
-                album = mask.credit(album);
-            }
+            let album = link(&it.album, &it.album_id, false, 14., row_metadata(playing));
             song = song
                 .child(self.art(it, 40.).key("track-art"))
-                .child(
-                    info.key(if mask.is_some() {
-                        "measured-info"
-                    } else {
-                        "track-info"
-                    })
-                    .w(l.title),
-                )
+                .child(track_info(it, playing).key("track-info").w(l.title))
                 .child(line().key("track-album").w(l.album).child(album))
         }
         if self.m.view != View::Artists {
