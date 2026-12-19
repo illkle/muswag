@@ -4,6 +4,7 @@ mod context_menu;
 mod drag;
 mod library;
 mod navigation;
+mod palette;
 mod panel;
 mod player;
 mod popovers;
@@ -52,6 +53,7 @@ struct Music {
     icons: Icons<Pixels>,
     visible: bool,
     lab: visualizers::Lab,
+    palettes: RefCell<palette::Palettes>,
     waves: RefCell<HashMap<usize, library::PlayingRow>>,
     meter: Cell<bool>,
     bands: rune::Live<[f32; 4]>,
@@ -125,7 +127,7 @@ impl Music {
             self.m.update(event, make);
         }
         if self.m.playing && !was_playing {
-            tx.prewarm_shader(self.playing_shader());
+            tx.prewarm_shader(&*visualizers::SHADER);
         }
         self.refresh_inputs(old, tx);
         self.scroll(tx);
@@ -152,6 +154,7 @@ impl Music {
             icons: Icons::new(make),
             visible: true,
             lab: Default::default(),
+            palettes: Default::default(),
             waves: RefCell::default(),
             meter: Cell::new(false),
             bands: rune::Live::new([0.; 4]),
@@ -521,7 +524,7 @@ impl Music {
             && !m.buffering
             && !m.recovering
             && !cx.is_reduced_motion()
-            && cx.is_shader_ready(self.playing_shader());
+            && cx.is_shader_ready(&visualizers::SHADER);
         // Virtual rows can unmount without a final on_visible(false). Watch
         // their keys too, including duplicate occurrences in playlists.
         let mut showing = false;
@@ -543,9 +546,7 @@ impl Music {
         // use window visibility only to suspend the separate mpv filter.
         let lab_shader = lab.then(|| cx.shader_status(&visualizers::SHADER));
         let lab_motion = lab_shader == Some(rune::ShaderStatus::Ready) && !cx.is_reduced_motion();
-        self.lab
-            .motion
-            .set(lab_motion || (animate_track && self.lab.use_in_library()));
+        self.lab.motion.set(lab_motion || animate_track);
         let lab_live = lab_motion && self.lab.wants_audio(m);
         self.set_meter(self.visible && (lab_live || (animate_track && showing)));
         let version = (
@@ -699,8 +700,20 @@ fn label(t: impl Into<String>, size: f32, c: u32) -> El {
 fn right(t: impl Into<String>, w: f32) -> El {
     line().w(w).justify_end().child(label(t, 12., DIM))
 }
-fn link(name: &str, id: &str, artist: bool, size: f32) -> El {
-    let entry = label(name, size, DIM).min_w(0.).shrink();
+fn row_title(name: &str, playing: bool) -> El {
+    weight(name, 14., INK, if playing { 550. } else { 400. })
+}
+fn row_metadata(playing: bool) -> u32 {
+    if playing { theme::ROW_TEXT } else { DIM }
+}
+fn row_time(time: &str, playing: bool) -> El {
+    line()
+        .w(48.)
+        .justify_end()
+        .child(label(time, 12., row_metadata(playing)))
+}
+fn link(name: &str, id: &str, artist: bool, size: f32, color: u32) -> El {
+    let entry = label(name, size, color).min_w(0.).shrink();
     if id.is_empty() {
         return entry;
     }
@@ -734,28 +747,31 @@ fn link(name: &str, id: &str, artist: bool, size: f32) -> El {
         .on_press(move |s: &mut Music, tx: &mut Tx| s.act(A::Open(target.clone()), tx))
 }
 fn credits(it: &Item, size: f32) -> El {
+    row_credits(it, size, DIM)
+}
+fn row_credits(it: &Item, size: f32, color: u32) -> El {
     let mut row = line().min_w(0.);
     if it.credits.is_empty() {
-        return row.child(link(&it.artist, &it.artist_id, true, size));
+        return row.child(link(&it.artist, &it.artist_id, true, size, color));
     }
     for (i, (id, name)) in it.credits.iter().enumerate() {
         if i != 0 {
-            row = row.child(label(", ", size, DIM))
+            row = row.child(label(", ", size, color))
         }
-        row = row.child(link(name, id, true, size))
+        row = row.child(link(name, id, true, size, color))
     }
     row
 }
 fn track_info(it: &Item, active: bool) -> El {
     col()
         .min_w(0.)
-        .child(label(&it.title, 14., if active { ACCENT } else { INK }))
-        .child(credits(it, 12.))
+        .child(row_title(&it.title, active))
+        .child(row_credits(it, 12., row_metadata(active)))
 }
 fn info(it: &Item, active: bool) -> El {
     col()
         .min_w(0.)
-        .child(label(&it.title, 14., if active { ACCENT } else { INK }))
+        .child(row_title(&it.title, active))
         .child(label(&it.artist, 12., DIM))
 }
 fn primary(node: El) -> El {

@@ -1,9 +1,4 @@
 use super::*;
-use rune::{ElementShader, ShaderSpec};
-use std::sync::LazyLock;
-
-pub(super) static PLAYING: LazyLock<ShaderSpec> =
-    LazyLock::new(|| ShaderSpec::new(include_str!("playing.wgsl")));
 
 // Virtual rows can be rebuilt without repeating their layout callbacks.
 // Retain the measured text bounds for as long as that row is visible.
@@ -12,27 +7,26 @@ pub(super) struct PlayingRow {
     mask: Option<visualizers::RowMask>,
 }
 
+// Match the animated spinner while the shader warms up or motion is disabled.
+fn still_dots(mut slot: El) -> El {
+    for i in 0..12 {
+        let angle = std::f32::consts::TAU * i as f32 / 12.;
+        let size = 2. + i as f32 / 8.;
+        let center = 16. - size * 0.5;
+        slot = slot.child(
+            el().absolute(center + 8. * angle.cos(), center + 8. * angle.sin())
+                .size(size, size)
+                .radius(size * 0.5)
+                .fill(rgb(INK).alpha(0.3 + i as f32 * 0.06)),
+        );
+    }
+    slot
+}
+
 // Isolate only the decoration. Text, covers and pointer targets stay in the normal row.
 impl Music {
-    pub(super) fn playing_shader(&self) -> &'static ShaderSpec {
-        if self.lab.use_in_library() {
-            &visualizers::SHADER
-        } else {
-            &PLAYING
-        }
-    }
-
     fn playing_layer(&self, i: usize, mask: Option<&visualizers::RowMask>) -> El {
-        let tint = rgb(ACCENT).alpha(0.10);
-        let shader = if let Some(mask) = mask {
-            self.lab.row_shader(mask)
-        } else {
-            ElementShader::new(&*PLAYING)
-                .uniform_color(tint)
-                .live_vec4(&self.bands)
-                .live_f32(&self.treble)
-                .with_clock()
-        };
+        let shader = self.lab.row_shader(mask, self.playing_palette());
         let mask = mask.cloned();
         el().key(format!("playing-wave-{i}"))
             .on_visible(move |s: &mut Music, on, tx| {
@@ -53,7 +47,7 @@ impl Music {
             .w_full()
             .h_full()
             .radius(8.)
-            .fill(tint)
+            .fill(rgb(INK).alpha(0.1))
             .shader(shader)
     }
 
@@ -466,7 +460,7 @@ impl Music {
             .px(6.)
             .gap(12.)
             .radius(8.);
-        let mask = (playing && animate && self.lab.use_in_library()).then(|| {
+        let mask = (playing && animate && self.lab.waves_in_library()).then(|| {
             let column = if detail {
                 if self.m.show_credits && !it.hide_credit {
                     62. + l.title
@@ -490,11 +484,11 @@ impl Music {
         }
         song = song.child(if playing {
             let (icon, status) = if self.m.recovering || self.m.buffering {
-                (ArrowsClockwise, "Buffering")
+                (Some(ArrowsClockwise), "Buffering")
             } else if self.m.playing {
-                (Waveform, "Playing")
+                (None, "Playing")
             } else {
-                (PauseFill, "Paused")
+                (Some(PauseFill), "Paused")
             };
             let slot = line()
                 .size(32., 32.)
@@ -503,13 +497,19 @@ impl Music {
                 .label(status);
             if animate {
                 slot
+            } else if let Some(icon) = icon {
+                slot.child(self.icon(icon, INK))
             } else {
-                slot.child(self.icon(icon, ACCENT))
+                still_dots(slot)
             }
         } else if it.unavailable || self.m.unplayable.contains(&it.id) {
-            line().w(32.).child(self.icon(WarningCircle, 0xffaaaa))
+            line()
+                .key(format!("row-number-{i}"))
+                .w(32.)
+                .child(self.icon(WarningCircle, 0xffaaaa))
         } else {
             line()
+                .key(format!("row-number-{i}"))
                 .w(32.)
                 .h(32.)
                 .child(label(number.to_string(), 12., DIM).group_opacity(1., 0.))
@@ -526,15 +526,19 @@ impl Music {
             let title = if let Some(mask) = &mask {
                 mask.title(&it.title)
             } else {
-                label(&it.title, 14., if playing { ACCENT } else { INK })
+                row_title(&it.title, playing)
             };
             song = song.child(title.w(l.title));
             if self.m.show_credits {
                 song = song.child(if !it.hide_credit {
                     if let Some(mask) = &mask {
-                        line().w(l.album).child(mask.credit(credits(it, 14.)))
+                        line().w(l.album).child(mask.credit(row_credits(
+                            it,
+                            14.,
+                            row_metadata(playing),
+                        )))
                     } else {
-                        credits(it, 14.).w(l.album)
+                        row_credits(it, 14., row_metadata(playing)).w(l.album)
                     }
                 } else {
                     el().w(l.album)
@@ -542,7 +546,7 @@ impl Music {
             }
         } else {
             let mut info = track_info(it, playing);
-            let mut album = link(&it.album, &it.album_id, false, 14.);
+            let mut album = link(&it.album, &it.album_id, false, 14., row_metadata(playing));
             if let Some(mask) = &mask {
                 info = mask.info(info);
                 album = mask.credit(album);
@@ -553,7 +557,7 @@ impl Music {
                 .child(line().w(l.album).child(album))
         }
         if self.m.view != View::Artists {
-            song = song.child(right(&it.time, 48.))
+            song = song.child(row_time(&it.time, playing))
         }
         let outer = outer
             .label(format!("{} by {}", it.title, it.artist))

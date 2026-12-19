@@ -151,7 +151,6 @@ pub(super) struct Motion {
     points: [Live<[f32; 4]>; GROUPS],
     tail: Live<[f32; 2]>,
     energy: Live<f32>,
-    meter: Live<f32>,
 }
 
 impl Default for Motion {
@@ -161,7 +160,6 @@ impl Default for Motion {
             points: std::array::from_fn(|_| Live::new([0.; 4])),
             tail: Live::new([0.; 2]),
             energy: Live::new(0.),
-            meter: Live::new(0.),
         }
     }
 }
@@ -174,7 +172,6 @@ impl Motion {
         }
         self.tail.set([0.; 2]);
         self.energy.set(0.);
-        self.meter.set(0.);
     }
 
     pub(super) fn advance(&mut self, dt: f32, input: [f32; 5], settings: [f32; 6]) {
@@ -185,9 +182,8 @@ impl Motion {
                 sim.beats.strike(hit);
             }
         }
-        let levels = std::array::from_fn(|i| sim.bands[i].level);
-        self.meter.set(pack(levels));
-        self.energy.set(levels.into_iter().fold(0., f32::max));
+        self.energy
+            .set(sim.bands.iter().map(|b| b.level).fold(0., f32::max));
         sim.time = (sim.time + dt) % (TAU * 10.);
 
         // Keep both models running at the endpoints so dragging the mix
@@ -223,14 +219,18 @@ impl Motion {
         &self,
         style: usize,
         finish: [f32; 3],
+        colors: palette::Palette,
         mask: Option<&RowMask>,
         motion: bool,
     ) -> ElementShader {
-        let [blur, glow, brightness] = finish.map(|v| v * 0.01);
+        // The three integer percentages fit one exact 24-bit slot.
+        let [blur, glow, brightness] = finish.map(|v| v as u32);
+        let packed = (blur << 16) | (glow << 8) | brightness;
+        let [a, b, c] = colors.accents.map(|v| v as f32);
         let mut shader = ElementShader::new(&*SHADER)
             .live_f32(&self.energy)
-            .uniform_f32(blur)
-            .uniform_vec2([glow, brightness]);
+            .uniform_f32(packed as f32)
+            .uniform_vec2([b, c]);
         shader = match mask {
             Some(m) => shader.live_f32(&m.title_end),
             None => shader.uniform_f32(-1.),
@@ -238,7 +238,7 @@ impl Motion {
         shader = shader
             .uniform_f32(if theme::color(BG) == BG { 0. } else { 1. })
             .uniform_f32(6. + style as f32)
-            .live_f32(&self.meter)
+            .uniform_f32(a)
             .clock(motion);
         // The last group has two heights. Use the two remaining slots
         // for the start and measured width of the artist/album column.
@@ -309,13 +309,15 @@ mod tests {
     fn mix_traces_both_models_and_the_library_ignores_solo() {
         let sample = |mix| {
             let mut lab = Lab::default();
+            lab.drift.library = true;
+            lab.drift.selected = 0;
             lab.drift.tuning[0] = mix;
             lab.drift.solo = Some(4);
             lab.advance(0., [0.; 5], true);
             for i in 1..=6 {
                 lab.advance(i as f64 * 0.01, [1., 0., 0., 0., 0.], true);
             }
-            assert!(lab.curves.meter.get() > 0.);
+            assert!(lab.curves.energy.get() > 0.);
             paths(&lab)
         };
         let liquid = sample(0.);

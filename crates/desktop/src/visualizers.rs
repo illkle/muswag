@@ -5,8 +5,13 @@ use super::*;
 use rune::{ElementShader, Live, ShaderSpec};
 use std::sync::LazyLock;
 
-pub(super) static SHADER: LazyLock<ShaderSpec> =
-    LazyLock::new(|| ShaderSpec::new(include_str!("visualizers.wgsl")));
+pub(super) static SHADER: LazyLock<ShaderSpec> = LazyLock::new(|| {
+    ShaderSpec::new(concat!(
+        include_str!("playing.wgsl"),
+        "\n",
+        include_str!("visualizers.wgsl")
+    ))
+});
 
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Input {
@@ -46,11 +51,9 @@ impl RowMask {
     }
 
     pub(super) fn title(&self, name: &str) -> El {
-        line().min_w(0.).child(Self::measure(
-            label(name, 14., ACCENT),
-            &self.title_end,
-            50.,
-        ))
+        line()
+            .min_w(0.)
+            .child(Self::measure(row_title(name, true), &self.title_end, 50.))
     }
 
     pub(super) fn info(&self, info: El) -> El {
@@ -122,6 +125,8 @@ pub(super) struct Lab {
     input: Input,
     drift: drift::Drift,
     curves: motion::Motion,
+    glow_env: Envelope,
+    glow: Live<[f32; 4]>,
     preview: RowMask,
     envelope: Envelope,
     pub motion: Cell<bool>,
@@ -139,6 +144,8 @@ impl Default for Lab {
             input: Input::Live,
             drift: Default::default(),
             curves: Default::default(),
+            glow_env: Default::default(),
+            glow: Live::new([0.; 4]),
             preview: RowMask::new(0.),
             envelope: Envelope::default(),
             motion: Cell::new(false),
@@ -179,12 +186,18 @@ impl Lab {
         self.input == Input::Live && m.meter_available && m.playing && !m.buffering && !m.recovering
     }
 
+    fn reset_comparison(&mut self) {
+        self.curves.reset();
+        self.glow_env = Envelope::default();
+        self.glow.set([0.; 4]);
+    }
+
     pub fn reset(&mut self) {
         self.sample_time = None;
         if self.previous.take().is_some() {
             self.phase = 0.;
             self.envelope = Envelope::default();
-            self.curves.reset();
+            self.reset_comparison();
             self.levels.set([0.; 4]);
             self.high_phase.set([0.; 2]);
             for group in &self.history {
@@ -199,7 +212,7 @@ impl Lab {
         };
         // Demo and isolated bands must never carry over into real playback.
         if was_library != library {
-            self.curves.reset();
+            self.reset_comparison();
         }
         let dt = (now - previous).clamp(0., 0.25);
         if dt == 0. {
@@ -214,7 +227,28 @@ impl Lab {
                 }
                 None => target,
             };
-            self.curves.advance(dt as f32, input, self.drift.tuning);
+            if !library || self.waves_in_library() {
+                self.curves.advance(dt as f32, input, self.drift.tuning);
+            }
+            if !library || !self.waves_in_library() {
+                self.glow_env.advance(
+                    dt as f32,
+                    input,
+                    Response {
+                        accents: 0.72,
+                        smoothing: 0.060,
+                        decay: self.drift.glow[3] * 0.001,
+                        link: 0.,
+                    },
+                );
+                let [bass, low, mid, high, treble] = self.glow_env.levels;
+                self.glow.set([
+                    bass.max(low * 0.52),
+                    mid.max(low * 0.76),
+                    treble.max(high * 0.85),
+                    0.,
+                ]);
+            }
             return;
         }
         self.drift.advance(dt);
@@ -242,12 +276,12 @@ impl Lab {
         self.high_phase.set([e, self.phase as f32]);
     }
 
-    fn shader(&self, mode: usize, green: bool) -> ElementShader {
+    fn shader(&self, mode: usize, primary: f32) -> ElementShader {
         let mut shader = ElementShader::new(&*SHADER)
             .live_vec4(&self.levels)
             .live_vec2(&self.high_phase)
             .uniform_f32(mode as f32)
-            .uniform_f32(if green { 1. } else { 0. })
+            .uniform_f32(primary)
             .clock(self.motion.get());
         for group in &self.history {
             shader = shader.live_vec4(group);
@@ -346,13 +380,35 @@ impl Music {
             .pt(TOP + 8.)
             .pb(PLAYER)
             .child(header.px(16.).pb(10.))
-            .child(lab.drift_panel(l.main, height, self.m.now.as_ref()))
+            .child(lab.drift_panel(l.main, height, self.m.now.as_ref(), self.playing_palette()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cover_glow_separates_frequencies_and_fades_without_samples() {
+        for (band, pool) in [(0, 0), (2, 1), (4, 2)] {
+            let mut lab = Lab::default();
+            lab.drift.solo = Some(1);
+            let mut hit = [0.; 5];
+            hit[band] = 1.;
+            lab.advance(0., [0.; 5], true);
+            lab.advance(0.06, hit, true);
+            let mut levels = lab.glow.get();
+            let peak = levels[pool];
+            assert!(peak > 0.4);
+            levels[pool] = 0.;
+            assert_eq!(levels, [0.; 4]);
+            lab.advance(0.26, [0.; 5], true);
+            let tail = lab.glow.get()[pool];
+            assert!(tail > 0. && tail < peak);
+            lab.reset();
+            assert_eq!(lab.glow.get(), [0.; 4]);
+        }
+    }
 
     #[test]
     fn response_controls_shape_and_link_the_impulse() {

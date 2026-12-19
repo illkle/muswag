@@ -563,6 +563,47 @@ fn album_title_uses_the_space_of_an_unused_artist_column() {
 }
 
 #[test]
+fn cover_palette_follows_artwork_across_tracks_and_sessions() {
+    let mut rt = scene();
+    let track = Item {
+        id: "one".into(),
+        cover: "art".into(),
+        ..Default::default()
+    };
+    let other = Item {
+        id: "two".into(),
+        cover: "other".into(),
+        ..Default::default()
+    };
+    let key = rt.state.m.art_key(&track, true).unwrap();
+    let image = RgbaImage::from_pixel(32, 32, image::Rgba([218, 77, 29, 255]));
+    rt.update(|s, tx| {
+        s.m.now = Some(track.clone());
+        assert_eq!(s.playing_palette(), palette::NEUTRAL);
+        s.events(vec![Event::Image(key, Some(image))], tx);
+        assert_eq!(s.playing_palette(), palette::NEUTRAL);
+        s.m.now = Some(other);
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while rt.state.palette(&track) == palette::NEUTRAL {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "palette worker timed out"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        draw(&mut rt);
+    }
+    assert_eq!(rt.state.playing_palette(), palette::NEUTRAL);
+    let shared = Item {
+        id: "three".into(),
+        ..track.clone()
+    };
+    assert_eq!(rt.state.palette(&shared), rt.state.palette(&track));
+    rt.update(|s, tx| s.events(vec![Event::Session("server".into(), "user".into())], tx));
+    assert_eq!(rt.state.palette(&track), palette::NEUTRAL);
+}
+
+#[test]
 fn playing_shader_only_runs_for_visible_playback() {
     let mut rt = scene();
     let wave = "playing-wave-0";
@@ -573,7 +614,7 @@ fn playing_shader_only_runs_for_visible_playback() {
     draw(&mut rt);
     assert!(rt.presented("play-status-0").is_some());
     assert!(rt.presented(wave).is_none());
-    rt.set_shader_status(&library::PLAYING, rune::ShaderStatus::Ready);
+    rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
     draw(&mut rt);
     assert!(!rt.state.meter.get());
     assert!(rt.presented(wave).is_none());
@@ -686,7 +727,7 @@ fn visualizers_share_playback_and_suspend_analysis() {
         rt.frame(1. / 60.);
     }
     assert_eq!(frames, rt.state.m.rendered_frames());
-    for i in 0..3 {
+    for i in 0..4 {
         assert!(rt.presented(&format!("motion-{i}")).is_some());
     }
     rt.click("viz-silence");
@@ -707,20 +748,22 @@ fn visualizers_share_playback_and_suspend_analysis() {
     draw(&mut rt);
     assert!(rt.state.meter.get());
     key(&mut rt, Key::Escape, false, false);
-    assert!(!rt.state.meter.get());
     assert!(matches!(rt.state.m.view, View::Songs(_)));
+    // The same prewarmed shader now drives the visible playing row.
+    assert!(rt.presented("playing-wave-0").is_some());
+    assert!(rt.state.meter.get());
 }
 
 #[test]
 fn drift_library_preview_uses_live_playback_only_while_visible() {
     let mut rt = scene();
-    assert!(!rt.state.lab.use_in_library());
+    assert!(!rt.state.lab.waves_in_library());
     rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
     for button in ["Visualizers", "viz-demo", "drift-style-2", "drift-library"] {
         rt.click(button);
         draw(&mut rt);
     }
-    assert!(rt.state.lab.use_in_library());
+    assert!(rt.state.lab.waves_in_library());
     assert!(!rt.state.meter.get());
     rt.update(|s, tx| {
         s.m = Model::scene_fixture(vec![Item {
@@ -760,7 +803,7 @@ fn drift_library_preview_uses_live_playback_only_while_visible() {
     draw(&mut rt);
     rt.click("drift-library");
     draw(&mut rt);
-    assert!(!rt.state.lab.use_in_library());
+    assert!(!rt.state.lab.waves_in_library());
 }
 
 #[test]
@@ -778,6 +821,15 @@ fn drift_controls_keep_per_mode_settings_and_reset() {
             .iter()
             .any(|e| e.text.as_deref() == Some(text))
     };
+    assert!(has_text(&rt, "Cover glow"));
+    rt.focus_by_role("slider", "Spinner speed");
+    key(&mut rt, Key::End, false, false);
+    assert!(has_text(&rt, "2.0×"));
+    rt.click("drift-reset");
+    draw(&mut rt);
+    assert!(!has_text(&rt, "2.0×"));
+    rt.click("drift-style-0");
+    draw(&mut rt);
     assert!(has_text(&rt, "Liquid + Beats"));
     assert!(has_text(&rt, "Silk finish"));
     rt.click("drift-style-1");
@@ -892,15 +944,49 @@ fn all_visualizers_animate_on_gpu() {
     };
     let before = capture(&mut rt);
     let after = capture(&mut rt);
-    for i in 0..3 {
+    for i in 0..4 {
         let rect = rt.presented(&format!("motion-{i}")).unwrap().0;
         assert_eq!(rect[3], ROW - 4.);
         let [x, y, w, h] = rect;
+        assert!(
+            changed([x + 10., y, 24., h], &before, &after),
+            "Spinner {i}"
+        );
+        if i == 3 {
+            // With no cover even the highlighted spinner dots are achromatic.
+            for line in y as usize..(y + h) as usize {
+                let start = 4 * (line * WIDTH as usize + x as usize);
+                for px in after[start..start + 4 * w as usize]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                {
+                    assert!(px[0].abs_diff(px[1]) <= 1 && px[1].abs_diff(px[2]) <= 1);
+                }
+            }
+            continue;
+        }
         assert!(
             changed([x + w * 0.4, y, w * 0.5, h], &before, &after),
             "Finish {i} did not animate"
         );
     }
+
+    // Fix the pool centres so only the simulated beat can brighten the row.
+    rt.focus_by_role("slider", "Drift speed");
+    key(&mut rt, Key::Home, false, false);
+    rt.click("viz-silence");
+    draw(&mut rt);
+    for _ in 0..100 {
+        rt.frame(1. / 60.);
+    }
+    let idle = capture(&mut rt);
+    rt.click("drift-band-1");
+    rt.click("viz-demo");
+    draw(&mut rt);
+    let [x, y, w, h] = rt.presented("motion-3").unwrap().0;
+    let peak = capture(&mut rt);
+    assert!(changed([x + 48., y, w - 52., h], &idle, &peak), "Glow");
 
     // Start the classic timeline after shader compilation so its variable
     // duration cannot shift the wave phase in the travel test.

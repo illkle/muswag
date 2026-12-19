@@ -27,21 +27,10 @@ fn strand(x: f32, i: u32) -> f32 {
     return b + .5*t*((c-a) + t*((2.*a - 5.*b + 4.*c - d) + t*(3.*(b-c) + d-a)));
 }
 
-// The same five smoothed levels also drive the small transport icon.
-fn row_meter(p: vec2<f32>) -> f32 {
-    let band = round(p.x / 4.);
-    if abs(band) > 2. { return 0.; }
-    let i = u32(band + 2.);
-    let level = f32((u32(rune_param(7u)) >> (5u*i)) & 31u) / select(31., 15., i == 4u);
-    let d = length(vec2(p.x - 4.*band, max(abs(p.y) - .8 - 10.*level, 0.)));
-    return 1. - smoothstep(.75, 1.65, d);
-}
-
 fn strands(uv: vec2<f32>, base: vec4<f32>, mode: u32) -> vec4<f32> {
-    let palette = array<vec3<f32>, 3>(
-        vec3(.70,.98,.28), vec3(.27,.93,.50), vec3(.09,.83,.63)
-    );
-    let cfg = u_rune.params[0]; // level, blur, glow, brightness
+    let palette = array<vec3<f32>, 3>(swatch(7u), swatch(2u), swatch(3u));
+    let finish = u32(rune_param(1u));
+    let cfg = vec4(rune_param(0u), f32(finish >> 16u)/100., f32((finish >> 8u) & 255u)/100., f32(finish & 255u)/100.);
     let title = rune_param(4u); // end of title, -1 for enlarged preview
     let row = title >= 0.;
     let column = rune_param(62u);
@@ -95,15 +84,15 @@ fn strands(uv: vec2<f32>, base: vec4<f32>, mode: u32) -> vec4<f32> {
     if !row {
         return rune_from_srgb(vec4(mix(base.rgb, hue, alpha),base.a));
     }
-    let bars = row_meter(p - vec2(22., size.y*.5));
+    let ring = dots(p - vec2(22., size.y*.5), 1.);
     let behind = .12 + .88*smoothstep(.21, .46, abs(uv.y-.50));
     let safe = mix(behind, 1., clear);
     let opacity = alpha*safe*select(1., .7, mist);
-    let tint = mix(vec3(.48,.81,.0),vec3(.28,.47,.0),light);
+    let tint = mix(palette[0],vec3(1.-light),.35);
     let wash = .04 + .09*exp2(-p.x/80.);
     let mask = min(1., base.a/.1);
     let color = mix(tint, hue, opacity/max(.001, opacity+wash));
-    return rune_from_srgb(vec4(mix(color, tint, bars), mask*mix(wash+opacity,1.,bars)));
+    return rune_from_srgb(vec4(mix(color, vec3(1.-light), ring), mask*mix(wash+opacity,1.,ring)));
 }
 
 @fragment
@@ -112,16 +101,17 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let base = rune_sample_srgb(uv);
     let light = step(.5, base.r);
     let cfg = u_rune.params[14]; // response, travel seconds, separation, idle
-    let shape = u_rune.params[15]; // density, glow, isolated band (-1 = all), cycles
     let mode = u32(u_rune.params[1].z);
+    if mode == 9u { return cover_glow(uv, base); }
     if mode >= 6u {
         return strands(uv, base, mode);
     }
-    let green = u_rune.params[1].w > .5;
-    let palette = array<vec3<f32>, 5>(
-        vec3(.69,.96,.30), vec3(.16,.92,.68), vec3(.26,.79,1.),
-        vec3(.675,.565,1.), vec3(1.,.475,.70)
-    );
+    let packed = u32(rune_param(60u));
+    let density = f32(packed >> 16u)*.1;
+    let glow_strength = f32((packed >> 8u) & 255u)*.01;
+    let solo = packed & 255u; // 0 = full mix
+    let cycles = rune_param(63u);
+    let palette = array<vec3<f32>, 5>(swatch(7u), swatch(7u), swatch(61u), swatch(62u), swatch(62u));
     let x = uv.x;
     let pulse = mode == 0u;
     let together = mode == 1u;
@@ -136,7 +126,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     var total = 0.;
     for (var i = 0u; i < 5u; i++) {
         let f = f32(i);
-        if shape.z >= 0. && f != shape.z { continue; }
+        if solo != 0u && i+1u != solo { continue; }
         var signal = rune_param(i);
         if !together && !standing {
             signal = envelope(age,i);
@@ -158,8 +148,8 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         // Standing uses a fixed spatial profile. Only amplitude and glow
         // follow the current band, with no phase shift or playback history.
         let direction = select(1., -1., together && i%2u == 1u);
-        let offset = select(direction * shape.w, 0., standing);
-        let phase = 6.283185 * (shape.x * path - offset) * (1. + .3*f) + 2.4*f;
+        let offset = select(direction * cycles, 0., standing);
+        let phase = 6.283185 * (density * path - offset) * (1. + .3*f) + 2.4*f;
         let kick = cfg.x * signal;
         let bend = select(0., .95*kick, pulse || together);
         let carrier = .84*sin(phase + bend) + .16*sin(phase*2. + f + bend);
@@ -172,9 +162,8 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         let slope = dpdx(wave) / max(.000001, abs(dpdy(uv.y)));
         let line = 1. - smoothstep(.3, 1.4, dist*inverseSqrt(1.+slope*slope));
         let glow = .52*exp2(-.42*dist) + .15*exp2(-.09*dist);
-        let power = (line + shape.y*glow*smoothstep(0.,145.,u_rune.size.y)) * weight * (.67 + .78*kick);
-        let jade = mix(vec3(.63,.95,.18), vec3(.12,.86,.54), f*.25);
-        ink += select(palette[i], jade, green) * power;
+        let power = (line + glow_strength*glow*smoothstep(0.,145.,u_rune.size.y)) * weight * (.67 + .78*kick);
+        ink += palette[i] * power;
         total += power;
     }
     let hue = ink/max(.001,total) * (1. - .42*light);

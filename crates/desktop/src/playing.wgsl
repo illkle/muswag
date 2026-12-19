@@ -1,37 +1,62 @@
-// Bass to treble, sampled at the current mpv playback position.
-fn meter(p: vec2<f32>) -> f32 {
-    let band = round(p.x / 4.0);
-    if abs(band) > 2.0 { return 0.0; }
-    let levels = array<f32, 5>(u_rune.params[1].x, u_rune.params[1].y, u_rune.params[1].z, u_rune.params[1].w, u_rune.params[2].x);
-    let height = 0.8 + 10.0 * levels[u32(band + 2.0)];
-    let d = length(vec2(p.x - 4.0 * band, max(abs(p.y) - height, 0.0)));
-    return 1.0 - smoothstep(0.75, 1.65, d);
+// The three ranked RGB colours are exact 24-bit integers in float slots.
+// The same palette is used for preview rows and the actual playing track.
+fn swatch(index: u32) -> vec3<f32> {
+    let c = u32(rune_param(index));
+    return vec3<f32>(f32(c >> 16u), f32((c >> 8u) & 255u), f32(c & 255u))/255.;
 }
 
-@fragment
-fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
-    let p = in.uv * u_rune.size;
-    let t = u_rune.time * (6.2831853 / 6.0);
-    // Reuse the rounded row mask, including fractional pixels at non-integer zoom.
-    let mask = min(1.0, rune_sample(in.uv).a / u_rune.params[0].a);
-    let accent = rune_linear_to_srgb(u_rune.params[0].rgb);
-    let bars = meter(p - vec2(22.0, u_rune.size.y * 0.5));
-    let bands = u_rune.params[1];
-    let energy = vec3(bands.x, (bands.y + bands.z) * 0.5, (bands.w + u_rune.params[2].x) * 0.5);
+fn dots(p: vec2<f32>, speed: f32) -> f32 {
+    let r = length(p);
+    if r < 5. || r > 11. { return 0.; }
+    // A soft highlight circulates over a fixed ring of twelve dots.
+    let step = 6.2831853/12.;
+    let i = round(atan2(p.y,p.x)/step);
+    let angle = i*step;
+    let phase = fract(u_rune.time*speed*.82 - i/12.);
+    let head = smoothstep(0., .09, phase)*exp2(-4.*max(0., phase-.09));
+    let dist = distance(p, 8.*vec2(cos(angle),sin(angle)));
+    let dot = 1. - smoothstep(.62 + head*.70, 1.58 + head*.70, dist);
+    return dot*(.29 + .71*head);
+}
 
-    // Keep the crest below the text and taper it before the duration.
-    let x = p.x * 0.023;
-    let y = u_rune.size.y - p.y;
-    let envelope = smoothstep(0.06, 0.42, in.uv.x) * smoothstep(18.0, 100.0, u_rune.size.x - p.x);
-    let a = sin(x - t * 2.0);
-    let b = sin(x * 1.61 - t + 1.2);
-    let c = sin(x * 0.72 + t);
-    let peaks = vec3(1.0) + energy * vec3(6.0 + 4.2*a + 1.6*b, 6.0 + 4.0*b + 2.4*c, 6.0 + 4.6*c - 2.0*a);
-    let dist = abs(vec3(y) - peaks);
-    let glow = exp2(-dist * 0.31);
-    let lines = 1.0 - smoothstep(vec3(0.0), vec3(1.25), dist);
-    let wave = dot(lines + glow * 0.58, energy * vec3(0.34, 0.22, 0.16)) * envelope;
-    let wash = 0.035 + 0.10 * exp2(-p.x / 85.0) + 0.08 * envelope * exp2(-y / 13.0);
-    let tint = mix(accent, vec3(0.06, 0.78, 0.59), 0.50 + 0.35*b);
-    return rune_from_srgb(vec4(mix(tint, accent, bars), mask * mix(wash + wave, 1.0, bars)));
+fn bloom(uv: vec2<f32>, center: vec2<f32>, radius: vec2<f32>) -> f32 {
+    let d = (uv-center)/radius;
+    return exp2(-dot(d,d));
+}
+
+fn cover_glow(uv: vec2<f32>, base: vec4<f32>) -> vec4<f32> {
+    let light = rune_param(5u);
+    let row = rune_param(4u) > .5;
+    let settings = u_rune.params[3]; // spread, drift speed, spinner speed
+    let pulse = min(vec3(1.), u_rune.params[2].xyz*rune_param(0u));
+    let t = u_rune.time*settings.y;
+    let radius = vec2(.25, .92)*settings.x;
+    // Bass, mids and treble expand and brighten three overlapping pools.
+    let left = bloom(uv,vec2(.13+.055*sin(.63*t), .12+.35*cos(.75*t)),radius*(.90+.32*pulse.x));
+    let middle = bloom(uv,vec2(.50+.09*cos(.49*t), .94+.27*sin(.61*t)),radius*(.94+.34*pulse.y));
+    let right = bloom(uv,vec2(.87+.07*sin(.55*t), .25+.40*sin(.71*t)),radius*(.93+.30*pulse.z));
+    let w = vec3(left,middle,right)*(.25+.74*pulse);
+    let first = swatch(7u);
+    // Keep each hue distinct at the centre, with smooth transitions
+    // wherever the pools overlap.
+    let blend = w*w + .08*w;
+    let color = (first*blend.x + swatch(2u)*blend.y + swatch(3u)*blend.z)
+        / max(.00001, blend.x+blend.y+blend.z);
+    let strength = rune_param(1u)*(.11+.64*length(w));
+    let ink = vec3(light);
+    let tone = mix(vec3(.045+.93*light), color, min(.90,strength));
+    // Bound the entire gradient, including overlapping peaks. Text sits
+    // above this layer, with no gaps cut out around individual labels.
+    let linear = rune_srgb_to_linear(tone);
+    let luminance = dot(linear,vec3(.2126,.7152,.0722));
+    let contrast = abs(luminance-light);
+    let limit = mix(.10,.40,light);
+    let over = max(0., contrast/limit - .65);
+    let adjust = (over*over) / ((over+.35)*(over+.65));
+    let bg = rune_linear_to_srgb(mix(linear,ink,adjust));
+    let p = (uv* u_rune.size) - vec2(22.,u_rune.size.y*.5);
+    let ring = select(0.,dots(p,settings.z),row);
+    let foreground = mix(first,vec3(1.-light),.76);
+    let mask = select(base.a,min(1.,base.a/.1),row);
+    return rune_from_srgb(vec4(mix(bg,foreground,ring),mask*mix(.89,1.,ring)));
 }

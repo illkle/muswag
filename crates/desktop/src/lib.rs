@@ -534,17 +534,19 @@ impl<I> Model<I> {
             .get(&item.album_id)
             .map_or(&item.cover, String::as_str)
     }
-    pub fn artwork(&self, item: &Item, large: bool) -> Option<&I> {
-        use std::sync::atomic::Ordering;
+    pub fn art_key(&self, item: &Item, large: bool) -> Option<Art> {
         let id = self.cover_id(item);
-        if id.is_empty() {
-            return None;
-        }
-        let key = Art {
+        (!id.is_empty()).then(|| Art {
             session: self.session,
             id: id.into(),
             large,
-        };
+        })
+    }
+
+    pub fn artwork(&self, item: &Item, large: bool) -> Option<&I> {
+        use std::sync::atomic::Ordering;
+        let key = self.art_key(item, large)?;
+        let id = key.id.as_str();
         let found = self.art.get_key_value(&key).or_else(|| {
             self.art.get_key_value(&Art {
                 large: !large,
@@ -567,8 +569,8 @@ impl<I> Model<I> {
         {
             let priority = covers::Priority::default();
             priority.store(self.frame, Ordering::Relaxed);
-            self.send(Request::Art(key, priority.clone()));
-            waiting.insert(id.into(), priority);
+            waiting.insert(id.into(), priority.clone());
+            self.send(Request::Art(key, priority));
         }
         found.map(|(_, hit)| &hit.image)
     }
