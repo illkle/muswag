@@ -44,9 +44,11 @@ A local loopback stream saves the bytes requested by mpv. Completed tracks can r
 
 The five bars follow the playing track from bass to treble. An mpv audio filter measures levels during playback, including Opus and cached recordings. The filter also works with disk caching disabled. The visualizer keeps running when another window has focus. Muswag removes the filter when Rune reports the window as hidden or fully covered, the playing row scrolls away, playback pauses or stalls, or reduced motion is enabled. Builds of mpv without the required filters use the static playing icon. No analysis data is saved.
 
-Open **Visualizers** in the sidebar to compare eight effects. Click a row to enlarge it. **Live** shares one mpv filter across all previews. **Demo** simulates a beat and **No signal** lets the effects settle into their idle motion. Neither changes playback. Echo, Ripple and Sonogram use a rolling 2.4 seconds of data in memory. The previews leave the playing indicator in the library unchanged.
+Open **Visualizers** in the sidebar to try Drift. **Live** follows the current track. **Demo** simulates a beat and **No signal** lets the waves settle into their idle motion. Neither changes playback. These experiments leave the playing indicator in the library unchanged.
 
-Choose **Drift lab** next to the Visualizers heading to try four wave styles. **Five waves** carries each frequency band from left to right. **Pulse** emphasizes attacks, **Mirror** starts in the center, and **Bands** places bass on the left and treble on the right. Click a band below the preview to isolate it and click again to restore all five. Adjust the sliders by dragging or using the arrow keys. The app remembers each style’s slider values until you quit. **Reset** restores the current style’s defaults and clears the solo and green palette choices.
+**Pulse** sends each attack from left to right with a fading tail. **Together** responds across the full width immediately. **Five waves** carries the five levels to the right, **Mirror** starts in the center, and **Bands** places bass on the left and treble on the right. The moving waves use a rolling 2.4 seconds of data in memory.
+
+Click a band below the preview to isolate it and click again to restore all five. Adjust the sliders by dragging or using the arrow keys. **Smoothing** rounds off attacks, **Decay** controls the tail, and **Link bands** blends independent reactions into a shared pulse. Each style keeps its slider values until you quit. **Reset** restores the current style’s defaults and clears the solo and green palette choices.
 
 See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-live.md).
 

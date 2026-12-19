@@ -686,10 +686,7 @@ fn visualizers_share_playback_and_suspend_analysis() {
         rt.frame(1. / 60.);
     }
     assert_eq!(frames, rt.state.m.rendered_frames());
-    let height = rt.presented("viz-shader-0").unwrap().0[3];
-    rt.click("visualizer-0");
-    draw(&mut rt);
-    assert!(rt.presented("viz-shader-0").unwrap().0[3] > height);
+    assert!(rt.presented("drift-preview").is_some());
     rt.click("viz-silence");
     draw(&mut rt);
     assert!(!rt.state.meter.get());
@@ -713,30 +710,12 @@ fn visualizers_share_playback_and_suspend_analysis() {
 }
 
 #[test]
-fn last_visualizer_expands_above_the_player_in_a_small_window() {
-    let mut rt = scene_size((900., 600.));
-    rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
-    rt.update(|s, tx| s.act(A::ShowQueue, tx));
-    draw(&mut rt);
-    rt.click("Visualizers");
-    draw(&mut rt);
-    rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., 1200.));
-    draw(&mut rt);
-    rt.click("visualizer-7");
-    for _ in 0..45 {
-        rt.frame(1. / 60.);
-    }
-    let [_, y, _, h] = rt.presented("visualizer-7").unwrap().0;
-    assert!(h > 100. && y + h <= 600. - PLAYER, "row at {y}, height {h}");
-}
-
-#[test]
 fn drift_controls_keep_per_mode_settings_and_reset() {
     let mut rt = scene_size((900., 600.));
     rt.update(|s, tx| s.act(A::ShowQueue, tx));
     rt.set_shader_status(&visualizers::SHADER, rune::ShaderStatus::Ready);
     draw(&mut rt);
-    for button in ["Visualizers", "viz-demo", "viz-switch"] {
+    for button in ["Visualizers", "viz-demo"] {
         rt.click(button);
         draw(&mut rt);
     }
@@ -745,9 +724,19 @@ fn drift_controls_keep_per_mode_settings_and_reset() {
             .iter()
             .any(|e| e.text.as_deref() == Some(text))
     };
-    assert!(has_text(&rt, "100%"));
-    let [_, y, _, h] = rt.presented("drift-slider-5").unwrap().0;
+    for value in [
+        "50%", "1.8 s", "10%", "42%", "1.1×", "72%", "60 ms", "320 ms",
+    ] {
+        assert!(has_text(&rt, value), "missing preset value {value}");
+    }
+    let preview = rt.presented("drift-preview").unwrap().0;
+    rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., 1200.));
+    draw(&mut rt);
+    let [_, y, _, h] = rt.presented("drift-slider-8").unwrap().0;
     assert!(y + h <= 600. - PLAYER, "last slider at {y}, height {h}");
+    assert_eq!(rt.presented("drift-preview").unwrap().0, preview);
+    rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., 0.));
+    draw(&mut rt);
     let [x, y, w, h] = rt.presented("drift-slider-0").unwrap().0;
     rt.pointer_down(x + 0.5 * w, y + h / 2.);
     rt.pointer_move(x + 0.75 * w, y + h / 2.);
@@ -759,16 +748,16 @@ fn drift_controls_keep_per_mode_settings_and_reset() {
     assert!(has_text(&rt, "145%"));
     rt.click("drift-mode-1");
     draw(&mut rt);
-    assert!(has_text(&rt, "140%"));
+    assert!(has_text(&rt, "Cycle time"));
+    assert!(has_text(&rt, "100%"));
+    assert!(has_text(&rt, "50%"));
     rt.click("drift-mode-0");
     draw(&mut rt);
     assert!(has_text(&rt, "145%"));
     rt.click("drift-reset");
     draw(&mut rt);
-    assert!(has_text(&rt, "100%"));
-    rt.click("viz-switch");
-    draw(&mut rt);
-    assert!(rt.presented("viz-shader-0").is_some());
+    assert!(has_text(&rt, "50%"));
+    assert!(!has_text(&rt, "145%"));
 }
 
 #[test]
@@ -807,22 +796,14 @@ fn all_visualizers_animate_on_gpu() {
         (y as usize..(y + h) as usize).any(|line| {
             let start = 4 * (line * WIDTH as usize + x as usize);
             let area = start..start + 4 * w as usize;
-            before[area.clone()] != after[area]
+            before[area.clone()]
+                .iter()
+                .zip(&after[area])
+                .any(|(a, b)| a.abs_diff(*b) > 20)
         })
     };
-    let before = capture(&mut rt);
-    let after = capture(&mut rt);
-    for i in 0..8 {
-        let rect = rt.presented(&format!("viz-shader-{i}")).unwrap().0;
-        assert!(
-            changed(rect, &before, &after),
-            "visualizer {i} did not animate"
-        );
-    }
-    rt.click("viz-switch");
-    draw(&mut rt);
     let rect = rt.presented("drift-preview").unwrap().0;
-    for mode in 0..4 {
+    for mode in 0..5 {
         rt.click(&format!("drift-mode-{mode}"));
         draw(&mut rt);
         let before = capture(&mut rt);
@@ -881,4 +862,23 @@ fn all_visualizers_animate_on_gpu() {
         early < 0.3 && late > early + 0.3,
         "burst moved from {early} to {late}"
     );
+
+    // Together links the five envelopes and bypasses the travel history.
+    // A bass-only hit must reach the far end of the isolated treble wave.
+    rt.click("drift-mode-1");
+    draw(&mut rt);
+    rt.focus_by_role("slider", "Idle height");
+    key(&mut rt, Key::Home, false, false);
+    for _ in 0..160 {
+        rt.frame(1. / 60.);
+    }
+    let idle = capture(&mut rt);
+    rt.update(|s, tx| s.events(vec![Event::Position(2., [1., 0., 0., 0., 0.])], tx));
+    draw(&mut rt);
+    ren.render_runtime_to_offscreen(dev, &gpu.queue, &target, &mut rt);
+    let hit = target.read(dev);
+    let [x, y, w, h] = rect;
+    for offset in [0., 0.75] {
+        assert!(changed([x + offset * w, y, w * 0.25, h], &idle, &hit));
+    }
 }

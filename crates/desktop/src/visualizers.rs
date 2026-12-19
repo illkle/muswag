@@ -1,4 +1,4 @@
-//! Side-by-side experiments. One signal and one short history feed the gallery and Drift lab.
+//! Drift uses the existing mpv meter. The short signal history stays in memory.
 mod drift;
 use super::*;
 use rune::{ElementShader, Live, ShaderSpec};
@@ -6,17 +6,6 @@ use std::sync::LazyLock;
 
 pub(super) static SHADER: LazyLock<ShaderSpec> =
     LazyLock::new(|| ShaderSpec::new(include_str!("visualizers.wgsl")));
-
-const EXAMPLES: [(&str, &str); 8] = [
-    ("Drift", "Layered waves"),
-    ("Echo", "Left to right"),
-    ("Prism", "Frequency bars"),
-    ("Orbit", "Radial spectrum"),
-    ("Ripple", "Bass pulses"),
-    ("Aurora", "Light curtains"),
-    ("Sonogram", "Band history"),
-    ("Sparks", "Particle field"),
-];
 
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Input {
@@ -29,10 +18,64 @@ enum Input {
 const STEP: f64 = 0.05;
 const SAMPLES: usize = 48;
 
+#[derive(Clone, Copy)]
+struct Response {
+    transient: bool,
+    smoothing: f32,
+    decay: f32,
+    link: f32,
+}
+
+#[derive(Default)]
+struct Envelope {
+    baseline: [f32; 5],
+    peak: [f32; 5],
+    rise: [f32; 5],
+    levels: [f32; 5],
+}
+
+impl Envelope {
+    fn advance(&mut self, dt: f32, input: [f32; 5], response: Response) {
+        let follow = 1. - (-dt / 0.16).exp();
+        let release = (-dt / response.decay).exp();
+        let t = 2. * dt / response.smoothing;
+        let smooth = (-t).exp();
+        for (i, v) in input.into_iter().enumerate() {
+            // Compare against a slower baseline so sustained notes don't
+            // keep retriggering the impulse. Retain some of their energy.
+            let onset = (v - self.baseline[i]).max(0.);
+            self.baseline[i] += (v - self.baseline[i]) * follow;
+            let drive = if response.transient {
+                (0.25 * v + 2.2 * onset).min(1.)
+            } else {
+                v
+            };
+            self.peak[i] = drive.max(self.peak[i] * release);
+        }
+        // Combine energy across bands so repeated hi-hats don't mask the
+        // downbeat. Every line follows this same envelope at 100% link.
+        let shared = self
+            .peak
+            .iter()
+            .zip([0.4, 0.2, 0.15, 0.15, 0.1])
+            .map(|(level, weight)| level * level * weight)
+            .sum::<f32>()
+            .sqrt();
+        for (i, peak) in self.peak.into_iter().enumerate() {
+            let target = peak + (shared - peak) * response.link;
+            // Exact step of two cascaded low-pass filters. A sudden change
+            // of target keeps both the displacement and its velocity smooth.
+            let delta = self.rise[i] - target;
+            self.rise[i] = target + delta * smooth;
+            self.levels[i] = target + (self.levels[i] - target + t * delta) * smooth;
+        }
+    }
+}
+
 pub(super) struct Lab {
     input: Input,
     drift: drift::Drift,
-    expanded: Option<usize>,
+    envelope: Envelope,
     pub motion: Cell<bool>,
     pub sample_time: Option<f64>,
     previous: Option<f64>,
@@ -47,7 +90,7 @@ impl Default for Lab {
         Self {
             input: Input::Live,
             drift: Default::default(),
-            expanded: None,
+            envelope: Envelope::default(),
             motion: Cell::new(false),
             sample_time: None,
             previous: None,
@@ -90,6 +133,7 @@ impl Lab {
         self.sample_time = None;
         if self.previous.take().is_some() {
             self.phase = 0.;
+            self.envelope = Envelope::default();
             self.levels.set([0.; 4]);
             self.high_phase.set([0.; 2]);
             for group in &self.history {
@@ -104,38 +148,39 @@ impl Lab {
             return;
         }
         self.drift.advance(dt);
-        let [a, b, c, d] = self.levels.get();
-        let mut values = [a, b, c, d, self.high_phase.get()[0]];
-        for (v, input) in values.iter_mut().zip(target) {
-            let time = if input > *v { 0.045 } else { 0.20 };
-            *v += (input - *v) * (1. - (-dt as f32 / time).exp());
-        }
-        let [a, b, c, d, e] = values;
-        self.levels.set([a, b, c, d]);
-        self.phase += dt / STEP;
-        while self.phase >= 1. {
-            self.phase -= 1.;
-            let mut carry = pack(values);
-            for group in &self.history {
-                let [a, b, c, d] = group.get();
-                group.set([carry, a, b, c]);
-                carry = d;
+        let response = self.drift.response();
+        // Split slow frames at sample boundaries so a late frame still
+        // writes distinct points along the decay, not copies of its end.
+        let mut remaining = dt;
+        while remaining > 0. {
+            let step = remaining.min((1. - self.phase) * STEP);
+            self.envelope.advance(step as f32, target, response);
+            remaining -= step;
+            self.phase += step / STEP;
+            if self.phase >= 1. - 1e-9 {
+                self.phase = 0.;
+                let mut carry = pack(self.envelope.levels);
+                for group in &self.history {
+                    let [a, b, c, d] = group.get();
+                    group.set([carry, a, b, c]);
+                    carry = d;
+                }
             }
         }
+        let [a, b, c, d, e] = self.envelope.levels;
+        self.levels.set([a, b, c, d]);
         self.high_phase.set([e, self.phase as f32]);
     }
 
-    fn shader(&self, index: usize) -> ElementShader {
+    fn shader(&self, mode: usize, green: bool) -> ElementShader {
         let mut shader = ElementShader::new(&*SHADER)
             .live_vec4(&self.levels)
             .live_vec2(&self.high_phase)
-            .uniform_f32(index as f32)
-            .uniform_f32(if theme::color(BG) == 0xffffff { 1. } else { 0. })
+            .uniform_f32(mode as f32)
+            .uniform_f32(if green { 1. } else { 0. })
             .clock(self.motion.get());
-        if matches!(index, 1 | 4 | 6) || index >= EXAMPLES.len() {
-            for group in &self.history {
-                shader = shader.live_vec4(group);
-            }
+        for group in &self.history {
+            shader = shader.live_vec4(group);
         }
         shader
     }
@@ -214,140 +259,24 @@ impl Music {
                 Input::Live => "Playing audio · five bands",
             }
         };
-        let toggle = if lab.drift.open {
-            "Gallery"
-        } else {
-            "Drift lab"
-        };
-        let switch = line()
-            .key("viz-switch")
-            .label(toggle)
-            .role("button")
-            .focusable(true)
-            .cursor(Cursor::Pointer)
-            .h(26.)
-            .px(9.)
-            .gap(5.)
-            .radius(7.)
-            .fill(rgb(PANEL))
-            .hover_fill(rgb(SELECT))
-            .border(1., rgb(BORDER))
-            .child(self.icon(
-                if lab.drift.open {
-                    CaretLeftFill
-                } else {
-                    SlidersHorizontal
-                },
-                ACCENT,
-            ))
-            .child(weight(toggle, 13., INK, 500.))
-            .on_press(|s: &mut Self, tx: &mut Tx| {
-                tx.instant();
-                s.lab.drift.open = !s.lab.drift.open;
-                s.revision += 1;
-                tx.scroll_to_instant("viewport", 0., 0.);
-            });
         let title = col()
             .min_w(0.)
             .grow(1.)
-            .child(
-                line()
-                    .gap(12.)
-                    .child(weight(
-                        if lab.drift.open {
-                            "Drift lab"
-                        } else {
-                            "Visualizers"
-                        },
-                        22.,
-                        INK,
-                        600.,
-                    ))
-                    .child(switch),
-            )
+            .child(weight("Drift lab", 22., INK, 600.))
             .child(label(status, 12., DIM));
         let header = if l.main < 500. {
             col().gap(8.).child(title).child(line().child(controls))
         } else {
             line().gap(8.).child(title).child(controls)
         };
-        let page = col()
+        col()
             .grow(1.)
             .min_h(0.)
             .on_visible(|s: &mut Music, _, tx| s.visible = tx.window_visible())
             .pt(TOP + 8.)
             .pb(PLAYER)
-            .child(header.px(16.).pb(10.));
-        if lab.drift.open {
-            return page.child(lab.drift_panel(l.main, height));
-        }
-        let mut list = col()
-            .key("viewport")
-            .grow(1.)
-            .min_h(0.)
-            .px(16.)
-            .pt(4.)
-            .pb(10.)
-            .gap(7.)
-            .scroll(ScrollSpec::default())
-            .on_scroll_offset({
-                let offset = self.offset.clone();
-                move |p| offset.set(p)
-            });
-        for (index, (name, caption)) in EXAMPLES.into_iter().enumerate() {
-            let expanded = lab.expanded == Some(index);
-            let key = format!("visualizer-{index}");
-            let viz = el()
-                .key(format!("viz-shader-{index}"))
-                .grow(1.)
-                .min_w(0.)
-                .h_full()
-                .radius(8.)
-                .fill(rgb(PANEL))
-                .shader(lab.shader(index));
-            let mut row = line()
-                .key(key.clone())
-                .label(format!("{name}, {caption}"))
-                .role("button")
-                .focusable(true)
-                .w_full()
-                .h(if expanded { 164. } else { 61. })
-                .pl(12.)
-                .pr(6.)
-                .py(5.)
-                .gap(10.)
-                .hover_group()
-                .cursor(Cursor::Pointer)
-                .radius(10.)
-                .fill(rgb(PANEL))
-                .hover_fill(rgb(HOVER))
-                .border(1., rgb(if expanded { ACCENT } else { BORDER }))
-                .on_press(move |s: &mut Self, tx: &mut Tx| {
-                    tx.instant();
-                    s.lab.expanded = if expanded { None } else { Some(index) };
-                    s.revision += 1;
-                    if !expanded {
-                        tx.scroll_into_view(key.clone());
-                    }
-                });
-            if l.main >= 520. {
-                row = row.child(weight(format!("{:02}", index + 1), 12., QUIET, 500.).w(20.));
-            }
-            row = row
-                .child(
-                    col()
-                        .w(if l.main >= 520. { 122. } else { 108. })
-                        .child(weight(name, 15., INK, 550.))
-                        .child(label(caption, 12., DIM)),
-                )
-                .child(viz)
-                .child(
-                    self.icon(if expanded { CaretUp } else { CaretDown }, DIM)
-                        .group_opacity(0.45, 1.),
-                );
-            list = list.child(row);
-        }
-        page.child(list.scroll_bar_styled(bar_style().hover_target()))
+            .child(header.px(16.).pb(10.))
+            .child(lab.drift_panel(l.main, height))
     }
 }
 
@@ -356,20 +285,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn response_controls_shape_and_link_the_impulse() {
+        let response = Lab::default().drift.response();
+        let kick = [1., 0., 0., 0., 0.];
+        let mut pulse = Envelope::default();
+        let mut soft = Envelope::default();
+        let mut long = Envelope::default();
+        let mut linked = Envelope::default();
+        pulse.advance(0.02, kick, response);
+        soft.advance(
+            0.02,
+            kick,
+            Response {
+                smoothing: 0.15,
+                ..response
+            },
+        );
+        long.advance(
+            0.02,
+            kick,
+            Response {
+                decay: 0.8,
+                ..response
+            },
+        );
+        linked.advance(
+            0.02,
+            kick,
+            Response {
+                link: 1.,
+                ..response
+            },
+        );
+        assert!(soft.levels[0] > 0. && soft.levels[0] < pulse.levels[0]);
+        assert_eq!(pulse.levels[4], 0.);
+        assert!(linked.levels[4] > 0.);
+        assert!((linked.levels[4] - linked.levels[0]).abs() < 1e-6);
+        for _ in 0..30 {
+            pulse.advance(0.02, [0.; 5], response);
+            long.advance(
+                0.02,
+                [0.; 5],
+                Response {
+                    decay: 0.8,
+                    ..response
+                },
+            );
+        }
+        assert!(long.levels[0] > 2. * pulse.levels[0]);
+    }
+
+    #[test]
     fn history_shifts_at_fixed_intervals_and_silence_fades() {
         let mut lab = Lab::default();
         assert_eq!(pack([1.; 5]), 16_777_215.);
         lab.advance(0., [0.; 5]);
         lab.advance(0.051, [1.; 5]);
-        let peak = lab.history[0].get()[0];
-        assert!(peak > 0.);
+        let first = lab.history[0].get()[0];
+        assert!(first > 0.);
         lab.advance(0.075, [0.; 5]);
-        assert_eq!(lab.history[0].get(), [peak, 0., 0., 0.]);
+        assert_eq!(lab.history[0].get(), [first, 0., 0., 0.]);
         lab.advance(0.101, [0.; 5]);
         let [next, old, _, _] = lab.history[0].get();
-        assert_eq!(old, peak);
-        assert!(next > 0. && next < peak);
-        for i in 3..=72 {
+        assert_eq!(old, first);
+        assert!(next > first, "the impulse should have a rounded attack");
+        lab.advance(0.35, [0.; 5]);
+        let [a, b, c, d] = lab.history[0].get();
+        assert!(
+            a < b && b < c && c < d,
+            "late frame should contain a decaying tail"
+        );
+        for i in 8..=96 {
             lab.advance(i as f64 * STEP, [0.; 5]);
         }
         assert!(lab.history.iter().all(|v| v.get() == [0.; 4]));
