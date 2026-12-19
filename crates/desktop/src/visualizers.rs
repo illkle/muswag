@@ -20,7 +20,7 @@ const SAMPLES: usize = 48;
 
 #[derive(Clone, Copy)]
 struct Response {
-    transient: bool,
+    accents: f32,
     smoothing: f32,
     decay: f32,
     link: f32,
@@ -45,11 +45,8 @@ impl Envelope {
             // keep retriggering the impulse. Retain some of their energy.
             let onset = (v - self.baseline[i]).max(0.);
             self.baseline[i] += (v - self.baseline[i]) * follow;
-            let drive = if response.transient {
-                (0.25 * v + 2.2 * onset).min(1.)
-            } else {
-                v
-            };
+            let attack = (0.25 * v + 2.2 * onset).min(1.);
+            let drive = v + (attack - v) * response.accents;
             self.peak[i] = drive.max(self.peak[i] * release);
         }
         // Combine energy across bands so repeated hi-hats don't mask the
@@ -252,7 +249,7 @@ impl Music {
         } else {
             match lab.input {
                 Input::Demo => "Simulated beat · no audio",
-                Input::Silence => "Base motion only",
+                Input::Silence => "No audio input",
                 Input::Live if !self.m.meter_available => "Live analysis unavailable · try Demo",
                 Input::Live if !self.m.playing => "Play a track or try Demo",
                 Input::Live if self.m.buffering || self.m.recovering => "Waiting for audio…",

@@ -48,6 +48,8 @@ Open **Visualizers** in the sidebar to try Drift. **Live** follows the current t
 
 **Pulse** sends each attack from left to right with a fading tail. **Together** responds across the full width immediately. **Five waves** carries the five levels to the right, **Mirror** starts in the center, and **Bands** places bass on the left and treble on the right. The moving waves use a rolling 2.4 seconds of data in memory.
 
+**Standing** keeps the peaks in place. Each of the five lines changes height with its own frequency band and settles into a fixed shape in silence. **Accents** shifts the response from sustained levels toward sharp attacks.
+
 Click a band below the preview to isolate it and click again to restore all five. Adjust the sliders by dragging or using the arrow keys. **Smoothing** rounds off attacks, **Decay** controls the tail, and **Link bands** blends independent reactions into a shared pulse. Each style keeps its slider values until you quit. **Reset** restores the current style’s defaults and clears the solo and green palette choices.
 
 See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-live.md).

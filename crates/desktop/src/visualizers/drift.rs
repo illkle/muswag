@@ -1,8 +1,10 @@
 use super::*;
 
-// Shader modes 0–4. The first six values of Pulse are the selected preset.
+const STANDING: usize = 5;
+
+// Shader modes 0–5. The first six values of Pulse are the selected preset.
 // Each mode keeps its own slider positions for the current session.
-const MODES: [(&str, &str, [f32; 9]); 5] = [
+const MODES: [(&str, &str, [f32; 9]); 6] = [
     (
         "Pulse",
         "Each attack travels right and fades away.",
@@ -27,6 +29,11 @@ const MODES: [(&str, &str, [f32; 9]); 5] = [
         "Bands",
         "Bass on the left, treble on the right.",
         [120., 2.2, 0., 35., 2.5, 65., 55., 220., 0.],
+    ),
+    (
+        "Standing",
+        "Each band rises and falls in place.",
+        [65., 60., 10., 32., 1.1, 72., 60., 220., 0.],
     ),
 ];
 const BANDS: [(&str, &str, u32); 5] = [
@@ -74,7 +81,11 @@ impl Drift {
     pub(super) fn response(&self) -> Response {
         let [.., smoothing, decay, link] = self.settings[self.mode];
         Response {
-            transient: self.mode == 0 || self.mode == 1,
+            accents: match self.mode {
+                0 | 1 => 1.,
+                STANDING => self.settings[self.mode][1] * 0.01,
+                _ => 0.,
+            },
             smoothing: smoothing * 0.001,
             decay: decay * 0.001,
             link: link * 0.01,
@@ -82,6 +93,9 @@ impl Drift {
     }
 
     pub(super) fn advance(&self, dt: f64) {
+        if self.mode == STANDING {
+            return;
+        }
         // Integrate speed so changing travel time doesn't jump to a new phase.
         let [_, seconds, _, _, density, ..] = self.settings[self.mode];
         let speed = if self.mode == 1 { 1. } else { density };
@@ -89,18 +103,21 @@ impl Drift {
             .set((self.cycles.get() + dt as f32 * speed / seconds) % 10.);
     }
 
+    fn control(&self, i: usize) -> (&'static str, f32, f32, f32, &'static str) {
+        match (self.mode, i) {
+            (STANDING, 1) => ("Accents", 0., 100., 5., "%"),
+            (1, 1) => ("Cycle time", 0.6, 2.3, 0.1, " s"),
+            _ => CONTROLS[i],
+        }
+    }
+
     fn set(&mut self, i: usize, value: f32) {
-        let (_, min, max, step, _) = CONTROLS[i];
+        let (_, min, max, step, _) = self.control(i);
         self.settings[self.mode][i] = ((value / step).round() * step).clamp(min, max);
     }
 
     fn slider(&self, i: usize, compact: bool) -> El {
-        let (name, min, max, step, unit) = CONTROLS[i];
-        let name = if i == 1 && self.mode == 1 {
-            "Cycle time"
-        } else {
-            name
-        };
+        let (name, min, max, step, unit) = self.control(i);
         let value = self.settings[self.mode][i];
         let progress = (value - min) / (max - min);
         let text = if step < 1. {
@@ -112,6 +129,9 @@ impl Drift {
             .key(format!("drift-slider-{i}"))
             .label(name)
             .help(match i {
+                1 if self.mode == STANDING => {
+                    "Blend sustained levels with the attacks of new notes"
+                }
                 6 => "Soften the rise of each new impulse",
                 7 => "How long an impulse lingers after a hit",
                 8 => "At 100% a hit in any band moves all five waves",
@@ -200,19 +220,25 @@ impl Lab {
         } else {
             512.
         };
-        let mut tabs = line().gap(3.);
+        let mut tabs = col().gap(3.);
+        let mut tab_row = line().gap(3.);
         for (i, (name, _, _)) in MODES.iter().enumerate() {
+            if width < 410. && i == 3 {
+                tabs = tabs.child(tab_row);
+                tab_row = line().gap(3.);
+            }
             let active = d.mode == i;
             let tab = button(format!("drift-mode-{i}"), name, active)
-                .px(if small { 4. } else { 14. })
+                .px(if compact { 5. } else { 14. })
                 .child(weight(*name, 13., if active { INK } else { DIM }, 500.))
                 .on_press(move |s: &mut Music, tx: &mut Tx| {
                     tx.instant();
                     s.lab.drift.mode = i;
                     s.revision += 1;
                 });
-            tabs = tabs.child(if small { tab.grow(1.) } else { tab });
+            tab_row = tab_row.child(if small { tab.grow(1.) } else { tab });
         }
+        tabs = tabs.child(tab_row);
         let [gain, seconds, spread, idle, density, glow, ..] = d.settings[d.mode];
         let shader = self
             .shader(d.mode, d.green)

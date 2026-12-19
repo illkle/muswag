@@ -758,6 +758,16 @@ fn drift_controls_keep_per_mode_settings_and_reset() {
     draw(&mut rt);
     assert!(has_text(&rt, "50%"));
     assert!(!has_text(&rt, "145%"));
+    rt.click("drift-mode-5");
+    draw(&mut rt);
+    assert!(has_text(&rt, "Accents"));
+    assert!(!has_text(&rt, "Travel time"));
+    rt.focus_by_role("slider", "Accents");
+    key(&mut rt, Key::End, false, false);
+    assert!(has_text(&rt, "100%"));
+    rt.click("drift-reset");
+    draw(&mut rt);
+    assert!(has_text(&rt, "60%"));
 }
 
 #[test]
@@ -803,7 +813,7 @@ fn all_visualizers_animate_on_gpu() {
         })
     };
     let rect = rt.presented("drift-preview").unwrap().0;
-    for mode in 0..5 {
+    for mode in 0..6 {
         rt.click(&format!("drift-mode-{mode}"));
         draw(&mut rt);
         let before = capture(&mut rt);
@@ -881,4 +891,32 @@ fn all_visualizers_animate_on_gpu() {
     for offset in [0., 0.75] {
         assert!(changed([x + offset * w, y, w * 0.25, h], &idle, &hit));
     }
+
+    // Standing has no clock-driven motion. With treble still isolated, a
+    // bass hit leaves the image unchanged and treble lifts it in place.
+    rt.click("drift-mode-5");
+    draw(&mut rt);
+    for _ in 0..40 {
+        rt.frame(0.1);
+    }
+    let mut snapshot = |rt: &mut Runtime<Music>| {
+        ren.render_runtime_to_offscreen(dev, &gpu.queue, &target, rt);
+        target.read(dev)
+    };
+    let idle = snapshot(&mut rt);
+    rt.update(|s, tx| s.events(vec![Event::Position(3., [1., 0., 0., 0., 0.])], tx));
+    for _ in 0..6 {
+        rt.frame(1. / 60.);
+    }
+    assert!(!changed(rect, &idle, &snapshot(&mut rt)));
+    rt.update(|s, tx| s.events(vec![Event::Position(3.1, [0., 0., 0., 0., 1.])], tx));
+    for _ in 0..6 {
+        rt.frame(1. / 60.);
+    }
+    let peak = snapshot(&mut rt);
+    assert!(changed(rect, &idle, &peak));
+    for _ in 0..40 {
+        rt.frame(0.1);
+    }
+    assert!(!changed(rect, &idle, &snapshot(&mut rt)));
 }

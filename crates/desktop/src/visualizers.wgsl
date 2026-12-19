@@ -31,6 +31,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let together = mode == 1u;
     let mirror = mode == 3u;
     let bands = mode == 4u;
+    let standing = mode == 5u;
     let travel = select(x, abs(2.*x - 1.), mirror);
     let age = travel * cfg.y * 20. - u_rune.params[1].y;
     let fade = smoothstep(0., .045, min(x, 1.-x));
@@ -41,7 +42,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         let f = f32(i);
         if shape.z >= 0. && f != shape.z { continue; }
         var signal = rune_param(i);
-        if !together {
+        if !together && !standing {
             signal = envelope(age,i);
         }
         var weight = 1.;
@@ -58,14 +59,17 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         // Counter-moving oscillators like the original Drift in Together.
         // On attacks, bend the phase as well as lifting the amplitude so
         // a hit is visible even if it arrives at a wave's zero crossing.
+        // Standing uses a fixed spatial profile. Only amplitude and glow
+        // follow the current band, with no phase shift or playback history.
         let direction = select(1., -1., together && i%2u == 1u);
-        let phase = 6.283185 * (shape.x * path - direction * shape.w) * (1. + .3*f) + 2.4*f;
+        let offset = select(direction * shape.w, 0., standing);
+        let phase = 6.283185 * (shape.x * path - offset) * (1. + .3*f) + 2.4*f;
         let kick = cfg.x * signal;
         let bend = select(0., .95*kick, pulse || together);
         let carrier = .84*sin(phase + bend) + .16*sin(phase*2. + f + bend);
         let spread = cfg.z * select(1., weight, bands);
         let center = (.36 - .18*f)*spread;
-        let amplitude = (.30*cfg.w + select(.36, .51, pulse || together)*kick) * (1. - .76*spread);
+        let amplitude = (.30*cfg.w + select(.36, .51, pulse || together || standing)*kick) * (1. - .76*spread);
         let wave = center + (.48 - abs(center))*tanh(amplitude*carrier*taper*weight/(.48-abs(center)));
         let dist = abs(uv.y - .5 - wave)*u_rune.size.y;
         // Measure the stroke perpendicular to the curve to keep steep attacks legible.
