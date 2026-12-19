@@ -88,7 +88,7 @@ impl Music {
         let footer = click("server", A::Settings)
             .px(8.)
             .gap(10.)
-            .h(56.)
+            .h(40.)
             .child(self.icon(HardDrives, NAV_INK))
             .child(weight(&m.server, 14., NAV_INK, 500.).grow(1.).shrink())
             .child(self.icon(CaretUpDown, NAV_INK));
@@ -112,7 +112,7 @@ impl Music {
                     .child(label("Review playlist edits", 13., ACCENT)),
             )
         }
-        sidebar.child(footer).child(
+        sidebar.child(col().py(8.).child(footer)).child(
             el().absolute(NAV - 1., 0.)
                 .w(1.)
                 .h_full()

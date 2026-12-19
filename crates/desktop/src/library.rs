@@ -275,9 +275,10 @@ impl Music {
             .h(31.)
             .child(label("#", 12., DIM).w(32.));
         if matches!(m.view, View::Album { .. }) {
-            headers = headers
-                .child(label("Title", 12., DIM).w(l.title))
-                .child(label("Artist", 12., DIM).w(l.album));
+            headers = headers.child(label("Title", 12., DIM).w(l.title));
+            if m.show_credits {
+                headers = headers.child(label("Artist", 12., DIM).key("artist-column").w(l.album));
+            }
         } else {
             let mut title = line()
                 .w(l.title)
@@ -350,13 +351,14 @@ impl Music {
                     )
             });
         if detail {
-            song = song
-                .child(label(&it.title, 14., if playing { ACCENT } else { INK }).w(l.title))
-                .child(if self.m.show_credits && !it.hide_credit {
+            song = song.child(label(&it.title, 14., if playing { ACCENT } else { INK }).w(l.title));
+            if self.m.show_credits {
+                song = song.child(if !it.hide_credit {
                     credits(it, 14.).w(l.album)
                 } else {
                     el().w(l.album)
-                })
+                });
+            }
         } else {
             song = song
                 .child(self.art(it, 40.))

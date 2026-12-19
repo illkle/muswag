@@ -1,8 +1,12 @@
-# Electron and GPUI comparison
+# Desktop benchmarks
+
+[Compare GPUI and Rune](gpui-rune.md) for paired launch, navigation and memory measurements on the same catalogs.
+
+## Electron and GPUI comparison
 
 [Raw measurements](electron-gpui.csv) compare Electron master at `c77bbf7` with Rust GPUI at `d71893e` on an Apple M1 Mac with 16 GB of RAM. Both used instrumented builds, 1180 × 760 windows, and matching offline catalogs of 10,000 and 100,000 synthetic songs. Artwork was cached on disk. Electron used production Vite bundles in the Electron runtime. GPUI used a Rust release build.
 
-## Reading the results
+### Reading the results
 
 - **Launch** measures process start to a populated Songs or Albums view. Each build ran five times per library and starting view. Electron normally starts on Albums and GPUI on Songs. The three fresh-profile trials used the 100,000-song catalog and existing artwork with OS caches enabled. They exclude initial sync and do not measure post-reboot startup.
 - **Navigation** includes three rounds per Songs launch. Round 1 is the first visit in that process. Rounds 2 and 3 include cache hits. Timings end at populated DOM layout in Electron and scene preparation in GPUI. They exclude display presentation. Artwork timing starts when opening the album grid and ends when the first eight covers are decoded and available.

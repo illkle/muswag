@@ -7,20 +7,23 @@ pub struct Search {
     pub text: String,
     pub hits: Vec<(Item, View)>,
     pub cursor: Option<usize>,
-    ready: bool,
+    displayed_query: Option<String>,
 }
 impl Search {
     pub fn visible(&self) -> bool {
-        self.focused && !self.text.is_empty() && self.ready
+        self.focused && self.displayed_query.is_some()
+    }
+    pub fn current(&self) -> bool {
+        self.displayed_query.as_ref() == Some(&self.text)
     }
     pub fn height(&self) -> f32 {
         (self.hits.len().max(1) as f32 * crate::ROW).min(360.) + 10.
     }
     pub fn set(&mut self, query: String, hits: Vec<Hit>) {
-        if query != self.text || !self.focused {
+        if query != self.text || query.is_empty() {
             return;
         }
-        self.ready = true;
+        self.displayed_query = Some(query);
         self.cursor = None;
         self.hits = hits
             .into_iter()
@@ -67,11 +70,14 @@ impl Search {
 }
 impl<I> Model<I> {
     pub fn search_changed(&mut self, text: String) {
-        self.search = Search {
-            focused: true,
-            text,
-            ..Default::default()
-        };
+        // Keep the last response mounted while the worker handles the next
+        // keystroke. Only matching results may be activated.
+        if text.is_empty() {
+            self.search = Search::default();
+        }
+        self.search.focused = true;
+        self.search.text = text;
+        self.search.cursor = None;
         if !self.search.text.is_empty() {
             self.send(Request::Search(self.search.text.clone()));
         }
@@ -80,7 +86,7 @@ impl<I> Model<I> {
         let search = &mut self.search;
         match key {
             "escape" => *search = Search::default(),
-            "up" | "down" if !search.hits.is_empty() => {
+            "up" | "down" if search.current() && !search.hits.is_empty() => {
                 let n = search.hits.len();
                 search.cursor = Some(match (key, search.cursor) {
                     ("down", Some(i)) => (i + 1) % n,
@@ -89,7 +95,9 @@ impl<I> Model<I> {
                 })
             }
             "enter" => {
-                if let Some((_, target)) = search.hits.get(search.cursor.unwrap_or(0)) {
+                if search.current()
+                    && let Some((_, target)) = search.hits.get(search.cursor.unwrap_or(0))
+                {
                     let target = target.clone();
                     self.act(Action::Open(target))
                 }

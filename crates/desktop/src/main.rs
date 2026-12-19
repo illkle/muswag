@@ -42,7 +42,7 @@ enum DropTarget {
     Row(usize),
     Playlist(String),
 }
-const QUEUE_TOP: f32 = 44.;
+
 struct Music {
     icons: Icons<Pixels>,
     m: Model<Pixels>,
@@ -94,6 +94,13 @@ impl Music {
             self.refresh_library();
         }
         for event in batch {
+            if let Event::Results(query, hits) = &event
+                && !hits.is_empty()
+                && query == &self.m.search.text
+                && self.m.search.visible()
+            {
+                tx.scroll_to_instant("matches", 0., 0.);
+            }
             self.m.update(event, make);
         }
         self.refresh_inputs(old, tx);
@@ -366,11 +373,13 @@ impl Music {
             .child(search);
         if m.view == View::Albums {
             let (order, icon) = m.album_control();
+            let compact = (l.main - l.search) / 2. < 176.;
+            let split = !compact && m.prefs.album_order != "added";
             let mut button = click("order", A::AlbumMenu)
+                .corners(if split { [10., 0., 0., 10.] } else { [10.; 4] })
                 .h(32.)
                 .center()
                 .child(self.icon(SlidersHorizontal, DIM));
-            let compact = (l.main - l.search) / 2. < 176.;
             if !compact {
                 button = button.px(11.).gap(6.).child(weight(order, 14., DIM, 500.));
             } else {
@@ -378,12 +387,13 @@ impl Music {
             }
             let mut controls = line()
                 .absolute(8., 5.)
+                .padding(1.)
                 .h(34.)
                 .radius(11.)
                 .fill(rgb(PANEL))
                 .border(1., rgb(BORDER))
                 .child(button);
-            if !compact && m.prefs.album_order != "added" {
+            if split {
                 let reverse = match m.prefs.album_order.as_str() {
                     "year-desc" => "year",
                     "artist" => "artist-desc",
@@ -393,6 +403,7 @@ impl Music {
                 controls = controls.child(el().size(1., 32.).fill(rgb(TRACK))).child(
                     click("reverse", A::AlbumOrder(reverse))
                         .label("Reverse sort order")
+                        .corners([0., 10., 10., 0.])
                         .size(32., 32.)
                         .center()
                         .child(self.icon(icon, DIM)),
@@ -408,6 +419,7 @@ impl Music {
         for (i, (item, view)) in search.hits.iter().enumerate() {
             let hit = click(format!("hit-{i}"), A::Open(view.clone()))
                 .preserve_focus_on_press(true)
+                .disabled(!search.current())
                 .h(ROW)
                 .px(8.)
                 .gap(10.)
@@ -420,10 +432,17 @@ impl Music {
             });
         }
         if search.hits.is_empty() {
-            list = list.child(label("No results", 14., DIM).padding(8.))
+            list = line()
+                .h(ROW)
+                .px(8.)
+                .child(label("No results", 14., DIM).key("no-results"));
         }
         col()
             .key("results")
+            // Consume presses on empty space before they reach a tile or row underneath.
+            .preserve_focus_on_press(true)
+            .on_press(|_: &mut Self| {})
+            .role("group")
             .absolute((l.main - l.search) / 2., 41.)
             .size(l.search, search.height())
             .radius(11.)

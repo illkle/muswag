@@ -188,7 +188,7 @@ impl Music {
                 || !self.m.upcoming.is_empty())
         {
             let pos = self.queue_offset.get();
-            ("queue-scroll", pos, QUEUE_TOP, QUEUE_TOP + pos.viewport[1])
+            ("queue-scroll", pos, TOP, pos.viewport[1])
         } else if (NAV..left).contains(&x) && self.m.current_playlist().is_some_and(|p| !p.readonly)
         {
             let pos = self.offset.get();

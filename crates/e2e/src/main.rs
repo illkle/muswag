@@ -205,6 +205,15 @@ fn import_and_logout(profile: &Path) -> Result<()> {
 fn album(app: &mut App) -> Result<()> {
     app.click("search")?;
     app.type_text("Fixture")?;
+    app.wait("id:hit-0")?;
+    app.type_text("zzzzzz")?;
+    app.click("no-results")?;
+    ensure!(
+        app.wait("id:search")?["focused"] == true,
+        "empty results stole search focus"
+    );
+    app.click("clear")?;
+    app.type_text("Fixture")?;
     app.click("hit-0")?;
     app.wait("id:play-album")?;
     app.wait("id:row-3")?;

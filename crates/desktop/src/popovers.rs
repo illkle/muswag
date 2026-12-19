@@ -136,7 +136,7 @@ impl Music {
         };
         let separator = || col().py(4.).child(divider());
         popup("panel-Settings", NAV - 17.)
-            .pin(Some(8.), None, None, Some(64.))
+            .pin(Some(8.), None, None, Some(56.))
             .max_h(height - 80.)
             .scroll(ScrollSpec::default())
             .child(
@@ -194,7 +194,6 @@ impl Music {
                     .child(modes),
             )
             .child(separator())
-            .child(item("signin", A::SignIn, HardDrives, "Update login…"))
             .child(item("logout", A::Logout, SignOut, "Log out…"))
     }
 }

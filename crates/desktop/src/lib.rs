@@ -562,6 +562,10 @@ impl<I> Model<I> {
             self.prefs.queue_open,
             artist || matches!(self.view, View::Album { .. }),
         );
+        if matches!(self.view, View::Album { .. }) && !self.show_credits {
+            layout.title += layout.album + 12.;
+            layout.album = 0.;
+        }
         if self.view == View::Albums {
             let width = [130., 180., 240., 300.][self.prefs.tile_size.min(3)];
             layout.cols = (((layout.main - 32.) / width) as usize).max(1);

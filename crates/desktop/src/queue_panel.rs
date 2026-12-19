@@ -127,13 +127,17 @@ impl Music {
             .map(|n| n + 1)
             .sum::<usize>();
         let body = if count == 0 {
-            label("Queue is empty", 14., DIM).pt(12.)
+            label("Queue is empty", 14., DIM).pl(17.).pt(TOP + 12.)
         } else {
             col()
                 .key("queue-scroll")
                 .grow(1.)
                 .min_h(0.)
                 .scroll(ScrollSpec::default())
+                .scroll_margin(TOP)
+                .pl(17.)
+                .pr(16.)
+                .child(el().h(TOP))
                 .on_scroll_offset({
                     let position = self.queue_offset.clone();
                     move |p| position.set(p)
@@ -149,21 +153,28 @@ impl Music {
                             |s, i| s.queue_row(i),
                         ),
                 )
-                .scroll_bar_styled(bar_style())
+                .scroll_bar_styled(bar_style().track_offset(TOP, 0.))
         };
+        let background = rgb(if self.dragging.is_some() {
+            SELECT
+        } else {
+            SIDE
+        });
         col()
             .key("queue")
             .data(DropTarget::Queue)
             .w(QUEUE)
-            .pl(17.)
-            .pr(16.)
-            .pt(QUEUE_TOP)
-            .fill(rgb(if self.dragging.is_some() {
-                SELECT
-            } else {
-                SIDE
-            }))
+            .fill(background)
             .child(body)
+            .child(
+                el().key("queue-fade")
+                    .absolute(0., 0.)
+                    .w_full()
+                    .h(TOP)
+                    .window_drag()
+                    .wheel_passes_below()
+                    .gradient(background, background.alpha(0.)),
+            )
             .child(el().absolute(0., 0.).w(1.).h_full().fill(rgb(0x1e1e1e)))
     }
     fn queue_lengths(&self) -> [usize; 3] {

@@ -2,6 +2,8 @@
 
 [Raw timings and process footprints](rune.csv) for the Rune desktop before and after the Electron visual review. The earlier build is `ee0b270`. The revised build is the UI in this change. Both ran locally on an Apple M1 with 16 GB of RAM using stable Rust, release optimization and Rune's inspector enabled for automation.
 
+The [paired GPUI and Rune run](gpui-rune.md) reduces the automation wakeup interval from 40 ms to 1 ms. The times below include that earlier delay when a background window needed another frame, especially when opening the large playlist.
+
 ## Medians
 
 Launch and navigation each have five trials. Navigation below uses round 1 of each process, including any hits for previously visited pages. Memory has three trials per scenario. The first pair of data columns and the last pair each compare the same catalog across revisions.

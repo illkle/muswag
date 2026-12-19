@@ -254,6 +254,27 @@ fn dragging_to_queue_edge_scrolls_until_release() {
     draw(&mut rt);
     let (x, y) = rt.find("row-0").unwrap();
     let (qx, _) = rt.find("queue-scroll").unwrap();
+    rt.pointer_move(qx, 180.);
+    draw(&mut rt);
+    let [left, top, width, _] = rt.presented("queue-scroll").unwrap().0;
+    assert_eq!((top, left + width), (0., WIDTH));
+    let bar = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            e.key.as_deref() == Some("scroll-bar") && e.path.contains("queue-scroll-scroll-area")
+        })
+        .unwrap();
+    let [bx, _, bw, _] = rt.presented(&bar.path).unwrap().0;
+    let [row_x, _, row_w, _] = rt.presented("q-1").unwrap().0;
+    assert!(bx + bw >= WIDTH - 4. && row_x + row_w < bx);
+    rt.update(|_, tx| tx.scroll_to_instant("queue-scroll", 0., TOP + ROW - 10.));
+    draw(&mut rt);
+    assert_eq!(rt.presented("q-1").unwrap().0[1], 10.);
+    assert_eq!(
+        rt.presented("queue-fade").unwrap().0,
+        [left, 0., width, TOP]
+    );
     rt.pointer_down(x, y);
     rt.pointer_move(qx, HEIGHT - 6.);
     draw(&mut rt);
@@ -358,11 +379,12 @@ fn account_popover_and_dialogs_fit_the_minimum_window() {
         ("interval", Dialog::Sync),
         ("playback-settings", Dialog::Playback),
         ("updates", Dialog::About),
-        ("signin", Dialog::Login),
         ("logout", Dialog::Logout),
     ] {
         rt.click("server");
         draw(&mut rt);
+        assert!(rt.presented("signin").is_none());
+        assert_eq!(rt.presented("server").unwrap().0[3], 40.);
         let ([x, y, w, h], _) = rt.presented("panel-Settings").unwrap();
         assert!(x + w <= NAV && y > 0. && y + h <= rt.presented("server").unwrap().0[1]);
         rt.click(control);
@@ -393,4 +415,77 @@ fn playlist_form_has_a_multiline_description_and_a_checkbox() {
     rt.click("close");
     draw(&mut rt);
     assert!(rt.state.m.dialog.is_none());
+}
+
+#[test]
+fn search_keeps_focus_and_results_until_the_matching_reply() {
+    let mut rt = scene();
+    rt.update(|s, _| {
+        s.m.view = View::Albums;
+        s.refresh_library();
+    });
+    draw(&mut rt);
+    rt.click("search");
+    for _ in 0..3 {
+        key(&mut rt, Key::Text("a".into()), false, false);
+        rt.update(|s, tx| {
+            let hits = (0..20)
+                .map(|i| muswag_library::Hit {
+                    kind: muswag_library::Kind::Album,
+                    record: muswag_library::Record {
+                        id: i.to_string(),
+                        title: format!("Album {i}"),
+                        ..Default::default()
+                    },
+                })
+                .collect();
+            s.events(vec![Event::Results("a".into(), hits)], tx);
+        });
+        draw(&mut rt);
+        let before = rt.presented("results").unwrap().0;
+        key(&mut rt, Key::Text("z".into()), false, false);
+        assert_eq!(rt.presented("results").unwrap().0, before);
+        rt.update(|s, tx| s.events(vec![Event::Results("a".into(), vec![])], tx));
+        draw(&mut rt);
+        assert!(rt.presented("hit-0").is_some());
+        key(&mut rt, Key::Enter, false, false);
+        rt.click("hit-0");
+        draw(&mut rt);
+        assert_eq!(rt.state.m.view, View::Albums);
+        rt.update(|s, tx| s.events(vec![Event::Results("az".into(), vec![])], tx));
+        draw(&mut rt);
+        let [_, y, _, h] = rt.presented("results").unwrap().0;
+        let [_, top, _, height] = rt.presented("no-results").unwrap().0;
+        assert!((top + height / 2. - y - h / 2.).abs() < 1.);
+        rt.click("no-results");
+        draw(&mut rt);
+        assert_eq!(rt.presented_focus_key(), Some("search"));
+        assert!(rt.state.m.selected.rows.is_empty());
+        assert_eq!(rt.state.m.view, View::Albums);
+        assert!(rt.state.m.search.visible());
+        rt.click("clear");
+        draw(&mut rt);
+        assert!(rt.presented("results").is_none());
+    }
+}
+
+#[test]
+fn album_title_uses_the_space_of_an_unused_artist_column() {
+    let mut rt = scene();
+    for show in [false, true] {
+        rt.update(|s, _| {
+            s.m.view = View::Album {
+                id: "album".into(),
+                name: "Album".into(),
+            };
+            s.m.show_credits = show;
+            s.refresh_library();
+        });
+        draw(&mut rt);
+        assert_eq!(rt.presented("artist-column").is_some(), show);
+        let l = rt.state.m.layout(WIDTH);
+        assert_eq!(l.album > 0., show);
+        let [x, _, w, _] = rt.presented("row-0").unwrap().0;
+        assert!(x + w <= WIDTH);
+    }
 }
