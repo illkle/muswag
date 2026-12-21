@@ -854,14 +854,7 @@ fn playing_row_transitions_on_gpu() {
     assert!(strip(&idle, 0.8) > strip(&half, 0.8) + 8.);
     rt.update(|s, tx| s.events(vec![Event::Position(1., [1.; BAND_COUNT])], tx));
     let hit = capture(&mut rt, 6);
-    let radius = |frame: &[u8]| {
-        let ring = dots(frame);
-        ring.iter()
-            .map(|&(x, y)| (x as f32).hypot(y as f32))
-            .sum::<f32>()
-            / ring.len() as f32
-    };
-    assert!(radius(&hit) > radius(&idle) + 2.);
+    assert_ne!(dots(&hit), dots(&idle));
     assert!(strip(&hit, 0.2) > strip(&idle, 0.2));
     rt.update(|s, tx| s.events(vec![Event::Player(Update::Pause(true))], tx));
     let halfway = capture(&mut rt, 10);
@@ -879,7 +872,7 @@ fn playing_row_transitions_on_gpu() {
     assert_eq!(strip(&paused, 0.2), strip(&still, 0.2));
     rt.update(|s, tx| s.events(vec![Event::Player(Update::Pause(false))], tx));
     let resumed = capture(&mut rt, 30);
-    assert!((radius(&resumed) - radius(&idle)).abs() < 0.5);
+    assert_ne!(dots(&resumed), dots(&paused));
 
     // A very fast load may begin and end before Rune renders a single frame.
     rt.update(|s, tx| {
@@ -898,43 +891,37 @@ fn playing_row_transitions_on_gpu() {
     let full = capture(&mut rt, 12);
     assert!(strip(&full, 0.8) > strip(&sweeping, 0.8) + 8.);
 
-    // Locate the first extended dot, then predict the other positions from
-    // elapsed time. The band order and the rotation must both be clockwise.
-    let mut origin = None;
-    for band in 0..BAND_COUNT {
-        let mut bands = [0.; BAND_COUNT];
-        bands[band] = 1.;
-        rt.update(|s, tx| s.events(vec![Event::Position(2., bands)], tx));
-        let hit = capture(&mut rt, 6);
-        let points = dots(&hit);
-        let (start, angle) = *origin.get_or_insert_with(|| {
-            let (mut x, mut y) = (0_f32, 0_f32);
-            for &(dx, dy) in &points {
-                let (dx, dy) = (dx as f32 + 0.5, dy as f32 + 0.5);
-                if dx.hypot(dy) > 9. {
-                    x += dx;
-                    y += dy;
-                }
-            }
-            (rt.clock(), x.atan2(-y) / std::f32::consts::TAU)
-        });
-        let rotation = angle + (rt.clock() - start) as f32 / 24.;
-        let mut radii = [0_f32; BAND_COUNT];
-        for (x, y) in points {
+    // Measure the bright spokes away from the centre, where both
+    // groups can overlap as one fades and the next begins.
+    let burst = |frame: &[u8]| {
+        let mut mask = 0u16;
+        let mut outer = 0_f32;
+        for (x, y) in dots(frame) {
             let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
-            let turn = (x.atan2(-y) / std::f32::consts::TAU - rotation + 0.5 / BAND_COUNT as f32)
-                .rem_euclid(1.);
-            let sector = (turn * BAND_COUNT as f32) as usize;
-            radii[sector] = radii[sector].max(x.hypot(y));
-        }
-        assert!(radii[band] > 10., "band {band}: {radii:?}");
-        for (i, radius) in radii.iter().enumerate() {
-            if i != band {
-                assert!((5.5..9.).contains(radius), "band {band}: {radii:?}");
+            let radius = x.hypot(y);
+            if radius > 5. {
+                outer = outer.max(radius);
+                let angle = y.atan2(x) / std::f32::consts::TAU;
+                let slot = (angle * 12.).round() as i32;
+                mask |= 1 << slot.rem_euclid(12);
             }
         }
-        // Expire the sample and its release before exciting the next band.
-        rt.frame(0.25);
-        rt.frame(0.25);
+        (mask, outer)
+    };
+    // Sample every 100 ms in silence. Each set of six dots travels out
+    // by about 3 px in 300 ms, then the opposite set takes over.
+    let samples: Vec<_> = (0..20).map(|_| burst(&capture(&mut rt, 6))).collect();
+    for (first, next) in [(0x555, 0xaaa), (0xaaa, 0x555)] {
+        assert!(
+            samples.windows(7).any(|s| {
+                s[0].0 == first && s[3].0 == first && s[3].1 > s[0].1 + 1.5 && s[6].0 == next
+            }),
+            "{samples:?}"
+        );
     }
+
+    rt.set_system_reduced_motion(true);
+    let reduced = capture(&mut rt, 2);
+    assert_eq!(burst(&reduced).0, 0xfff);
+    assert_eq!(dots(&reduced), dots(&capture(&mut rt, 30)));
 }

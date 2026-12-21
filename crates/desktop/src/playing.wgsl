@@ -4,32 +4,44 @@ fn swatch(index: u32) -> vec3<f32> {
     return vec3<f32>(f32(c >> 16u), f32((c >> 8u) & 255u), f32(c & 255u))/255.;
 }
 
-fn dots(p: vec2<f32>, t: f32, spin: f32, playing: f32, pause: f32) -> f32 {
+fn mark(p: vec2<f32>, center: vec2<f32>, size: f32, opacity: f32, pause: f32) -> f32 {
+    let delta = abs(p-center);
+    // Close the gaps gently as the dots touch.
+    let dist = length(vec2(delta.x, max(0., delta.y - 1.1*pause*pause)));
+    let radius = mix(size, 1.64, pause);
+    return (1.-smoothstep(radius-.5,radius+.5,dist))*mix(opacity,1.,pause);
+}
+
+fn dots(p: vec2<f32>, t: f32, motion: f32, playing: f32, pause: f32) -> f32 {
     if dot(p,p) > 196. { return 0.; }
-    // Round to the nearest slot only for the pause destination. Each band
-    // moves continuously around the circle, including across the vertical.
-    let offset = u32(floor(spin*12. + .5));
-    var ink = 0.;
-    for (var band = 0u; band < 12u; band++) {
-        let turn = (f32(band)-2.5)/12. + spin;
-        let angle = turn*6.2831853;
-        let level = rune_param(12u + band);
-        let radius = mix(8., 6.4 + 5.7*level, playing);
-        let circle = radius*vec2(cos(angle),sin(angle));
-        let slot = (band + offset) % 12u;
-        let row = f32(min(slot, 11u-slot)) - 2.5;
-        let bar = vec2(select(-3.2, 3.2, slot < 6u), row*2.52);
-        let center = mix(circle, bar, pause);
-        let phase = fract(t*.82 - turn);
-        let head = smoothstep(0., .09, phase)*exp2(-4.*max(0., phase-.09));
-        let loading = (1.-playing)*(1.-pause);
-        let size = mix(mix(1.37, 1.10 + head*.70, loading), 1.64, pause);
-        let delta = abs(p-center);
-        // Close the gaps gently as the dots touch.
-        let dist = length(vec2(delta.x, max(0., delta.y - 1.1*pause*pause)));
-        ink = max(ink, (1.-smoothstep(size-.5,size+.5,dist))*mix(1.,.29+.71*head,loading));
+    var spinner = 0.;
+    var outward = 0.;
+    // Two groups of six, half a cycle and 30 degrees apart.
+    for (var group = 0u; group < 2u; group++) {
+        let age = fract(t*.83 + .5*f32(group));
+        let radius = mix(8., 1.+11.5*age, motion);
+        let fade = smoothstep(0.,.20,age)*(1.-smoothstep(.59,1.,age));
+        let size = .66 + .92*sin(3.141593*age);
+        for (var i = 0u; i < 6u; i++) {
+            let spoke = 2u*i + group;
+            let turn = f32(spoke)/12.;
+            let angle = turn*6.2831853;
+            let dir = vec2(cos(angle),sin(angle));
+            // Count clockwise from the top to line up six dots per bar.
+            let slot = (spoke + 3u) % 12u;
+            let row = f32(min(slot, 11u-slot)) - 2.5;
+            let bar = vec2(select(-3.2, 3.2, slot < 6u), row*2.52);
+            let center = mix(radius*dir, bar, pause);
+            outward = max(outward, mark(p,center,mix(1.37,size,motion),mix(1.,fade,motion),pause));
+            if playing < 1. {
+                let phase = fract(t*.82 - turn);
+                let head = smoothstep(0., .09, phase)*exp2(-4.*max(0., phase-.09));
+                let pos = mix((8.+2.*playing)*dir,bar,pause);
+                spinner = max(spinner, mark(p,pos,1.10+head*.70,.29+.71*head,pause));
+            }
+        }
     }
-    return ink;
+    return mix(spinner,outward,playing);
 }
 
 fn pool(uv: vec2<f32>, angle: f32, pulse: f32) -> f32 {

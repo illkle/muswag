@@ -7,8 +7,6 @@ use std::sync::LazyLock;
 pub(super) static SHADER: LazyLock<ShaderSpec> =
     LazyLock::new(|| ShaderSpec::new(include_str!("playing.wgsl")));
 
-const TURN_SECONDS: f32 = 24.;
-
 // Two cascaded low-pass filters, integrated exactly for a constant target.
 // Retaining the intermediate value keeps velocity continuous on reversal.
 fn ease(value: f32, lead: &mut f32, target: f32, step: f32) -> f32 {
@@ -21,7 +19,6 @@ fn ease(value: f32, lead: &mut f32, target: f32, step: f32) -> f32 {
 #[derive(Default)]
 struct Envelope {
     baseline: Spectrum,
-    dots: Spectrum,
     peak: [f32; 3],
     rise: [f32; 3],
     pools: [f32; 3],
@@ -30,20 +27,11 @@ struct Envelope {
 impl Envelope {
     fn advance(&mut self, dt: f32, input: Spectrum) {
         let follow = 1. - (-dt / 0.16).exp();
-        let attack = 1. - (-dt / 0.035).exp();
-        let release = 1. - (-dt / 0.115).exp();
         let mut energy = [0_f32; 3];
         for (i, level) in input.into_iter().enumerate() {
             let onset = (level - self.baseline[i]).max(0.);
             self.baseline[i] += (level - self.baseline[i]) * follow;
-            // Keep sustained notes visible and give each band its own attack
-            // and release. A kick must never push the treble dots out.
-            let strength = level * level * (3. - 2. * level);
-            let target = (0.85 * strength + 1.25 * onset).min(1.);
-            let delta = target - self.dots[i];
-            self.dots[i] += delta * if delta > 0. { attack } else { release };
-
-            // Only the background pools share levels, four bands per colour.
+            // Four neighbouring bands drive each pool of colour.
             let hit = (0.25 * level + 2.2 * onset).min(1.);
             energy[i / 4] = energy[i / 4].max(level + (hit - level) * 0.54);
         }
@@ -65,12 +53,10 @@ pub(super) struct Indicator {
     pub running: Cell<bool>,
     previous: Option<f64>,
     envelope: Envelope,
-    rotation: f32,
-    // Three glow levels and the clockwise rotation in turns.
+    // Three glow levels and a motion flag for the dots.
     signal: Live<[f32; 4]>,
-    dots: [Live<[f32; 4]>; 3],
     pause_lead: f32,
-    // Orbit time, loading sweep, spinner-to-ring blend, pause blend.
+    // Animation time, loading sweep, spinner-to-burst blend, pause blend.
     transport: Live<[f32; 4]>,
 }
 
@@ -81,9 +67,7 @@ impl Default for Indicator {
             running: Cell::new(false),
             previous: None,
             envelope: Envelope::default(),
-            rotation: 0.,
-            signal: Live::new([0.; 4]),
-            dots: std::array::from_fn(|_| Live::new([0.; 4])),
+            signal: Live::new([0., 0., 0., 1.]),
             pause_lead: 0.,
             transport: Live::new([0., 1., 1., 0.]),
         }
@@ -96,21 +80,18 @@ impl Indicator {
         let light = if theme::color(BG) == BG { 0. } else { 1. };
         let shader = ElementShader::new(&*SHADER).uniform_vec4([a, b, c, light]);
         if self.running.get() {
-            let mut shader = shader.live_vec4(&self.signal).live_vec4(&self.transport);
-            for group in &self.dots {
-                shader = shader.live_vec4(group);
-            }
-            shader.clock(true)
+            shader
+                .live_vec4(&self.signal)
+                .live_vec4(&self.transport)
+                .clock(true)
         } else {
             // Reduced motion and settled pauses keep the artwork, without a clock.
-            shader
-                .uniform_vec4([0., 0., 0., self.rotation])
-                .uniform_vec4([
-                    self.transport.get()[0],
-                    1.,
-                    1.,
-                    if playing { 0. } else { 1. },
-                ])
+            shader.uniform_vec4([0.; 4]).uniform_vec4([
+                self.transport.get()[0],
+                1.,
+                1.,
+                if playing { 0. } else { 1. },
+            ])
         }
     }
 
@@ -122,7 +103,7 @@ impl Indicator {
         self.sample.set(None);
         if self.previous.take().is_some() {
             self.envelope = Envelope::default();
-            self.publish();
+            self.signal.set([0., 0., 0., 1.]);
         }
         if !playing {
             self.pause_lead = 1.;
@@ -145,14 +126,6 @@ impl Indicator {
         self.previous = Some(now);
     }
 
-    fn publish(&self) {
-        let [bass, mid, treble] = self.envelope.pools;
-        self.signal.set([bass, mid, treble, self.rotation]);
-        for (group, levels) in self.dots.iter().zip(self.envelope.dots.as_chunks::<4>().0) {
-            group.set(*levels);
-        }
-    }
-
     fn advance(&mut self, now: f64, playing: bool, waiting: bool, fraction: Option<f32>) {
         let Some(previous) = self.previous.replace(now) else {
             return;
@@ -170,6 +143,12 @@ impl Indicator {
         // a slow download share the same path, even if mpv is already playing.
         let progress = if waiting { fraction.unwrap_or(0.) } else { 1. };
         let fill = progress.clamp(fill - dt / 0.30, fill + dt / 0.30);
+        // Freeze both groups at their current radii. A new burst must not
+        // start while the dots are moving into the pause bars.
+        if !playing {
+            self.transport.set([time, fill, mix, pause]);
+            return;
+        }
         let mix = if waiting {
             (mix - dt / 0.22).max(0.)
         } else {
@@ -177,23 +156,14 @@ impl Indicator {
         };
         self.transport
             .set([time + dt * (1. - pause), fill, mix, pause]);
-        // Morph directly from the last spectrum. Releasing every band here
-        // would pull the dots to the centre before they reached their bars.
-        if !playing {
-            return;
-        }
-        // Keep each dot assigned to the same bar until the pause morph has
-        // fully reversed. The loading highlight runs on its own clock.
-        if pause == 0. {
-            self.rotation = (self.rotation + dt * mix / TURN_SECONDS).fract();
-        }
         let input = self
             .sample
             .get()
             .filter(|(t, _)| !waiting && now - t < 0.2)
             .map_or(Spectrum::default(), |(_, bands)| bands);
         self.envelope.advance(dt, input);
-        self.publish();
+        let [bass, mid, treble] = self.envelope.pools;
+        self.signal.set([bass, mid, treble, 1.]);
     }
 }
 
@@ -220,7 +190,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_band_moves_one_dot_and_its_pool_fades_more_slowly() {
+    fn each_band_lights_one_pool_and_fades_gradually() {
         for band in 0..muswag_library::player::BAND_COUNT {
             let pool = band / 4;
             let mut env = Envelope::default();
@@ -228,36 +198,32 @@ mod tests {
             hit[band] = 1.;
             env.advance(0.06, hit);
             assert!((0.05..0.25).contains(&env.pools[pool]));
-            let first = env.dots[band];
-            assert!(first > 0.75);
-            assert_eq!(env.dots.iter().filter(|&&v| v > 0.).count(), 1);
             env.advance(0.14, Spectrum::default());
             let peak = env.pools[pool];
             assert!(peak > 0.4);
-            assert!(env.dots[band] < first);
             assert_eq!(env.pools.iter().filter(|&&v| v > 0.).count(), 1);
             env.advance(0.25, Spectrum::default());
             env.advance(0.25, Spectrum::default());
             assert!(env.pools[pool] > 0. && env.pools[pool] < peak);
-            assert!(env.dots[band] < 0.02);
         }
     }
 
     #[test]
-    fn ring_turns_once_in_24_seconds_and_waits_for_the_pause_morph() {
-        let mut indicator = Indicator::default();
-        indicator.advance(0., true, false, None);
-        for i in 1..=97 {
-            indicator.advance(i as f64 * 0.25, true, false, None);
-            assert!((indicator.rotation - (i as f32 / 96.).fract()).abs() < 1e-5);
+    fn bursts_keep_time_with_or_without_audio() {
+        let mut silent = Indicator::default();
+        let mut loud = Indicator::default();
+        for i in 0..=60 {
+            let now = i as f64 / 60.;
+            loud.sample
+                .set(Some((now, [1.; muswag_library::player::BAND_COUNT])));
+            silent.advance(now, true, false, None);
+            loud.advance(now, true, false, None);
+            assert_eq!(silent.transport.get(), loud.transport.get());
         }
-        let angle = indicator.rotation;
-        indicator.advance(24.4, false, false, None);
-        indicator.advance(24.5, true, false, None);
-        assert_eq!(indicator.rotation, angle);
-        indicator.advance(24.75, true, false, None);
-        indicator.advance(25., true, false, None);
-        assert!(indicator.rotation > angle);
+        assert!((silent.transport.get()[0] - 1.).abs() < 1e-5);
+        assert_eq!(silent.signal.get()[3], 1.);
+        assert_eq!(loud.signal.get()[3], 1.);
+        assert_ne!(silent.envelope.pools, loud.envelope.pools);
     }
 
     #[test]
@@ -298,20 +264,20 @@ mod tests {
     }
 
     #[test]
-    fn pause_eases_from_the_last_spectrum_and_reverses_smoothly() {
+    fn pause_eases_from_the_current_burst_and_reverses_smoothly() {
         let mut indicator = Indicator::default();
         indicator.advance(0., true, false, None);
         let mut input = Spectrum::default();
         input[2] = 1.;
         indicator.sample.set(Some((0.05, input)));
         indicator.advance(0.05, true, false, None);
-        let initial = indicator.envelope.dots;
-        assert!(initial[2] > 0.5);
+        let initial = indicator.transport.get();
+        assert!(indicator.envelope.pools[0] > 0.);
         let mut previous = 0.;
         let mut steps = Vec::new();
         for tick in 1..=6 {
             indicator.advance(0.05 + tick as f64 * 0.04, false, false, None);
-            assert_eq!(indicator.envelope.dots, initial);
+            assert_eq!(indicator.transport.get()[..3], initial[..3]);
             let pause = indicator.transport.get()[3];
             steps.push(pause - previous);
             previous = pause;

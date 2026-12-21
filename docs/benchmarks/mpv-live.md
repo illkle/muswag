@@ -4,9 +4,9 @@
 
 ## How it works
 
-The [mpv lavfi bridge](https://mpv.io/manual/stable/#audio-filters) runs an FFmpeg audio filter graph in the player process. One decoder feeds both branches. `asplit` forwards one output to the usual audio path. The second branch mixes to mono at 24 kHz and groups 960 samples per frame. Two filter stages per band reduce overlap between neighbouring dots. The outer bands use a 64 Hz low-pass filter and a 6300 Hz high-pass filter. The ten [band-pass filters](https://ffmpeg.org/ffmpeg-filters.html#bandpass) in between have centres at 80, 125, 200, 315, 500, 800, 1250, 2000, 3150 and 5000 Hz.
+The [mpv lavfi bridge](https://mpv.io/manual/stable/#audio-filters) runs an FFmpeg audio filter graph in the player process. One decoder feeds both branches. `asplit` forwards one output to the usual audio path. The second branch mixes to mono at 24 kHz and groups 960 samples per frame. Two filter stages per band reduce overlap between neighbouring bands. The outer bands use a 64 Hz low-pass filter and a 6300 Hz high-pass filter. The ten [band-pass filters](https://ffmpeg.org/ffmpeg-filters.html#bandpass) in between have centres at 80, 125, 200, 315, 500, 800, 1250, 2000, 3150 and 5000 Hz.
 
-`join` packs the twelve bands into separate channels for [astats](https://ffmpeg.org/ffmpeg-filters.html#astats) to measure their RMS levels. An [ametadata](https://ffmpeg.org/ffmpeg-filters.html#metadata_002c-ametadata) sink writes timestamps and dB readings to stdout every 40 ms, about 12 kB/s. No PCM leaves mpv in this mode. Each dot has its own attack and release. Only the background combines neighbouring bands into three groups of four.
+`join` packs the twelve bands into separate channels for [astats](https://ffmpeg.org/ffmpeg-filters.html#astats) to measure their RMS levels. An [ametadata](https://ffmpeg.org/ffmpeg-filters.html#metadata_002c-ametadata) sink writes timestamps and dB readings to stdout every 40 ms, about 12 kB/s. No PCM leaves mpv in this mode. The background combines neighbouring bands into three groups of four. The two groups of six dots follow the animation clock independently of the meter.
 
 A Lua script or [C plugin](https://mpv.io/manual/stable/#c-plugins) has access to the client API. This API has no general callback for decoded audio samples. Observing `af-metadata/meter` worked with a simple inline level filter. With our analysis branch ending in `anullsink`, the property exposed no readings. The dedicated output pipe worked in both ordinary playback and accelerated tests.
 
@@ -16,7 +16,7 @@ On macOS with mpv 0.42.0 and FFmpeg 9.1, the twelve test tones peaked in their e
 
 mpv decodes ahead of the audio clock. On null audio output the median lead was about 320 ms. Muswag keeps up to 64 timestamped frames, interpolates at `time-pos` and expires missing readings after 100 ms. A separate reader drains stdout independently of the UI and private IPC. Playback changes and seeks reset the timeline. No spectrum files are written.
 
-Engine discovery tests the filter with a short 900 Hz tone on the null output. If the probe fails, playback remains available with an idle ring. The desktop attaches the filter for the visible playing row when its shader is ready. Rune suspends drawing when the window is hidden or the OS reports it as fully covered. Muswag then detaches the filter, as it does on scrolling away, pause, buffering or reduced motion. A change of focus alone leaves both running. On resume the dots wait for the first new samples to reach the playback clock.
+Engine discovery tests the filter with a short 900 Hz tone on the null output. If the probe fails, playback and dot animation remain available. The desktop attaches the filter for the visible playing row when its shader is ready. Rune suspends drawing when the window is hidden or the OS reports it as fully covered. Muswag then detaches the filter, as it does on scrolling away, pause, buffering or reduced motion. A change of focus alone leaves both running. On resume the dots start moving immediately and the background reacts as new samples reach the playback clock.
 
 ## Reproduce
 
