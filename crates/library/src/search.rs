@@ -114,6 +114,10 @@ impl Index {
     }
 }
 
+// At the same match quality, show collections and artists before individual
+// songs. Include this in the heap cutoff so short tracks can't crowd out albums.
+type Rank = (u8, bool, usize);
+
 struct Query<'a> {
     text: &'a str,
     phrase: Finder<'a>,
@@ -139,25 +143,27 @@ impl<'a> Query<'a> {
         title: &str,
         artist: &str,
         extra: &str,
-        worst: (u8, usize),
-    ) -> Option<(u8, usize)> {
+        kind: Kind,
+        worst: Rank,
+    ) -> Option<Rank> {
+        let rank = |weight| (weight, kind == Kind::Song, title.len());
         // Later rows lose ties. Once the heap is full, skip increasingly
         // expensive checks as soon as the remaining ranks cannot improve it.
         let weight = if title == self.text {
             0
-        } else if (1, title.len()) >= worst {
+        } else if rank(1) >= worst {
             return None;
         } else if title.starts_with(self.text) {
             1
-        } else if (2, title.len()) >= worst {
+        } else if rank(2) >= worst {
             return None;
         } else if self.phrase.find(title.as_bytes()).is_some() {
             2
-        } else if (3, title.len()) >= worst {
+        } else if rank(3) >= worst {
             return None;
         } else if self.phrase.find(artist.as_bytes()).is_some() {
             3
-        } else if (4, title.len()) >= worst {
+        } else if rank(4) >= worst {
             return None;
         } else if !extra.is_empty() && self.phrase.find(extra.as_bytes()).is_some()
             || self.words.len() > 1
@@ -168,7 +174,7 @@ impl<'a> Query<'a> {
                 })
         {
             4
-        } else if (5, title.len()) >= worst {
+        } else if rank(5) >= worst {
             return None;
         } else if self.typo
             && [title, artist].iter().any(|field| {
@@ -179,7 +185,7 @@ impl<'a> Query<'a> {
         {
             5
         } else {
-            if (6, title.len()) >= worst {
+            if rank(6) >= worst {
                 return None;
             }
             let mut chars = title.chars();
@@ -188,7 +194,7 @@ impl<'a> Query<'a> {
             }
             6
         };
-        Some((weight, title.len()))
+        Some(rank(weight))
     }
 }
 
@@ -253,9 +259,9 @@ impl Library {
         let index = self.search_keys.get(&self.db)?;
         // The ordinal breaks ties exactly like the previous stable full sort.
         let mut best = BinaryHeap::with_capacity(LIMIT);
-        let mut worst = (u8::MAX, usize::MAX);
-        let mut consider = |i, title: &str, artist: &str, extra: &str| {
-            if let Some(rank) = query.rank(title, artist, extra, worst) {
+        let mut worst = (u8::MAX, true, usize::MAX);
+        let mut consider = |i, kind, title: &str, artist: &str, extra: &str| {
+            if let Some(rank) = query.rank(title, artist, extra, kind, worst) {
                 let candidate = (rank, i);
                 if best.len() < LIMIT {
                     best.push(candidate);
@@ -270,11 +276,12 @@ impl Library {
             }
         };
         for (i, p) in playlists.iter().enumerate() {
-            consider(i, &sort_key(&p.name), "", "");
+            consider(i, Kind::Playlist, &sort_key(&p.name), "", "");
         }
         for (i, e) in index.entries.iter().enumerate() {
             consider(
                 i + playlists.len(),
+                e.kind,
                 &index.text[e.start..e.artist],
                 &index.text[e.artist..e.extra],
                 &index.text[e.extra..e.end],
@@ -373,6 +380,27 @@ mod tests {
         ] {
             assert!(db.search(text)?.iter().any(|h| h.record.id == id));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn albums_outrank_shorter_songs_before_the_result_limit() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut db = Library::open(root.path(), None)?;
+        let mut songs: Vec<_> = (0..LIMIT)
+            .map(|i| track(&i.to_string(), "Sunrise", "Air"))
+            .collect();
+        songs.push(track("exact", "Sun", "Air"));
+        db.replace(&Snapshot {
+            songs,
+            albums: vec![track("album", "Sun over the mountains", "Air")],
+            ..Default::default()
+        })?;
+        let hits = db.search("sun")?;
+        assert_eq!(hits[0].record.id, "exact");
+        assert_eq!(hits[1].record.id, "album");
+        assert_eq!(hits[2].record.id, "0");
+        assert_eq!(db.search("air")?[0].record.id, "album");
         Ok(())
     }
 

@@ -7,11 +7,10 @@ fn scene() -> Runtime<Music> {
     scene_size((WIDTH, HEIGHT))
 }
 fn scene_size(size: (f32, f32)) -> Runtime<Music> {
-    let app = App::new(AppSpec {
-        poll: Some(Music::poll_indicator),
-        ..AppSpec::new("Test", (WIDTH, HEIGHT), || unreachable!(), Music::view)
-    });
-    let app = commands::menus(app);
+    // Let unexpected panics fail the test directly.
+    scene_with_app(desktop_app().recover_panics(false), size)
+}
+fn scene_with_app(app: App<Music>, size: (f32, f32)) -> Runtime<Music> {
     let handle = app.handle();
     let mut rt = app
         .init(move || {
@@ -170,6 +169,45 @@ fn sidebar_edit_does_not_change_the_open_view() {
     assert_eq!(rt.state.m.form.fields[0].1, "Mix");
     assert_eq!(rt.state.m.view, View::songs());
 }
+#[test]
+fn window_can_reload_after_a_ui_panic() {
+    let mut rt = scene_with_app(desktop_app(), (WIDTH, HEIGHT));
+    rt.update(|_, _| panic!("simulated UI failure"));
+    draw(&mut rt);
+    let report = rt.panic_report().unwrap();
+    assert_eq!(report.message(), "simulated UI failure");
+    assert!(report.location().is_some());
+    rt.click("rune-panic-reload");
+    draw(&mut rt);
+    assert!(rt.panic_report().is_none());
+    rt.click("search-icon");
+    draw(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("search"));
+}
+
+#[test]
+fn search_icon_focuses_the_editor_without_moving_or_zooming_the_window() {
+    let mut rt = scene();
+    let (x, y) = rt.find("search-icon").unwrap();
+    for _ in 0..2 {
+        rt.pointer_down(x, y);
+        assert!(rt.take_titlebar_action().is_none());
+        rt.pointer_up(x, y);
+        draw(&mut rt);
+        assert_eq!(rt.presented_focus_key(), Some("search"));
+    }
+    key(&mut rt, Key::Text("cloud".into()), false, false);
+    assert_eq!(rt.state.m.search.text, "cloud");
+    rt.click("search-icon");
+    draw(&mut rt);
+    assert!(rt.take_titlebar_action().is_none());
+    assert_eq!(rt.state.m.search.text, "cloud");
+    rt.click("clear");
+    draw(&mut rt);
+    assert!(rt.state.m.search.text.is_empty());
+    assert_eq!(rt.presented_focus_key(), Some("search"));
+}
+
 #[test]
 fn pointer_can_open_search_results() {
     let mut rt = scene();

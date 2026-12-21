@@ -371,13 +371,15 @@ impl Music {
                 s.m.search.focused = focused;
             });
         let search = line()
+            // Route presses on the icon, hint and padding to the inner editor.
+            .role("textbox")
             .size(l.search, 34.)
             .gap(8.)
             .px(13.)
             .radius(11.)
             .fill(rgb(PANEL))
             .border(1., rgb(if m.search.focused { TRACK } else { BORDER }))
-            .child(self.icon(MagnifyingGlass, DIM))
+            .child(self.icon(MagnifyingGlass, DIM).key("search-icon"))
             .child(input)
             .child(if m.search.text.is_empty() {
                 label(
@@ -794,13 +796,24 @@ fn click(key: impl Into<String>, a: A) -> El {
         .hover_fill(rgb(HOVER))
         .on_press(move |s: &mut Music, tx: &mut Tx| s.act(a.clone(), tx))
 }
-fn main() {
+fn desktop_app() -> App<Music> {
     let app = App::new(AppSpec {
         poll: Some(Music::poll_indicator),
         min_size: Some((900., 600.)),
         ..AppSpec::new("muswag", (WIDTH, HEIGHT), || unreachable!(), Music::view)
     });
-    let app = commands::menus(app);
+    commands::menus(app)
+        .chrome(rune::Chrome {
+            // Align the native buttons with the sidebar icons and history arrows.
+            traffic_lights: Some((16., 17.)),
+            drag_regions: true,
+            ..Default::default()
+        })
+        .recover_panics(true)
+        .capture_panic_location(true)
+}
+fn main() {
+    let app = desktop_app();
     let handle = app.handle();
     app.prewarm_shaders([playing::SHADER.clone()])
         .init(move || Music::new(handle))

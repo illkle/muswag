@@ -232,7 +232,11 @@ fn import_and_logout(profile: &Path) -> Result<()> {
 }
 
 fn album(app: &mut App) -> Result<()> {
-    app.click("search")?;
+    app.click("search-icon")?;
+    ensure!(
+        app.wait("id:search")?["focused"] == true,
+        "magnifying glass did not focus the search field"
+    );
     app.type_text("Fixture")?;
     app.wait("id:hit-0")?;
     app.type_text("zzzzzz")?;
