@@ -3,7 +3,9 @@ impl Music {
     fn elapsed(&self) -> f64 {
         self.seeking
             .filter(|(key, _)| self.m.now.as_ref().is_some_and(|it| it.key == *key))
-            .map_or(self.m.pos, |(_, fraction)| fraction * self.m.duration)
+            .map_or(self.m.playhead(), |(_, fraction)| {
+                fraction * self.m.duration
+            })
     }
     fn slider(&self, volume: bool) -> El {
         let m = &self.m;
@@ -32,7 +34,8 @@ impl Music {
                         .w_frac(progress)
                         .fill(rgb(INK))
                         .child(
-                            el().pin(None, Some(-4.), Some(-6.), None)
+                            el().key(if volume { "volume-thumb" } else { "seek-thumb" })
+                                .pin(None, Some(-4.), Some(-6.), None)
                                 .size(12., 12.)
                                 .radius(6.)
                                 .fill(rgb(INK))

@@ -69,6 +69,45 @@ fn playback_ticks_reuse_the_library() {
     assert!(rt.state.m.rendered_frames() > initial);
 }
 #[test]
+fn releasing_seek_keeps_the_thumb_at_the_drop_point() {
+    let mut rt = scene();
+    rt.update(|s, _| {
+        s.m.now = s.m.item(0).cloned();
+        s.m.duration = 120.;
+        s.m.pos = 12.;
+    });
+    draw(&mut rt);
+    let [x, y, w, h] = rt.presented("seek").unwrap().0;
+    let y = y + h / 2.;
+    rt.pointer_down(x + w * 0.1, y);
+    rt.pointer_move(x + w * 0.75, y);
+    draw(&mut rt);
+    let thumb = |rt: &Runtime<Music>| rt.presented("seek-thumb").unwrap().0[0];
+    let dragged = thumb(&rt);
+    assert!((dragged + 6. - (x + w * 0.75)).abs() < 1.);
+    rt.pointer_up(x + w * 0.75, y);
+    draw(&mut rt);
+    assert_eq!(thumb(&rt), dragged);
+    for pos in [12.1, 90.] {
+        rt.update(|s, tx| s.events(vec![Event::Position(pos, [0.; BAND_COUNT])], tx));
+        draw(&mut rt);
+        assert_eq!(thumb(&rt), dragged);
+    }
+    rt.update(|s, tx| {
+        s.events(
+            vec![
+                Event::SeekHandled(0),
+                Event::Player(Update::Pause(false)),
+                Event::Position(90.5, [0.; BAND_COUNT]),
+            ],
+            tx,
+        )
+    });
+    draw(&mut rt);
+    assert!(thumb(&rt) > dragged);
+}
+
+#[test]
 fn keyboard_zoom_and_modal_focus() {
     let mut rt = scene();
     key(&mut rt, Key::Command('='), false, true);
@@ -132,6 +171,12 @@ fn queue_keyboard_selection_tracks_duplicate_occurrences() {
     draw(&mut rt);
     rt.click("q-5");
     draw(&mut rt);
+    let [x, y, w, h] = rt.presented("q-5").unwrap().0;
+    let [left, top, _, size] = rt.presented("queue-cover-5").unwrap().0;
+    let [right, _, button, _] = rt.presented("remove-0").unwrap().0;
+    assert_eq!(left - x, (h - size) / 2.);
+    assert_eq!(top - y, left - x);
+    assert_eq!(x + w - right - button, left - x);
     key(&mut rt, Key::Down, true, false);
     assert_eq!(rt.state.queue_keys(5), [5, 7]);
     key(&mut rt, Key::Command('a'), false, true);

@@ -102,7 +102,9 @@ impl Music {
         if batch.iter().any(|e| {
             !matches!(
                 e,
-                Event::Position(..) | Event::Player(Update::Position(_) | Update::CacheFill(_))
+                Event::Position(..)
+                    | Event::SeekHandled(..)
+                    | Event::Player(Update::Position(_) | Update::CacheFill(_))
             )
         }) {
             self.refresh_library();

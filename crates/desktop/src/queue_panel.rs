@@ -135,8 +135,9 @@ impl Music {
                 .min_h(0.)
                 .scroll(ScrollSpec::default())
                 .scroll_margin(TOP)
-                .pl(17.)
-                .pr(16.)
+                // Leave room for the selection background outside the content.
+                .pl(13.)
+                .pr(12.)
                 .child(el().h(TOP))
                 .on_scroll_offset({
                     let position = self.queue_offset.clone();
@@ -212,6 +213,7 @@ impl Music {
                 };
                 let mut header = line()
                     .h(ROW)
+                    .px(4.)
                     .child(weight(name, 14., INK, 600.).grow(1.).shrink());
                 if section == 1 {
                     header = header
@@ -229,10 +231,11 @@ impl Music {
             };
             let mut item = line()
                 .h(ROW)
+                .px(4.)
                 .gap(10.)
                 .radius(7.)
                 .hover_fill(rgb(HOVER))
-                .child(self.art(it, 40.))
+                .child(self.art(it, 40.).key(format!("queue-cover-{}", it.key)))
                 .child(info(it, section == 0).grow(1.).shrink());
             if self.queue_selection.keys.contains(&it.key) {
                 item = item.fill(rgb(SELECT))

@@ -20,6 +20,7 @@ pub type Spectrum = [f32; BAND_COUNT];
 #[derive(Debug)]
 pub enum Update {
     Position(f64),
+    SeekResult(bool),
     Duration(f64),
     Pause(bool),
     Loaded,
@@ -50,6 +51,11 @@ struct Decoder {
 impl Decoder {
     fn decode(&mut self, message: &Value) -> Option<Update> {
         let data = &message["data"];
+        // Positive request IDs select a new load generation. Seek replies
+        // delimit older time-pos events without changing the current file.
+        if message["request_id"] == -1 {
+            return Some(Update::SeekResult(message["error"] == "success"));
+        }
         if let Some(request) = message["request_id"].as_u64().filter(|n| *n > 0) {
             self.generation = request;
             self.expected = data["playlist_entry_id"].as_i64();
@@ -272,7 +278,8 @@ impl Player {
     }
     pub fn seek(&mut self, seconds: f64) -> Result<()> {
         self.meter.reset();
-        self.command(json!(["seek", seconds, "absolute+exact"]))
+        let request = json!({"request_id":-1,"command":["seek", seconds, "absolute+exact"]});
+        writeln!(self.pipe, "{request}").context("mpv disconnected")
     }
     pub fn volume(&mut self, percent: u8, muted: bool) -> Result<()> {
         self.command(json!(["set_property", "volume", percent.min(100)]))?;
@@ -329,9 +336,14 @@ mod tests {
         p.prefetch(Some("av://lavfi:sine=frequency=3000:duration=2"))?;
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut stage = 0;
+        let mut seek_accepted = false;
         loop {
             let event = recv.recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
             match event {
+                Update::SeekResult(success) => {
+                    assert!(success);
+                    seek_accepted = true;
+                }
                 Update::Position(pos) => {
                     let levels = p.bands(pos);
                     match stage {
@@ -356,6 +368,7 @@ mod tests {
                             stage = 4;
                         }
                         4 if pos >= 3. && levels[1] > 0.7 => {
+                            assert!(seek_accepted);
                             assert!(levels[6] < 0.3);
                             stage = 5;
                         }

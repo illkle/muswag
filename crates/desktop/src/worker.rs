@@ -71,6 +71,7 @@ pub enum Event {
     Image(Art, Option<image::RgbaImage>),
     Player(Update),
     Position(f64, Spectrum),
+    SeekHandled(u64),
     Unplayable(String, bool),
     ClearUnplayable,
     Error(String),
@@ -85,7 +86,7 @@ pub enum Control {
     Select(u64),
     Remove(Vec<u64>),
     Move(Vec<u64>, Option<u64>),
-    Seek(f64),
+    Seek(u64, f64),
     Volume(u8, bool),
     Clear,
 }
@@ -256,6 +257,7 @@ struct State {
     volume: u8,
     muted: bool,
     position: f64,
+    seek: playback::SeekState,
     last_save: Instant,
     session: u64,
     busy: bool,
@@ -300,6 +302,7 @@ impl State {
             volume: 70,
             muted: false,
             position: 0.,
+            seek: Default::default(),
             last_save: Instant::now(),
             session: 0,
             busy: false,
@@ -339,6 +342,7 @@ impl State {
         self.buffering = false;
         self.recovering = false;
         self.attempt = Default::default();
+        self.seek = Default::default();
         self.playing = false;
         self.session += 1;
         self.client = self.db.credentials()?.map(Client::new).transpose()?;
@@ -1260,8 +1264,12 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let (mut s, events) = state(dir.path())?;
         s.queue.start(vec!["track".into()], Some(0));
-        s.control(Control::Seek(7.5))?;
+        let key = s.queue.current.as_ref().unwrap().key;
+        s.control(Control::Seek(key, 7.5))?;
         assert!(matches!(events.try_recv(), Ok(Event::Position(7.5, _))));
+        assert!(matches!(events.try_recv()?, Event::SeekHandled(k) if k == key));
+        s.control(Control::Seek(key + 1, 42.))?;
+        assert!(events.is_empty());
         assert_eq!(s.db.load::<f64>("position")?, 7.5);
         assert!(s.db.load::<Option<Queue>>("queue")?.is_none());
         Ok(())

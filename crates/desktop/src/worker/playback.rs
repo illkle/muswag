@@ -4,6 +4,13 @@ const MAX_SKIPS: u8 = 3;
 const EARLY_FAILURE: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
+pub(super) struct SeekState {
+    pending: std::collections::VecDeque<f64>,
+    confirmed: f64,
+    hold_paused: bool,
+}
+
+#[derive(Default)]
 pub(super) struct Attempt {
     started: Option<Instant>,
     backward: bool,
@@ -175,6 +182,7 @@ impl State {
         Ok(())
     }
     fn play(&mut self, paused: bool) -> Result<()> {
+        self.seek = Default::default();
         self.prefetched = None;
         self.source = None;
         self.next_source = None;
@@ -264,7 +272,26 @@ impl State {
     }
     pub(super) fn playback(&mut self, u: Update) -> Result<()> {
         match u {
+            Update::SeekResult(success) => {
+                let Some(target) = self.seek.pending.pop_front() else {
+                    return Ok(());
+                };
+                if success {
+                    self.seek.confirmed = target;
+                } else if self.seek.pending.is_empty() {
+                    self.seek.hold_paused = false;
+                    self.set_position(self.seek.confirmed)?;
+                    bail!("mpv could not seek in this track");
+                }
+                return Ok(());
+            }
             Update::Position(pos) => {
+                // Discard pre-seek ticks still in the IPC pipe. While paused
+                // mpv can subtract buffered audio until playback resumes.
+                if !self.seek.pending.is_empty() || (self.seek.hold_paused && !self.playing) {
+                    return Ok(());
+                }
+                self.seek.hold_paused = false;
                 self.position = pos;
                 if self.playing
                     && pos > 0.
@@ -293,6 +320,7 @@ impl State {
             }
             Update::Buffering(value) => self.buffering = value,
             Update::Ended => {
+                self.seek = Default::default();
                 if !self.queue.advance() {
                     self.source = None;
                     self.next_source = None;
@@ -329,6 +357,26 @@ impl State {
         self.emit(Event::Player(u));
         Ok(())
     }
+    fn seek_to(&mut self, seconds: f64) -> Result<()> {
+        if let Some(p) = &mut self.player {
+            p.seek(seconds)?;
+            if self.seek.pending.is_empty() {
+                self.seek.confirmed = self.position;
+            }
+            self.seek.pending.push_back(seconds);
+            self.seek.hold_paused = !self.playing;
+        }
+        self.set_position(seconds)
+    }
+
+    fn set_position(&mut self, seconds: f64) -> Result<()> {
+        self.position = seconds;
+        self.emit_position();
+        self.db.save("position", &seconds)?;
+        self.last_save = Instant::now();
+        Ok(())
+    }
+
     pub(super) fn control(&mut self, c: Control) -> Result<()> {
         use Control::*;
         let paused = matches!(c, Next | Previous) && self.queue.current.is_some() && !self.playing;
@@ -371,7 +419,7 @@ impl State {
                     return Ok(());
                 }
                 if self.position > 5. || !self.queue.previous() {
-                    return self.control(Seek(0.));
+                    return self.seek_to(0.);
                 }
                 backward = true;
                 load = true
@@ -383,7 +431,7 @@ impl State {
                     .as_ref()
                     .is_some_and(|item| item.key == key)
                 {
-                    self.control(Seek(0.))?;
+                    self.seek_to(0.)?;
                     if !self.playing {
                         return self.control(Toggle);
                     }
@@ -394,14 +442,12 @@ impl State {
                 }
                 load = true
             }
-            Seek(seconds) => {
-                if let Some(p) = &mut self.player {
-                    p.seek(seconds)?
+            Seek(key, seconds) => {
+                if self.queue.current.as_ref().is_some_and(|it| it.key == key) {
+                    let result = self.seek_to(seconds);
+                    self.emit(Event::SeekHandled(key));
+                    return result;
                 }
-                self.position = seconds;
-                self.db.save("position", &seconds)?;
-                self.last_save = Instant::now();
-                self.emit_position();
                 return Ok(());
             }
             Volume(n, muted) => {
@@ -443,6 +489,42 @@ impl State {
 mod tests {
     use super::super::tests::state;
     use super::*;
+
+    #[test]
+    fn seek_discards_queued_ticks_and_paused_audio_delay() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut s, events) = state(dir.path())?;
+        s.seek.pending.extend([90., 12.]);
+        s.seek.hold_paused = true;
+        s.position = 12.;
+        s.playing = true;
+        s.playback(Update::Position(3.2))?;
+        s.playback(Update::SeekResult(true))?;
+        s.playback(Update::Position(90.))?;
+        assert_eq!(s.position, 12.);
+        s.playing = false;
+        s.playback(Update::SeekResult(true))?;
+        s.playback(Update::Position(11.82))?;
+        assert_eq!(s.position, 12.);
+        assert!(events.is_empty());
+        s.playing = true;
+        s.playback(Update::Position(12.1))?;
+        assert!(matches!(events.try_recv()?, Event::Position(12.1, _)));
+        Ok(())
+    }
+
+    #[test]
+    fn failed_seek_restores_last_accepted_position() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut s, events) = state(dir.path())?;
+        s.seek.pending.extend([90., 12.]);
+        s.position = 12.;
+        s.playback(Update::SeekResult(true))?;
+        assert!(s.playback(Update::SeekResult(false)).is_err());
+        assert!(matches!(events.try_recv()?, Event::Position(90., _)));
+        assert_eq!(s.db.load::<f64>("position")?, 90.);
+        Ok(())
+    }
 
     #[test]
     fn large_queue_resolves_pages_and_selections_by_occurrence() -> Result<()> {

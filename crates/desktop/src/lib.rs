@@ -352,6 +352,7 @@ pub struct Model<I> {
     pub upcoming: Vec<Item>,
     pub playing: bool,
     pub pos: f64,
+    pending_seek: Option<(usize, f64)>,
     pub duration: f64,
     pub error: String,
     pub online: bool,
@@ -453,6 +454,7 @@ impl<I> Model<I> {
             upcoming: vec![],
             playing: false,
             pos: 0.,
+            pending_seek: None,
             duration: 0.,
             error: String::new(),
             online: false,
@@ -786,6 +788,12 @@ impl<I> Model<I> {
             self.pages.remove(&far);
         }
     }
+    /// Keep the released thumb visible over any older ticks or queue snapshots
+    /// already on their way from the playback worker.
+    pub fn playhead(&self) -> f64 {
+        self.pending_seek.map_or(self.pos, |(_, target)| target)
+    }
+
     pub fn update(&mut self, event: Event, make: impl FnOnce(RgbaImage) -> I) -> Vec<I> {
         let mut removed = vec![];
         match event {
@@ -866,6 +874,7 @@ impl<I> Model<I> {
                     self.server = host.to_string()
                 }
                 self.now = None;
+                self.pending_seek = None;
                 self.download = None;
                 self.cache_fill = None;
                 self.duration = 0.;
@@ -920,6 +929,9 @@ impl<I> Model<I> {
                 self.shuffle = t.shuffled;
                 // Keep mpv's measured duration when only the queue changed.
                 let changed = self.now.as_ref().map(|i| i.key) != t.now.as_ref().map(|i| i.key);
+                if changed {
+                    self.pending_seek = None;
+                }
                 if changed || !t.buffering || t.recovering {
                     self.cache_fill = None;
                 }
@@ -952,6 +964,16 @@ impl<I> Model<I> {
                 }
             }
             Event::ClearUnplayable => self.unplayable.clear(),
+            Event::SeekHandled(key) if self.now.as_ref().is_some_and(|it| it.key == key) => {
+                // A later seek can return to the same target. Match ordered
+                // replies by count rather than comparing timestamps.
+                if let Some((count, _)) = &mut self.pending_seek {
+                    *count -= 1;
+                    if *count == 0 {
+                        self.pending_seek = None;
+                    }
+                }
+            }
             Event::Position(p, _) => self.pos = p,
             Event::Player(u) => match u {
                 Update::Position(p) => self.pos = p,
@@ -1140,7 +1162,14 @@ impl<I> Model<I> {
             Action::MoveQueued(keys, before) => self.control(Control::Move(keys, before)),
             Action::RemoveQueued(keys) => self.control(Control::Remove(keys)),
             Action::ClearQueue => self.control(Control::Clear),
-            Action::Seek(f) => self.control(Control::Seek(f.clamp(0., 0.999) * self.duration)),
+            Action::Seek(f) => {
+                if let Some(it) = &self.now {
+                    let target = f.clamp(0., 0.999) * self.duration;
+                    let pending = self.pending_seek.map_or(0, |(count, _)| count);
+                    self.pending_seek = Some((pending + 1, target));
+                    self.control(Control::Seek(it.key, target));
+                }
+            }
             other => self.dialog_action(other),
         }
     }
@@ -1349,6 +1378,38 @@ mod tests {
         model.view = View::songs();
         (model, requests)
     }
+    #[test]
+    fn rapid_seeks_keep_the_latest_target_until_the_worker_catches_up() {
+        let (mut m, _requests) = model();
+        let track = |key| {
+            Event::Transport(Box::new(worker::Transport {
+                now: Some(Item {
+                    key,
+                    seconds: 100.,
+                    ..Default::default()
+                }),
+                position: 4.,
+                ..Default::default()
+            }))
+        };
+        m.update(track(1), drop);
+        for fraction in [0.25, 0.75, 0.25] {
+            m.act(Action::Seek(fraction));
+        }
+        m.update(track(1), drop);
+        assert_eq!(m.playhead(), 25.);
+        for seconds in [25., 75., 25.] {
+            m.update(Event::Position(seconds, Default::default()), drop);
+            m.update(Event::SeekHandled(1), drop);
+            assert_eq!(m.playhead(), 25.);
+        }
+        m.update(Event::Position(26., Default::default()), drop);
+        assert_eq!(m.playhead(), 26.);
+        m.act(Action::Seek(0.5));
+        m.update(track(2), drop);
+        assert_eq!(m.playhead(), 4.);
+    }
+
     #[test]
     fn audio_cache_defaults_to_one_gb_and_accepts_zero() {
         let prefs: Preferences = serde_json::from_str("{}").unwrap();
