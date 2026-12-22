@@ -422,28 +422,26 @@ impl Client {
         } else {
             self.all_tracks(!ids.is_empty(), progress)?
         };
-        for album in &mut result.albums {
+        let mut missing = Vec::new();
+        for album in &result.albums {
             if let Some(old) = &baseline
-                && old.get(&album.id) == Some(&serde_json::to_string(&album)?)
+                && old.get(&album.id) == Some(&serde_json::to_string(album)?)
             {
                 unchanged.insert(album.id.clone());
+            } else if tracks
+                .get(&album.id)
+                .is_none_or(|rows| rows.is_empty() || rows.len() != album.count)
+            {
+                missing.push(album);
+            }
+        }
+        self.fill_missing(&missing, &mut tracks, progress)?;
+        // Merge on the caller in listing order, regardless of completion order.
+        for album in &mut result.albums {
+            if unchanged.contains(&album.id) {
                 continue;
             }
-            let mut rows = tracks.remove(&album.id).unwrap_or_default();
-            if rows.is_empty() || rows.len() != album.count {
-                progress(format!("Reading album… {}", album.title));
-                let body = self.json("getAlbum", &[("id", &album.id)])?;
-                ensure!(body["album"].is_object(), "Missing album during sync");
-                rows = list(&body["album"], "song")?
-                    .iter()
-                    .map(|s| Record::parse(s, Kind::Song))
-                    .collect::<Result<_>>()?;
-            }
-            ensure!(
-                album.count == 0 || !rows.is_empty(),
-                "Missing songs for {}",
-                album.title
-            );
+            let mut rows = tracks.remove(&album.id).context("Album tracks missing")?;
             album.count = rows.len();
             for song in &mut rows {
                 song.album_id.clone_from(&album.id);
@@ -455,6 +453,62 @@ impl Client {
         }
         result.songs.extend(tracks.remove("").unwrap_or_default());
         Ok((result, unchanged))
+    }
+    fn fill_missing(
+        &self,
+        missing: &[&Record],
+        tracks: &mut HashMap<String, Vec<Record>>,
+        progress: &impl Fn(String),
+    ) -> Result<()> {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        };
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let (send, receive) = mpsc::channel();
+            for _ in 0..missing.len().min(4) {
+                let (send, next) = (send.clone(), &next);
+                scope.spawn(move || {
+                    while let Some(album) = missing.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let rows = self.album_tracks(album);
+                        if rows.is_err() {
+                            // Stop scheduling work. Already running calls finish in this scope.
+                            next.store(missing.len(), Ordering::Relaxed);
+                        }
+                        if send.send((&album.id, rows)).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(send);
+            // Progress may borrow non-Sync state owned by the caller.
+            progress(format!("Reading albums… 0/{}", missing.len()));
+            for (i, (id, rows)) in receive.into_iter().enumerate() {
+                tracks.insert(id.clone(), rows?);
+                progress(format!("Reading albums… {}/{}", i + 1, missing.len()));
+            }
+            Ok(())
+        })
+    }
+
+    fn album_tracks(&self, album: &Record) -> Result<Vec<Record>> {
+        let body = self.json("getAlbum", &[("id", &album.id)])?;
+        ensure!(body["album"].is_object(), "Missing album during sync");
+        let rows = list(&body["album"], "song")?
+            .iter()
+            .map(|s| Record::parse(s, Kind::Song))
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(
+            album.count == 0 || !rows.is_empty(),
+            "Missing songs for {}",
+            album.title
+        );
+        Ok(rows)
     }
     fn all_tracks(
         &self,
@@ -537,5 +591,97 @@ fn playlist_readers_are_bounded_and_keep_the_listing_order() -> Result<()> {
         })
         .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn album_fallback_is_bounded_and_merges_in_listing_order() -> Result<()> {
+    use serde_json::json;
+    use tiny_http::{Request, Response, Server};
+
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let client = Client::new(Credentials::new(
+        &format!("http://{}", server.server_addr()),
+        "fixture",
+        "fixture",
+    )?)?;
+    let receive = || {
+        server
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .expect("missing request")
+    };
+    let reply = |req: Request, mut body: Value| {
+        body["status"] = json!("ok");
+        req.respond(Response::from_string(
+            json!({"subsonic-response":body}).to_string(),
+        ))
+        .unwrap();
+    };
+    let albums = (0..6)
+        .map(|i| json!({"id":i.to_string(),"coverArt":"cover","songCount":1}))
+        .collect::<Vec<_>>();
+    let full = client.clone();
+    let sync = std::thread::spawn(move || full.download(None, &|_| {}));
+    reply(receive(), json!({"artists":{}}));
+    reply(receive(), json!({"albumList2":{"album":albums}}));
+    reply(receive(), json!({"albumList2":{}}));
+    reply(
+        receive(),
+        json!({"searchResult3":{"song":[{"id":"s2","albumId":"2"}]}}),
+    );
+    reply(receive(), json!({"searchResult3":{}}));
+
+    let album_request = || {
+        let mut req = receive();
+        assert_eq!(req.url(), "/rest/getAlbum.view");
+        let mut form = String::new();
+        req.as_reader().read_to_string(&mut form).unwrap();
+        let id = url::form_urlencoded::parse(form.as_bytes())
+            .find(|(k, _)| k == "id")
+            .unwrap()
+            .1
+            .into_owned();
+        (id, req)
+    };
+    // Hold four replies until all four have arrived. Release one slot for
+    // the final album and complete the requests in a different order.
+    let mut pending = (0..4).map(|_| album_request()).collect::<Vec<_>>();
+    assert!(server.recv_timeout(Duration::from_millis(100))?.is_none());
+    let respond = |(id, req): (String, Request)| {
+        reply(req, json!({"album":{"song":[{"id":format!("s{id}")}]}}))
+    };
+    respond(pending.pop().unwrap());
+    respond(album_request());
+    for r in pending.into_iter().rev() {
+        respond(r);
+    }
+    let (snap, _) = sync.join().unwrap()?;
+    assert_eq!(snap.songs.len(), 6);
+    for (i, song) in snap.songs.iter().enumerate() {
+        assert_eq!(song.id, format!("s{i}"));
+        assert_eq!(song.album_id, i.to_string());
+        assert_eq!(song.cover, "cover");
+    }
+
+    // Incremental sync skips unchanged albums. A single failed detail
+    // request must abort the snapshot even if another worker succeeded.
+    let baseline = snap
+        .albums
+        .iter()
+        .take(4)
+        .map(|a| (a.id.clone(), serde_json::to_string(a).unwrap()))
+        .collect();
+    let sync = std::thread::spawn(move || client.download(Some(baseline), &|_| {}));
+    reply(receive(), json!({"artists":{}}));
+    reply(receive(), json!({"albumList2":{"album":albums}}));
+    reply(receive(), json!({"albumList2":{}}));
+    let first = album_request();
+    let second = album_request();
+    assert!(matches!(first.0.as_str(), "4" | "5"));
+    assert!(matches!(second.0.as_str(), "4" | "5"));
+    respond(first);
+    reply(second.1, json!({"album":{"song":[]}}));
+    assert!(sync.join().unwrap().is_err());
     Ok(())
 }
