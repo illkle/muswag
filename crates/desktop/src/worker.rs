@@ -53,6 +53,7 @@ pub enum Event {
     SyncedAt(u64),
     Preferences(Preferences),
     Session(String, String),
+    Features(ServerFeatures),
     Volume(u8, bool),
     Library(Arc<[Playlist]>, Vec<Item>, Vec<Change>),
     Playlists(Arc<[Playlist]>, Vec<Change>),
@@ -102,7 +103,8 @@ pub enum Request {
     AlbumSelection(String, Vec<Range<u32>>, Option<String>, QueueGap),
     Preferences(Preferences),
     AutoSync,
-    LoginChecked(Result<Client>),
+    LoginChecked(Result<(Client, ServerFeatures)>),
+    Features(String, ServerFeatures),
     Page(u64, View, usize),
     PrepareSearch,
     Searched(u64, String, Arc<[Playlist]>, Result<Vec<Hit>>),
@@ -368,6 +370,22 @@ impl State {
             account.map(|a| a.url.clone()).unwrap_or_default(),
             account.map(|a| a.username.clone()).unwrap_or_default(),
         ));
+        if let Some(client) = self.client.clone() {
+            if let Some(features) = self.db.load("server_features")? {
+                self.emit(Event::Features(features));
+            } else {
+                // Older profiles and imported logins have no cached handshake.
+                let tx = self.tx.clone();
+                thread::spawn(move || {
+                    if let Ok(features) = client.server_features() {
+                        let _ = tx.try_send(Request::Features(
+                            client.credentials().url.clone(),
+                            features,
+                        ));
+                    }
+                });
+            }
+        }
         self.emit(Event::AlbumArt(self.db.album_art()?));
         self.library()?;
         // Use the persisted source window on startup. Rebuilding a shuffled
@@ -613,15 +631,28 @@ impl State {
                 self.busy = true;
                 let tx = self.tx.clone();
                 thread::spawn(move || {
-                    let _ = tx.try_send(Request::LoginChecked(client.ping().map(|_| client)));
+                    let _ = tx.try_send(Request::LoginChecked(
+                        client.server_features().map(|features| (client, features)),
+                    ));
                 });
             }
             Request::LoginChecked(result) => {
                 self.busy = false;
-                let client = result?;
+                let (client, features) = result?;
                 self.db.login(client.credentials())?;
+                self.db.save("server_features", &features)?;
                 self.db.save("synced_at", &0_u64)?;
                 self.restore()?;
+            }
+            Request::Features(url, features) => {
+                if self
+                    .client
+                    .as_ref()
+                    .is_some_and(|c| c.credentials().url == url)
+                {
+                    self.db.save("server_features", &features)?;
+                    self.emit(Event::Features(features));
+                }
             }
             Request::Logout => self.logout(vec![])?,
             Request::SyncLogout => self.sync_logout()?,

@@ -47,6 +47,11 @@ fn validate(url: &str) -> Result<Url> {
     );
     Ok(u)
 }
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct ServerFeatures {
+    pub playlist_comments: bool,
+}
+
 #[derive(Clone)]
 pub struct Client {
     auth: Credentials,
@@ -238,8 +243,14 @@ impl Client {
         Ok(body)
     }
     pub fn ping(&self) -> Result<()> {
-        self.json("ping", &[])?;
-        Ok(())
+        self.server_features().map(|_| ())
+    }
+    pub fn server_features(&self) -> Result<ServerFeatures> {
+        let response = self.json("ping", &[])?;
+        // LMS accepts updatePlaylist but ignores the comment parameter.
+        Ok(ServerFeatures {
+            playlist_comments: !text(&response, "type").eq_ignore_ascii_case("lms"),
+        })
     }
     pub fn stream(&self, id: &str) -> Result<String> {
         let mut u = Url::parse(&self.url("stream"))?;

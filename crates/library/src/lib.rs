@@ -11,7 +11,7 @@ mod search;
 mod songs;
 mod sync;
 
-pub use api::{Change, Client, Credentials, Playlist, Snapshot};
+pub use api::{Change, Client, Credentials, Playlist, ServerFeatures, Snapshot};
 pub use catalog::{Hit, Kind, PlaylistLayout, Record};
 pub use queue::{Occurrence, Queue, QueueGap, SourceRef, SourceWindow};
 pub use songs::{FromSong, SongField, SongOrder, SongPage};

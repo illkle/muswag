@@ -311,6 +311,7 @@ pub struct Model<I> {
     pub server: String,
     pub url: String,
     pub username: String,
+    playlist_comments: bool,
     pub progress: String,
     pub dialog: Option<Dialog>,
     pub form: Form,
@@ -414,6 +415,7 @@ impl<I> Model<I> {
             server: String::new(),
             url: String::new(),
             username: String::new(),
+            playlist_comments: true,
             progress: String::new(),
             dialog: None,
             form: Form::default(),
@@ -550,6 +552,7 @@ impl<I> Model<I> {
     pub fn cover_id<'a>(&'a self, item: &'a Item) -> &'a str {
         self.album_art
             .get(&item.album_id)
+            .filter(|id| !id.is_empty())
             .map_or(&item.cover, String::as_str)
     }
     pub fn art_key(&self, item: &Item, large: bool) -> Option<Art> {
@@ -852,7 +855,9 @@ impl<I> Model<I> {
             }
             Event::PlaylistIssues(issues) => self.playlist_issues = issues,
             Event::LoggingOut(active) => self.logging_out = active,
+            Event::Features(features) => self.playlist_comments = features.playlist_comments,
             Event::Session(url, user) => {
+                self.playlist_comments = true;
                 self.unplayable.clear();
                 self.playlist_issues.clear();
                 self.logging_out = false;
@@ -1473,6 +1478,54 @@ mod tests {
         m.act(Action::Submit);
         assert_eq!(m.dialog, None);
         assert!(matches!(requests.try_recv(),Ok(Request::Preferences(p)) if p.audio_cache_mb==0));
+    }
+
+    #[test]
+    fn playlist_forms_respect_server_comment_support() {
+        let (mut m, requests) = model();
+        m.update(
+            Event::Features(muswag_library::ServerFeatures {
+                playlist_comments: false,
+            }),
+            drop,
+        );
+        m.act(Action::Create);
+        assert_eq!(m.form.fields.len(), 1);
+        m.form.fields[0].1 = "Mix".into();
+        m.act(Action::Submit);
+        let Request::Change(created) = requests.try_recv().unwrap() else {
+            panic!()
+        };
+        let mut p = created.local.unwrap();
+        assert!(p.comment.is_empty());
+        p.comment = "old offline edit".into();
+        m.entries = vec![p.clone()].into();
+        m.act(Action::Edit(p.id.clone()));
+        assert_eq!(m.form.fields.len(), 1);
+        m.form.fields[0].1 = "Renamed".into();
+        m.act(Action::Submit);
+        let Request::Change(edited) = requests.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(edited.local.unwrap().comment, p.comment);
+        m.update(Event::Session("other".into(), "user".into()), drop);
+        m.act(Action::Create);
+        assert_eq!(m.form.fields[1].0, "Description");
+    }
+
+    #[test]
+    fn song_art_when_album_has_no_cover() {
+        let (mut m, _rx) = model();
+        m.update(
+            Event::AlbumArt([("album".to_string(), String::new())].into()),
+            |_| (),
+        );
+        let song = Item {
+            album_id: "album".into(),
+            cover: "track-cover".into(),
+            ..Default::default()
+        };
+        assert_eq!(m.cover_id(&song), "track-cover");
     }
 
     #[test]
