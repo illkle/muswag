@@ -17,6 +17,9 @@ pub struct Record {
     pub credits: Vec<String>,
     #[serde(default)]
     pub credit_names: Vec<String>,
+    /// Additional album owners named in displayArtist, independent of fallback links.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub album_artist_ids: Vec<String>,
     pub album: String,
     pub album_id: String,
     pub cover: String,
@@ -57,39 +60,73 @@ fn release_date(v: &Value) -> String {
     }
 }
 impl Record {
-    pub(crate) fn parse(v: &Value) -> Result<Self> {
+    // The display line determines whether the track list needs an artist
+    // column. Only albums also use it to select links: song links keep guests.
+    pub(crate) fn resolve_credits(&mut self, kind: Kind, display: &str) {
+        if self.credit_names.is_empty() {
+            if kind != Kind::Artist && self.artist.is_empty() {
+                self.artist = "Unknown artist".into();
+                self.artist_id.clear();
+            }
+            return;
+        }
+        let credits = self.credit_names.iter().zip(&self.credits);
+        let names = display.split(" • ");
+        if kind == Kind::Album {
+            // Navidrome may list track guests on the album. Only explicitly
+            // named collaborators are owners, even if a different name fails.
+            self.album_artist_ids = credits
+                .clone()
+                .filter(|&(name, id)| {
+                    !id.is_empty()
+                        && id != &self.artist_id
+                        && names.clone().any(|part| part == name)
+                })
+                .map(|(_, id)| id.clone())
+                .collect();
+        }
+        // Like the original name-to-ID map, the last matching entry wins.
+        let find = |name: &str| {
+            credits
+                .clone()
+                .rfind(|(n, _)| *n == name)
+                .map(|(_, id)| id)
+                .filter(|id| !id.is_empty())
+        };
+        if display.is_empty() || !names.clone().all(|name| find(name).is_some()) {
+            self.artist = self.credit_names.join(", ");
+            return;
+        }
+        self.artist = display.replace(" • ", ", ");
+        if kind == Kind::Album {
+            self.credits = names.clone().filter_map(find).cloned().collect();
+            self.credit_names = names.map(str::to_owned).collect();
+        }
+    }
+
+    pub(crate) fn parse(v: &Value, kind: Kind) -> Result<Self> {
         let id = text(v, "id");
         ensure!(!id.is_empty(), "Missing item ID");
         let mut title = text(v, "title");
         if title.is_empty() {
             title = text(v, "name");
         }
-        let credits = v["artists"]
+        let (credits, credit_names) = v["artists"]
             .as_array()
             .into_iter()
             .flatten()
-            .collect::<Vec<_>>();
-        let names = credits.iter().map(|a| text(a, "name")).collect::<Vec<_>>();
-        let display = text(v, "displayArtist");
-        let artist =
-            if !display.is_empty() && display.split(" • ").all(|n| names.iter().any(|a| a == n)) {
-                display.replace(" • ", ", ")
-            } else if !names.is_empty() {
-                names.join(", ")
-            } else if !display.is_empty() {
-                display
-            } else {
-                text(v, "artist")
-            };
+            .map(|a| (text(a, "id"), text(a, "name")))
+            .unzip();
         let release = release_date(v);
         let number = |k: &str| v[k].as_u64().map(|n| n as usize);
-        Ok(Self {
+        let mut record = Self {
             id,
             title,
-            artist,
+            artist: text(v, "artist"),
             artist_id: text(v, "artistId"),
-            credit_names: names,
-            credits: credits.iter().map(|a| text(a, "id")).collect(),
+            credits,
+            credit_names,
+            album_artist_ids: Vec::new(),
             album: text(v, "album"),
             album_id: text(v, "albumId"),
             cover: text(v, "coverArt"),
@@ -100,7 +137,9 @@ impl Record {
             release,
             added: text(v, "created"),
             count: number("songCount").unwrap_or_default(),
-        })
+        };
+        record.resolve_credits(kind, v["displayArtist"].as_str().unwrap_or_default());
+        Ok(record)
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -156,16 +195,13 @@ pub struct PlaylistLayout {
     pub seconds: f64,
 }
 
-// A server can list guests alongside co-headliners in album credits. Match
-// the credited ID *and* its name in the normalized album billing. Avoid
-// expanding the JSON of every album when searching for a single artist.
+// The primary ID is always an owner. Additional owners come only from
+// displayArtist, never from a fallback list that may include track guests.
 const OWN_ALBUMS: &str = "own(id) AS (
     SELECT id FROM albums WHERE artist=?1
     UNION
-    SELECT a.id FROM albums a, json_each(a.data,'$.credits') c
+    SELECT a.id FROM albums a, json_each(a.data,'$.album_artist_ids') c
     WHERE instr(a.data,json_quote(?1)) > 0 AND c.value=?1
-      AND instr(', ' || json_extract(a.data,'$.artist') || ', ',
-                ', ' || json_extract(a.data,'$.credit_names[' || c.key || ']') || ', ') > 0
 )";
 
 impl Library {
@@ -331,9 +367,65 @@ impl Library {
 mod tests {
     use super::*;
     use crate::Snapshot;
+    use serde_json::json;
+
+    #[test]
+    fn album_links_follow_exact_display_names_while_songs_keep_guests() -> Result<()> {
+        let v = json!({
+            "id": "block", "artistId": "y", "displayArtist": "Yanix",
+            "artists": [{"id": "y", "name": "Yanix"}, {"id": "l", "name": "ЛСП"}]
+        });
+        let album = Record::parse(&v, Kind::Album)?;
+        assert_eq!(album.artist, "Yanix");
+        assert_eq!(album.credits, ["y"]);
+        assert_eq!(album.credit_names, ["Yanix"]);
+        let song = Record::parse(&v, Kind::Song)?;
+        assert_eq!(song.artist, album.artist);
+        assert_eq!(song.credits, ["y", "l"]);
+        assert_eq!(song.credit_names, ["Yanix", "ЛСП"]);
+
+        let comma = Record::parse(
+            &json!({
+                "id": "a", "displayArtist": "A, B • C",
+                "artists": [{"id":"c","name":"C"}, {"id":"b","name":"B"}, {"id":"ab","name":"A, B"}]
+            }),
+            Kind::Album,
+        )?;
+        assert_eq!(comma.credit_names, ["A, B", "C"]);
+        assert_eq!(comma.credits, ["ab", "c"]);
+        assert!(!comma.album_artist_ids.iter().any(|id| id == "b"));
+        Ok(())
+    }
+
+    #[test]
+    fn unresolved_album_links_fall_back_together_without_promoting_guests() -> Result<()> {
+        let mut v = json!({
+            "id":"a", "artistId":"first", "artist":"First",
+            "artists":[{"id":"guest","name":"Toxi"}, {"id":"second","name":"Toxi$"}],
+            "displayArtist":"Toxi$ • Missing"
+        });
+        let album = Record::parse(&v, Kind::Album)?;
+        assert_eq!(album.artist, "Toxi, Toxi$");
+        assert_eq!(album.credits, ["guest", "second"]);
+        assert_eq!(album.album_artist_ids, ["second"]);
+        v["displayArtist"] = Value::Null;
+        let absent = Record::parse(&v, Kind::Album)?;
+        assert_eq!(absent.credits, album.credits);
+        assert!(absent.album_artist_ids.is_empty());
+        v["artists"] = json!([]);
+        v["displayArtist"] = json!("No matching ID");
+        let primary = Record::parse(&v, Kind::Album)?;
+        assert_eq!(primary.artist, "First");
+        assert_eq!(primary.artist_id, "first");
+        v["artistId"] = Value::Null;
+        assert_eq!(Record::parse(&v, Kind::Album)?.artist, "First");
+        v["artist"] = Value::Null;
+        assert_eq!(Record::parse(&v, Kind::Album)?.artist, "Unknown artist");
+        Ok(())
+    }
+
     #[test]
     fn release_precision_respects_reissues() {
-        use serde_json::json;
         let mut v = json!({"year":2000,"releaseDate":{"year":2002},"originalReleaseDate":{"year":2001,"month":6,"day":3}});
         assert_eq!(release_date(&v), "2002");
         v["releaseDate"]["year"] = json!(2001);
@@ -363,12 +455,18 @@ mod tests {
             albums: vec![
                 album("a", "hero", "2022"),
                 album("b", "hero", "2024"),
-                Record {
-                    artist: "Other, Partner".into(),
-                    credits: vec!["other".into(), "partner".into(), "hero".into()],
-                    credit_names: vec!["Other".into(), "Partner".into(), "Hero".into()],
-                    ..album("c", "other", "2026")
-                },
+                Record::parse(
+                    &json!({
+                        "id": "c", "artistId": "other", "year": 2026,
+                        "displayArtist": "Partner • Other",
+                        "artists": [
+                            {"id": "other", "name": "Other"},
+                            {"id": "partner", "name": "Partner"},
+                            {"id": "hero", "name": "Hero"}
+                        ]
+                    }),
+                    Kind::Album,
+                )?,
             ],
             songs: vec![
                 track("1", "a", "other", &[]),
@@ -386,6 +484,9 @@ mod tests {
             albums.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
             ["b", "a", "c"]
         );
+        assert_eq!(albums[2].credits, ["partner", "other"]);
+        assert_eq!(albums[2].credit_names, ["Partner", "Other"]);
+        assert_eq!(albums[2].artist, "Partner, Other");
         assert_eq!(db.artist_albums("other")?.0.len(), 2);
         assert_eq!(db.artist_albums("partner")?.1, 1);
         assert_eq!(db.artist("partner")?.len(), 2);

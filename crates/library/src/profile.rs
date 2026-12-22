@@ -22,7 +22,7 @@ impl Library {
         )?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 3, "This library requires a newer Muswag");
+        ensure!(version <= 4, "This library requires a newer Muswag");
         if version == 0 {
             tx.execute_batch(SCHEMA)?;
             if let Some(path) = legacy
@@ -48,6 +48,10 @@ impl Library {
         if version < 3 {
             tx.execute_batch("CREATE INDEX IF NOT EXISTS credit_song_lookup ON credits(song);")?;
             tx.pragma_update(None, "user_version", 3)?;
+        }
+        if version < 4 {
+            upgrade_album_credits(&tx)?;
+            tx.pragma_update(None, "user_version", 4)?;
         }
         tx.commit()?;
         Ok(Self {
@@ -106,6 +110,26 @@ impl Library {
         Ok(())
     }
 }
+// Older profiles kept only the formatted artist line. Recover unambiguous
+// links offline and let the next full sync replace lossy legacy metadata.
+fn upgrade_album_credits(db: &Connection) -> Result<()> {
+    let mut albums = db
+        .prepare("SELECT id,data FROM albums WHERE json_array_length(data,'$.credit_names') > 0")?;
+    let mut update = db.prepare("UPDATE albums SET data=? WHERE id=? AND data<>?1")?;
+    for row in albums.query_map([], crate::songs::song)? {
+        let mut album = row?;
+        let display = if album.credit_names.contains(&album.artist) {
+            album.artist.clone()
+        } else {
+            album.artist.replace(", ", " • ")
+        };
+        album.resolve_credits(crate::Kind::Album, &display);
+        update.execute(params![serde_json::to_string(&album)?, album.id])?;
+    }
+    db.execute("DELETE FROM state WHERE key='server_scan'", [])?;
+    Ok(())
+}
+
 fn clear(db: &Connection) -> Result<()> {
     crate::catalog::clear_catalog(db)?;
     db.execute_batch("DELETE FROM playlists; DELETE FROM state; DELETE FROM edits;")?;
@@ -161,7 +185,7 @@ mod tests {
         assert_eq!(
             db.db
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))?,
-            3
+            4
         );
         assert!(
             db.db
@@ -179,6 +203,45 @@ mod tests {
         Library::open(dir.path(), None)?;
         Ok(())
     }
+    #[test]
+    fn version_three_recovers_offline_album_links_and_requests_a_full_refresh() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Library::open(dir.path(), None)?;
+        let old = crate::Record {
+            id: "solo".into(),
+            artist_id: "y".into(),
+            artist: "Yanix".into(),
+            credits: vec!["l".into(), "y".into(), "g".into()],
+            credit_names: vec!["ЛСП".into(), "Yanix".into(), "Guest".into()],
+            ..Default::default()
+        };
+        let joint = crate::Record {
+            id: "joint".into(),
+            artist: "Yanix, ЛСП".into(),
+            ..old.clone()
+        };
+        db.replace(&crate::Snapshot {
+            albums: vec![old, joint],
+            ..Default::default()
+        })?;
+        db.save("server_scan", &"old")?;
+        db.db.pragma_update(None, "user_version", 3)?;
+        drop(db);
+        let db = Library::open(dir.path(), None)?;
+        assert_eq!(db.album_info("solo")?.unwrap().credits, ["y"]);
+        assert_eq!(db.album_info("joint")?.unwrap().credits, ["y", "l"]);
+        assert_eq!(db.artist_albums("l")?.1, 1);
+        assert_eq!(db.artist_albums("g")?.1, 0);
+        assert_eq!(db.load::<Option<String>>("server_scan")?, None);
+        db.save("server_scan", &"new")?;
+        drop(db);
+        assert_eq!(
+            Library::open(dir.path(), None)?.load::<String>("server_scan")?,
+            "new"
+        );
+        Ok(())
+    }
+
     #[test]
     fn imports_only_signed_login_once_even_after_logout() -> Result<()> {
         let dir = tempfile::tempdir()?;

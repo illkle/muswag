@@ -1,4 +1,4 @@
-use crate::Record;
+use crate::{Kind, Record};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -374,7 +374,7 @@ impl Client {
         ensure!(artists["artists"].is_object(), "Incomplete artist list");
         for index in list(&artists["artists"], "index")? {
             for a in list(index, "artist")? {
-                result.artists.push(Record::parse(a)?);
+                result.artists.push(Record::parse(a, Kind::Artist)?);
             }
         }
         let mut ids = HashSet::new();
@@ -395,7 +395,7 @@ impl Client {
             }
             let before = ids.len();
             for a in albums {
-                let album = Record::parse(a)?;
+                let album = Record::parse(a, Kind::Album)?;
                 if ids.insert(album.id.clone()) {
                     result.albums.push(album);
                 }
@@ -425,7 +425,7 @@ impl Client {
                 ensure!(body["album"].is_object(), "Missing album during sync");
                 rows = list(&body["album"], "song")?
                     .iter()
-                    .map(Record::parse)
+                    .map(|s| Record::parse(s, Kind::Song))
                     .collect::<Result<_>>()?;
             }
             ensure!(
@@ -475,7 +475,7 @@ impl Client {
             let songs = list(&response["searchResult3"], "song")?;
             let before = seen.len();
             for s in songs {
-                let record = Record::parse(s)?;
+                let record = Record::parse(s, Kind::Song)?;
                 if seen.insert(record.id.clone()) {
                     tracks
                         .entry(record.album_id.clone())
