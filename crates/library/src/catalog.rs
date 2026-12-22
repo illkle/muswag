@@ -197,11 +197,12 @@ pub struct PlaylistLayout {
 
 // The primary ID is always an owner. Additional owners come only from
 // displayArtist, never from a fallback list that may include track guests.
+// Keep the small set of matching IDs on the outside of each CROSS JOIN.
+// Otherwise SQLite can scan the entire song index twice for a single artist.
 const OWN_ALBUMS: &str = "own(id) AS (
     SELECT id FROM albums WHERE artist=?1
     UNION
-    SELECT a.id FROM albums a, json_each(a.data,'$.album_artist_ids') c
-    WHERE instr(a.data,json_quote(?1)) > 0 AND c.value=?1
+    SELECT album FROM album_coowners WHERE artist=?1
 )";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -302,10 +303,10 @@ impl Library {
             "WITH {OWN_ALBUMS}, matches(id) AS (
                 SELECT id FROM own
                 UNION SELECT album FROM songs WHERE artist=?1
-                UNION SELECT s.album FROM credits c JOIN songs s ON s.id=c.song WHERE c.artist=?1
+                UNION SELECT s.album FROM credits c CROSS JOIN songs s ON s.id=c.song WHERE c.artist=?1
             )
             SELECT a.id,a.data,a.id IN own AS primary_release
-            FROM matches m JOIN albums a ON a.id=m.id
+            FROM matches m CROSS JOIN albums a ON a.id=m.id
             ORDER BY primary_release DESC,a.released DESC,a.id"
         ))?;
         let mut rows = stmt.query([id])?;
@@ -343,11 +344,11 @@ impl Library {
             &self.db,
             &format!(
                 "WITH {OWN_ALBUMS}, matches(id) AS (
-                SELECT s.id FROM own a JOIN songs s ON s.album=a.id
+                SELECT s.id FROM own a CROSS JOIN songs s ON s.album=a.id
                 UNION SELECT id FROM songs WHERE artist=?1
                 UNION SELECT song FROM credits WHERE artist=?1
             )
-            SELECT s.id,s.data FROM matches m JOIN songs s ON s.id=m.id
+            SELECT s.id,s.data FROM matches m CROSS JOIN songs s ON s.id=m.id
             LEFT JOIN albums a ON a.id=s.album
             ORDER BY a.id IN own DESC,a.released DESC,s.album,s.disc,s.track,s.id"
             ),

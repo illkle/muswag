@@ -171,15 +171,23 @@ fn upsert_metadata(db: &Connection, catalog: &Snapshot) -> Result<()> {
     let mut album=db.prepare("INSERT INTO albums VALUES(?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET data=excluded.data,artist=excluded.artist,sort_artist=excluded.sort_artist,
         released=excluded.released,added=excluded.added WHERE data<>excluded.data")?;
+    let mut clear = db.prepare("DELETE FROM album_coowners WHERE album=?")?;
+    let mut owner = db.prepare("INSERT OR IGNORE INTO album_coowners VALUES(?,?)")?;
     for a in &catalog.albums {
-        album.execute(params![
+        if album.execute(params![
             a.id,
             serde_json::to_string(a)?,
             a.artist_id,
             sort_key(&a.artist),
             a.release,
             a.added
-        ])?;
+        ])? != 0
+        {
+            clear.execute([&a.id])?;
+            for id in &a.album_artist_ids {
+                owner.execute([id, &a.id])?;
+            }
+        }
     }
     let mut artist=db.prepare("INSERT INTO artists VALUES(?,?,?)
         ON CONFLICT(id) DO UPDATE SET data=excluded.data,name=excluded.name WHERE data<>excluded.data")?;

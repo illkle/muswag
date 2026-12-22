@@ -22,7 +22,7 @@ impl Library {
         )?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 5, "This library requires a newer Muswag");
+        ensure!(version <= 6, "This library requires a newer Muswag");
         if version == 0 {
             tx.execute_batch(SCHEMA)?;
             if let Some(path) = legacy
@@ -59,6 +59,18 @@ impl Library {
                  CREATE INDEX IF NOT EXISTS album_added_order ON albums(added DESC,id);",
             )?;
             tx.pragma_update(None, "user_version", 5)?;
+        }
+        if version < 6 {
+            tx.execute_batch(
+                "CREATE TABLE album_coowners(
+                    artist TEXT NOT NULL, album TEXT NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+                    PRIMARY KEY(artist,album)
+                 ) WITHOUT ROWID;
+                 CREATE INDEX coowners_by_album ON album_coowners(album);
+                 INSERT OR IGNORE INTO album_coowners
+                 SELECT c.value,a.id FROM albums a,json_each(a.data,'$.album_artist_ids') c;",
+            )?;
+            tx.pragma_update(None, "user_version", 6)?;
         }
         tx.commit()?;
         Ok(Self {
@@ -192,7 +204,7 @@ mod tests {
         assert_eq!(
             db.db
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))?,
-            5
+            6
         );
         assert!(
             db.db
@@ -211,11 +223,39 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn version_five_indexes_existing_coowners_and_tracks_changes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Library::open(dir.path(), None)?;
+        let mut catalog = crate::Snapshot {
+            albums: vec![crate::Record {
+                id: "joint".into(),
+                artist_id: "main".into(),
+                album_artist_ids: vec!["partner".into(), "partner".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        db.replace(&catalog)?;
+        db.db
+            .execute_batch("DROP TABLE album_coowners; PRAGMA user_version=5;")?;
+        drop(db);
+        let mut db = Library::open(dir.path(), None)?;
+        assert_eq!(db.artist_albums("partner")?.1, 1);
+        catalog.albums[0].album_artist_ids = vec!["new".into()];
+        db.replace(&catalog)?;
+        assert_eq!(db.artist_albums("partner")?.1, 0);
+        assert_eq!(db.artist_albums("new")?.1, 1);
+        db.replace(&crate::Snapshot::default())?;
+        assert!(!db.db.prepare("SELECT 1 FROM album_coowners")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
     fn version_four_adds_indexes_for_paged_album_sorts() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = Library::open(dir.path(), None)?;
         db.db.execute_batch(
-            "DROP INDEX album_artist_order; DROP INDEX album_added_order; PRAGMA user_version=4;",
+            "DROP TABLE album_coowners; DROP INDEX album_artist_order; DROP INDEX album_added_order; PRAGMA user_version=4;",
         )?;
         drop(db);
         let db = Library::open(dir.path(), None)?;
@@ -260,7 +300,8 @@ mod tests {
             ..Default::default()
         })?;
         db.save("server_scan", &"old")?;
-        db.db.pragma_update(None, "user_version", 3)?;
+        db.db
+            .execute_batch("DROP TABLE album_coowners; PRAGMA user_version=3;")?;
         drop(db);
         let db = Library::open(dir.path(), None)?;
         assert_eq!(db.album_info("solo")?.unwrap().credits, ["y"]);
