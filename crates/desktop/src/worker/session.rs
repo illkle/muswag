@@ -1,0 +1,128 @@
+//! Account changes, restored playback state and preferences.
+use super::*;
+
+impl State {
+    pub(super) fn client(&self) -> Result<Client> {
+        self.client.clone().context("Please sign in")
+    }
+    fn resize_cache(&self, mb: u32) {
+        let bytes = if self.client.is_some() {
+            u64::from(mb) * 1_000_000
+        } else {
+            0
+        };
+        if let Some(cache) = &self.audio
+            && cache.resize(bytes).is_err()
+        {
+            self.emit(Event::Error("Could not resize the audio cache".into()));
+        }
+    }
+    pub(super) fn restore(&mut self) -> Result<()> {
+        self.writes = Default::default();
+        self.player = None;
+        self.source = None;
+        self.next_source = None;
+        self.prefetched = None;
+        self.buffering = false;
+        self.recovering = false;
+        self.attempt = Default::default();
+        self.seek = Default::default();
+        self.playing = false;
+        self.session += 1;
+        self.client = self.db.credentials()?.map(Client::new).transpose()?;
+        let mut prefs: Preferences = self.db.load("preferences")?;
+        if self.client.is_some() && self.engine.is_some() && !prefs.setup_done {
+            prefs.setup_done = true;
+            self.db.save("preferences", &prefs)?;
+        }
+        self.last_sync = self.db.load("synced_at")?;
+        self.emit(Event::SyncedAt(self.last_sync));
+        self.resize_cache(prefs.audio_cache_mb);
+        self.prefs = prefs.clone();
+        self.emit(Event::Preferences(prefs));
+        self.queue = self.db.load_queue()?;
+        self.shuffled_source = None;
+        self.position = self.db.load("position")?;
+        (self.volume, self.muted) = self
+            .db
+            .load::<Option<(u8, bool)>>("volume")?
+            .unwrap_or((70, false));
+        let account = self.client.as_ref().map(|c| c.credentials());
+        self.emit(Event::Session(
+            account.map(|a| a.url.clone()).unwrap_or_default(),
+            account.map(|a| a.username.clone()).unwrap_or_default(),
+        ));
+        self.emit(Event::AlbumArt(self.db.album_art()?));
+        self.library()?;
+        // Use the persisted source window on startup. Rebuilding a shuffled
+        // library is only necessary at the boundary or on a catalog change.
+        self.refresh_source(false)?;
+        self.transport()?;
+        if self.client.is_some() && (self.last_sync == 0 || self.sync_due()?) {
+            self.sync()?
+        }
+        Ok(())
+    }
+    pub(super) fn persist(&mut self) -> Result<()> {
+        self.db
+            .save_queue(&mut self.queue, self.position, (self.volume, self.muted))
+    }
+    pub(super) fn save_preferences(&mut self, mut p: Preferences) -> Result<()> {
+        // A theme or layout change may have crossed a probe in flight.
+        // Only discovery writes the validated player path.
+        p.mpv_path.clone_from(&self.prefs.mpv_path);
+        p.setup_done |= self.prefs.setup_done;
+        let reset = self.prefs.audio_device != p.audio_device;
+        self.db.save("preferences", &p)?;
+        if self.prefs.audio_cache_mb != p.audio_cache_mb {
+            self.resize_cache(p.audio_cache_mb);
+        }
+        self.prefs = p;
+        if reset {
+            self.restart_player()?;
+        }
+        Ok(())
+    }
+    pub(super) fn login(&mut self, auth: Credentials) -> Result<()> {
+        ensure!(
+            self.writes.running.is_none(),
+            "Wait for playlist sync to finish"
+        );
+        ensure!(
+            !self.busy && !self.reading_playlists,
+            "Please wait for sync to finish"
+        );
+        let client = Client::new(auth)?;
+        self.emit(Event::Status("Checking login…".into()));
+        if let Some(old) = &self.client {
+            let a = old.credentials();
+            let b = client.credentials();
+            ensure!(
+                a.username == b.username && a.url == b.url,
+                "Sign out before switching accounts"
+            );
+        }
+        self.busy = true;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.try_send(Request::LoginChecked(client.ping().map(|_| client)));
+        });
+        Ok(())
+    }
+    pub(super) fn login_checked(&mut self, result: Result<Client>) -> Result<()> {
+        self.busy = false;
+        let client = result?;
+        self.db.login(client.credentials())?;
+        self.db.save("synced_at", &0_u64)?;
+        self.restore()
+    }
+    pub(super) fn logout(&mut self, expected: Vec<Change>) -> Result<()> {
+        ensure!(
+            !self.busy && !self.reading_playlists && self.writes.running.is_none(),
+            "Please wait for sync to finish"
+        );
+        self.db.logout_reviewed(&expected)?;
+        self.db.save("preferences", &self.prefs)?;
+        self.restore()
+    }
+}

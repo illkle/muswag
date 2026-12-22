@@ -1242,20 +1242,14 @@ impl<I> Model<I> {
         if self.selected.rows.is_empty() {
             return;
         }
-        if self.view == View::Albums {
-            self.send(Request::AlbumSelection(
-                self.prefs.album_order,
-                self.selected.ranges(),
-                playlist,
-                before,
-            ));
-        } else if matches!(
+        if matches!(
             self.view,
-            View::Playlist { .. } | View::Songs(_) | View::Artist { .. }
+            View::Albums | View::Playlist { .. } | View::Songs(_) | View::Artist { .. }
         ) {
             self.send(Request::Selection(
                 self.view.clone(),
                 self.selected.ranges(),
+                self.prefs.album_order,
                 playlist,
                 before,
             ));
@@ -1599,7 +1593,7 @@ mod tests {
         m.selected.select(0, false, false);
         m.selected.select(499, true, false);
         m.act(Action::Add);
-        let Request::Selection(view, ranges, None, QueueGap::Enqueue) =
+        let Request::Selection(view, ranges, _, None, QueueGap::Enqueue) =
             requests.try_recv().unwrap()
         else {
             panic!()

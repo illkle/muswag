@@ -289,16 +289,6 @@ impl State {
         self.writes.queued = true;
         Ok(())
     }
-
-    pub(super) fn logout(&mut self, expected: Vec<Change>) -> Result<()> {
-        ensure!(
-            !self.busy && !self.reading_playlists && self.writes.running.is_none(),
-            "Please wait for sync to finish"
-        );
-        self.db.logout_reviewed(&expected)?;
-        self.db.save("preferences", &self.prefs)?;
-        self.restore()
-    }
 }
 
 #[test]
