@@ -1,0 +1,186 @@
+use super::*;
+
+impl Music {
+    pub(super) fn events(&mut self, batch: Vec<Event>, tx: &mut Tx) {
+        use muswag_library::player::Update;
+        tx.instant();
+        let old = self.m.dialog;
+        let previous_shuffle = self.m.shuffle;
+        let had_source = self.m.queue_keys.len() > self.m.manual_len;
+        let previous_track = self.m.now.as_ref().map(|item| item.key);
+        let mut started_buffering = false;
+        // A playback tick changes only the transport. Keep the cached list and its artwork priorities.
+        if batch.iter().any(|e| {
+            !matches!(
+                e,
+                Event::Position(..)
+                    | Event::SeekHandled(..)
+                    | Event::Player(Update::Position(_) | Update::CacheFill(_))
+            )
+        }) {
+            self.refresh_library();
+        }
+        for event in batch {
+            if self.meter.get()
+                && let Event::Position(_, bands) = event
+            {
+                self.indicator.sample.set(Some((tx.clock(), bands)));
+            }
+            if let Event::Results(query, hits) = &event
+                && !hits.is_empty()
+                && query == &self.m.search.text
+                && self.m.search.visible()
+            {
+                tx.scroll_to_instant("matches", 0., 0.);
+            }
+            let waiting = self.m.buffering || self.m.recovering;
+            self.m.update(event, make);
+            started_buffering |= !waiting && (self.m.buffering || self.m.recovering);
+        }
+        // A cache hit can start and finish loading in a single event batch.
+        let track_changed = previous_track != self.m.now.as_ref().map(|item| item.key);
+        if track_changed {
+            self.indicator.new_track(self.m.playing);
+        } else if started_buffering && self.m.playing {
+            self.indicator.start_buffering(tx.clock());
+        }
+        self.refresh_inputs(old, tx);
+        self.scroll(tx);
+        // Animate the replacement only when the worker delivers the new order.
+        if self.m.prefs.queue_open
+            && had_source
+            && !track_changed
+            && previous_shuffle != self.m.shuffle
+        {
+            tx.animated();
+        }
+    }
+    pub(super) fn refresh_library(&mut self) {
+        self.revision += 1;
+        self.m.begin_frame(drop);
+    }
+    pub(super) fn act(&mut self, a: A, tx: &mut Tx) {
+        tx.instant();
+        self.refresh_library();
+        let search = matches!(a, A::FocusSearch | A::ClearSearch);
+        if !search && self.m.search.focused {
+            tx.blur();
+        }
+        if matches!(
+            a,
+            A::Open(..)
+                | A::Back
+                | A::Forward
+                | A::ShowQueue
+                | A::FocusSearch
+                | A::ClearQueue
+                | A::RemoveQueued(_)
+        ) {
+            self.queue_selection.clear();
+        }
+        let old = self.m.dialog;
+        if matches!(old, Some(Dialog::TrackMenu(..) | Dialog::SidebarMenu(..))) {
+            self.m.dialog = None;
+        }
+        self.panel_action(a, tx);
+        self.refresh_inputs(old, tx);
+        if search {
+            tx.focus("search", false);
+        }
+        self.scroll(tx)
+    }
+    pub(super) fn key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        // Keep keyboard navigation as immediate as pointer navigation. Animating
+        // a replaced virtual list can leave Rune with stale layout nodes.
+        tx.instant();
+        let cmd = e.mods.cmd || matches!(e.key, Key::Command(_));
+        if matches!(e.key, Key::Command('q')) {
+            tx.quit();
+            return true;
+        }
+        self.refresh_library();
+        if e.key == Key::Function(10)
+            && e.mods.shift
+            && self.m.dialog.is_none()
+            && !self.m.search.focused
+        {
+            let at = self.m.selected.cursor.unwrap_or(0);
+            let source = if let Some(key) = self.queue_selection.cursor {
+                Source::Queued(key)
+            } else if self.m.total > at {
+                Source::Rows(at)
+            } else {
+                return false;
+            };
+            self.open_menu(
+                source,
+                rune::PointerPress {
+                    x: NAV + 60.,
+                    y: 180.,
+                },
+                tx,
+            );
+            return true;
+        }
+        let mut buf = [0; 4];
+        let key: &str = match &e.key {
+            Key::Text(s) => s.as_str(),
+            Key::Command(c) => c.encode_utf8(&mut buf),
+            Key::Delete => "delete",
+            Key::Left => "left",
+            Key::Right => "right",
+            Key::Up => "up",
+            Key::Down => "down",
+            Key::Enter => "enter",
+            Key::Escape => "escape",
+            Key::Home => "home",
+            Key::End => "end",
+            Key::PageDown => "pagedown",
+            Key::PageUp => "pageup",
+            Key::Backspace => "backspace",
+            _ => return false,
+        };
+        if self.m.dialog.is_none() && cmd && key == "f" {
+            self.act(A::FocusSearch, tx);
+            return true;
+        }
+        if self.m.dialog.is_some() {
+            if key == "escape" {
+                self.act(A::Cancel, tx);
+                return true;
+            }
+            return false;
+        }
+        if cmd && matches!(key, "+" | "=" | "-" | "0") {
+            self.m.change_zoom(match key {
+                "0" => 0,
+                "-" => -1,
+                _ => 1,
+            });
+            return true;
+        }
+        if !self.m.search.focused && self.queue_key(key, e.mods.shift, cmd, tx) {
+            return true;
+        }
+        let was_searching = self.m.search.focused;
+        let pos = self.offset.get();
+        let (offset, height) = (pos.offset[1], pos.viewport[1] - TOP);
+        let handled = self.album_key(key, e.mods.shift, cmd)
+            || self.m.key_in_view(
+                key,
+                e.mods.shift,
+                cmd,
+                ((offset - if self.m.detail.is_some() { 264. } else { 76. }) / ROW).ceil() as usize,
+                (((height - PLAYER) / ROW) as usize).max(1),
+            );
+        self.refresh_inputs(None, tx);
+        if was_searching && !self.m.search.focused {
+            tx.blur();
+        }
+        if let Some(i) = self.m.search.cursor {
+            tx.scroll_into_view(format!("hit-{i}"))
+        }
+        self.scroll(tx);
+        handled
+    }
+}

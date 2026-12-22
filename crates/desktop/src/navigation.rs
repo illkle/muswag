@@ -50,6 +50,30 @@ impl History {
     }
 }
 impl Music {
+    pub(super) fn scroll(&mut self, tx: &mut Tx) {
+        self.navigate(tx);
+        // Keep the destination until its viewport exists, including a history
+        // entry whose cached first page was evicted.
+        if self.m.loading && self.m.total == 0 {
+            return;
+        }
+        if let Some(i) = self.m.scroll.take() {
+            if i == 0 {
+                tx.scroll_to_instant("viewport", 0., 0.)
+            } else {
+                tx.scroll_center_unless_visible_in_instant(
+                    "viewport",
+                    if matches!(self.m.view, View::Discography { .. }) {
+                        format!("release-row-{i}")
+                    } else if self.m.view.album_grid() {
+                        format!("tile-{i}")
+                    } else {
+                        format!("row-{i}")
+                    },
+                )
+            }
+        }
+    }
     pub(super) fn navigate(&mut self, tx: &mut Tx) {
         let (cols, height) = self.grid.get();
         let y = self.offset.get().offset[1];

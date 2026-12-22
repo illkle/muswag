@@ -298,6 +298,28 @@ fn keyboard_cursor_menu_and_selection_are_independent() {
 }
 
 #[test]
+fn album_menu_and_reverse_button_share_the_same_order() {
+    let mut rt = scene();
+    rt.update(|s, tx| s.act(A::Open(View::Albums), tx));
+    draw(&mut rt);
+    rt.click("reverse");
+    draw(&mut rt);
+    assert_eq!(rt.state.m.prefs.album_order, AlbumOrder::Year);
+    for (key, order) in [
+        ("artist", AlbumOrder::Artist),
+        ("artist", AlbumOrder::ArtistDesc),
+        ("added", AlbumOrder::Added),
+    ] {
+        rt.click("order");
+        draw(&mut rt);
+        rt.click(key);
+        draw(&mut rt);
+        assert_eq!(rt.state.m.prefs.album_order, order);
+    }
+    assert!(rt.presented("reverse").is_none());
+}
+
+#[test]
 fn album_options_fit_beside_search_with_queue_open() {
     let mut rt = scene_size((900., 600.));
     rt.update(|s, tx| {

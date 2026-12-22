@@ -1,4 +1,13 @@
 use super::*;
+
+#[derive(Clone)]
+pub(super) enum DropTarget {
+    Queue(usize),
+    Queued(u64),
+    Row(usize),
+    Playlist(String),
+}
+
 #[derive(Clone)]
 pub(super) enum Source {
     Rows(usize),
