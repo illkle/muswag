@@ -43,8 +43,8 @@ use rune::{
 };
 #[derive(Clone)]
 enum DropTarget {
-    Queue,
-    Manual(usize),
+    Queue(usize),
+    Queued(u64),
     Row(usize),
     Playlist(String),
 }
@@ -62,6 +62,8 @@ struct Music {
     revision: u64,
     zoom: Cell<f32>,
     queue_selection: queue_panel::QueueSelection,
+    shuffle_width: rune::Live<f32>,
+    shuffle_opacity: rune::Live<f32>,
     target: Source,
     fields: Vec<TextEdit>,
     search: TextEdit,
@@ -96,6 +98,8 @@ impl Music {
         use muswag_library::player::Update;
         tx.instant();
         let old = self.m.dialog;
+        let previous_shuffle = self.m.shuffle;
+        let had_source = self.m.queue_keys.len() > self.m.manual_len;
         let previous_track = self.m.now.as_ref().map(|item| item.key);
         let mut started_buffering = false;
         // A playback tick changes only the transport. Keep the cached list and its artwork priorities.
@@ -127,13 +131,22 @@ impl Music {
             started_buffering |= !waiting && (self.m.buffering || self.m.recovering);
         }
         // A cache hit can start and finish loading in a single event batch.
-        if previous_track != self.m.now.as_ref().map(|item| item.key) {
+        let track_changed = previous_track != self.m.now.as_ref().map(|item| item.key);
+        if track_changed {
             self.indicator.new_track(self.m.playing);
         } else if started_buffering && self.m.playing {
             self.indicator.start_buffering(tx.clock());
         }
         self.refresh_inputs(old, tx);
         self.scroll(tx);
+        // Animate the replacement only when the worker delivers the new order.
+        if self.m.prefs.queue_open
+            && had_source
+            && !track_changed
+            && previous_shuffle != self.m.shuffle
+        {
+            tx.animated();
+        }
     }
     fn refresh_library(&mut self) {
         self.revision += 1;
@@ -150,6 +163,8 @@ impl Music {
             grid: Cell::new((1, 224.)),
             updates: updates::Status::Local,
             queue_selection: Default::default(),
+            shuffle_width: rune::Live::new(0.),
+            shuffle_opacity: rune::Live::new(0.),
             target: Source::Rows(0),
             fields: vec![],
             search: TextEdit::new(""),
@@ -645,7 +660,7 @@ impl Music {
             .child(self.sidebar())
             .child(library);
         let app = if m.prefs.queue_open {
-            app.child(self.queue())
+            app.child(self.queue(cx.is_reduced_motion()))
         } else {
             app
         };

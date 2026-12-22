@@ -52,13 +52,19 @@ impl Music {
                                 let [left, top, width, height] = hit.rect();
                                 let after = usize::from(hit.local()[1] >= height / 2.);
                                 match target {
-                                    DropTarget::Manual(i)
-                                        if hit.key().is_some_and(|k| k.starts_with("q-")) =>
+                                    DropTarget::Queued(key)
+                                        if hit.key().is_some_and(|k| {
+                                            k.starts_with("q-") || k.starts_with("queue-row-")
+                                        }) =>
                                     {
                                         if dropping {
                                             s.queue_drop(
                                                 &source,
-                                                s.m.manual_keys.get(i + after).copied(),
+                                                if after == 0 {
+                                                    QueueGap::Before(*key)
+                                                } else {
+                                                    QueueGap::After(*key)
+                                                },
                                             )
                                         } else {
                                             s.marker =
@@ -78,7 +84,26 @@ impl Music {
                                                 Some([left, top + after as f32 * height, width]);
                                         }
                                     }
-                                    DropTarget::Queue if dropping => s.queue_drop(&source, None),
+                                    DropTarget::Queue(count) if hit.key() == Some("queue") => {
+                                        // The blank area below a short list is its final gap.
+                                        let zoom = s.zoom.get();
+                                        let end = top + (TOP + *count as f32 * ROW) * zoom;
+                                        if let Some(&key) =
+                                            s.m.queue_keys.last().filter(|_| y >= end)
+                                        {
+                                            if dropping {
+                                                s.queue_drop(&source, QueueGap::After(key));
+                                            } else {
+                                                s.marker = Some([
+                                                    left + 13. * zoom,
+                                                    end,
+                                                    width - 25. * zoom,
+                                                ]);
+                                            }
+                                        } else if dropping {
+                                            s.queue_drop(&source, QueueGap::Enqueue)
+                                        }
+                                    }
                                     DropTarget::Playlist(id) if dropping => {
                                         s.add_to(&source, Some(id.clone()))
                                     }
@@ -156,11 +181,12 @@ impl Music {
                 if n > 1 {
                     return format!("{n} songs");
                 }
-                m.now
-                    .iter()
-                    .chain(&m.manual)
-                    .chain(&m.upcoming)
-                    .find(|it| it.key == *key)
+                m.now.as_ref().filter(|it| it.key == *key).or_else(|| {
+                    m.queue_keys
+                        .iter()
+                        .position(|k| k == key)
+                        .and_then(|i| m.queue_item(i))
+                })
             }
             Source::Track(_) => m.now.as_ref(),
             Source::Album(_, Some(i)) => m.item(*i),
@@ -183,9 +209,7 @@ impl Music {
         let left = self.queue_left.get();
         let (key, pos, top, bottom) = if self.m.prefs.queue_open
             && (left..left + QUEUE).contains(&x)
-            && (self.m.now.is_some()
-                || !self.m.manual_keys.is_empty()
-                || !self.m.upcoming.is_empty())
+            && (self.m.now.is_some() || !self.m.queue_keys.is_empty())
         {
             let pos = self.queue_offset.get();
             ("queue-scroll", pos, TOP, pos.viewport[1])
@@ -204,17 +228,20 @@ impl Music {
         if next != pos.offset[1] {
             tx.scroll_to_instant(key, 0., next);
             tx.drag_repeat_next_frame();
+        } else if key == "queue-scroll" && delta > 0. && self.m.has_more {
+            // Keep the gesture alive while the worker supplies the next page.
+            tx.drag_repeat_next_frame();
         }
     }
 
-    fn queue_drop(&mut self, source: &Source, before: Option<u64>) {
+    fn queue_drop(&mut self, source: &Source, before: QueueGap) {
         match source {
             Source::Queued(key) => {
-                let keys = self.queue_keys(*key);
-                if keys.len() == self.manual_selection(*key).len() {
-                    self.m.act(A::MoveQueued(keys, before));
+                let keys = self.pending_selection(*key);
+                if keys.is_empty() {
+                    self.m.enqueue_queued_before(self.queue_keys(*key), before);
                 } else {
-                    self.m.enqueue_queued_before(keys, before);
+                    self.m.act(A::MoveQueued(keys, before));
                 }
             }
             Source::Album(id, _) => self.m.drop_album_before(id.clone(), before),
@@ -242,8 +269,10 @@ impl Music {
                     self.m.act(A::Append(target));
                 }
             }
+        } else if let Source::Queued(key) = source {
+            self.m.enqueue_queued(self.queue_keys(*key));
         } else {
-            self.queue_drop(source, None)
+            self.queue_drop(source, QueueGap::Enqueue)
         }
     }
     fn insert(&mut self, source: &Source, gap: usize) {

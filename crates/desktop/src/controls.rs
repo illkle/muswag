@@ -63,11 +63,7 @@ impl<I> Model<I> {
             ),
             (
                 SkipForwardFill,
-                if self.upcoming.is_empty() && self.manual.is_empty() {
-                    QUIET
-                } else {
-                    INK
-                },
+                if self.upcoming.is_empty() { QUIET } else { INK },
                 A::Next,
             ),
         ]

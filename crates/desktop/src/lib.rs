@@ -6,6 +6,7 @@ mod search;
 mod worker;
 
 pub use image::RgbaImage;
+pub use muswag_library::QueueGap;
 pub use search::Search;
 pub use worker::Event;
 use worker::{Page, Request, Worker};
@@ -21,6 +22,7 @@ use std::{ops::Range, sync::Arc};
 use worker::Control;
 
 const PAGE: usize = 100;
+const QUEUE_LOW_WATER: usize = 10;
 // Enough for the top-level views and a few recent details, at most 600 rows.
 const RECENT_VIEWS: usize = 6;
 
@@ -257,7 +259,7 @@ pub enum Action {
     Next,
     Previous,
     Queue(u64),
-    MoveQueued(Vec<u64>, Option<u64>),
+    MoveQueued(Vec<u64>, QueueGap),
     RemoveQueued(Vec<u64>),
     Seek(f64),
 }
@@ -338,18 +340,19 @@ pub struct Model<I> {
     pub selected: Selection,
     pending_placement: Option<(Vec<String>, Range<usize>)>,
     pub now: Option<Item>,
-    pub manual: Vec<Item>,
-    pub manual_keys: Arc<[u64]>,
+    pub upcoming: Vec<Item>,
+    pub queue_keys: Arc<[u64]>,
+    pub manual_len: usize,
     pub unplayable: HashSet<String>,
-    manual_pages: HashMap<usize, Vec<Item>>,
-    manual_pending: RefCell<HashSet<usize>>,
+    queue_pages: HashMap<usize, Vec<Item>>,
+    queue_pending: RefCell<HashSet<usize>>,
     pub source_name: String,
     pub has_more: bool,
+    extending: std::cell::Cell<bool>,
     pub buffering: bool,
     download: Option<muswag_library::audio::DownloadProgress>,
     cache_fill: Option<u8>,
     pub recovering: bool,
-    pub upcoming: Vec<Item>,
     pub playing: bool,
     pub pos: f64,
     pending_seek: Option<(usize, f64)>,
@@ -440,18 +443,19 @@ impl<I> Model<I> {
             selected: Selection::default(),
             pending_placement: None,
             now: None,
-            manual: vec![],
-            manual_keys: Arc::default(),
+            upcoming: vec![],
+            queue_keys: Arc::default(),
+            manual_len: 0,
             unplayable: HashSet::new(),
-            manual_pages: HashMap::new(),
-            manual_pending: RefCell::default(),
+            queue_pages: HashMap::new(),
+            queue_pending: RefCell::default(),
             source_name: String::new(),
             has_more: false,
+            extending: Default::default(),
             buffering: false,
             download: None,
             cache_fill: None,
             recovering: false,
-            upcoming: vec![],
             playing: false,
             pos: 0.,
             pending_seek: None,
@@ -916,13 +920,13 @@ impl<I> Model<I> {
             Event::InsertQueued(generation, gap, songs) if generation == self.generation => {
                 self.act(Action::InsertSongs(gap, songs))
             }
-            Event::ManualPage(keys, start, rows) if Arc::ptr_eq(&keys, &self.manual_keys) => {
-                self.manual_pending.get_mut().remove(&start);
-                self.manual_pages.insert(start, rows);
-                if self.manual_pages.len() > 8
-                    && let Some(&far) = self.manual_pages.keys().max_by_key(|i| i.abs_diff(start))
+            Event::QueuePage(keys, start, rows) if Arc::ptr_eq(&keys, &self.queue_keys) => {
+                self.queue_pending.get_mut().remove(&start);
+                self.queue_pages.insert(start, rows);
+                if self.queue_pages.len() > 8
+                    && let Some(&far) = self.queue_pages.keys().max_by_key(|i| i.abs_diff(start))
                 {
-                    self.manual_pages.remove(&far);
+                    self.queue_pages.remove(&far);
                 }
             }
             Event::Transport(t) => {
@@ -940,17 +944,24 @@ impl<I> Model<I> {
                     self.duration = t.now.as_ref().map_or(0., |i| i.seconds);
                 }
                 self.now = t.now;
-                if !Arc::ptr_eq(&self.manual_keys, &t.manual_keys) {
-                    self.manual_keys = t.manual_keys;
-                    self.manual_pending.get_mut().clear();
-                    self.manual_pages.clear();
+                if !Arc::ptr_eq(&self.queue_keys, &t.queue_keys) {
+                    if t.queue_keys.len() > self.queue_keys.len()
+                        && t.queue_keys.starts_with(&self.queue_keys)
+                    {
+                        self.queue_pages.retain(|_, rows| rows.len() == PAGE);
+                    } else {
+                        self.queue_pages.clear();
+                    }
+                    self.queue_keys = t.queue_keys;
+                    self.extending.set(false);
+                    self.queue_pending.get_mut().clear();
                 }
-                self.manual = t.manual;
+                self.upcoming = t.upcoming;
+                self.manual_len = t.manual_len;
                 self.source_name = t.source_name;
                 self.has_more = t.has_more;
                 self.buffering = t.buffering;
                 self.recovering = t.recovering;
-                self.upcoming = t.upcoming;
                 self.playing = t.playing;
                 self.volume = t.volume as f32 / 100.;
                 self.muted = t.muted;
@@ -963,7 +974,6 @@ impl<I> Model<I> {
                     self.unplayable.remove(&id);
                 }
             }
-            Event::ClearUnplayable => self.unplayable.clear(),
             Event::SeekHandled(key) if self.now.as_ref().is_some_and(|it| it.key == key) => {
                 // A later seek can return to the same target. Match ordered
                 // replies by count rather than comparing timestamps.
@@ -1153,15 +1163,15 @@ impl<I> Model<I> {
                     }
                 }
             }
-            Action::Add => self.add(None, None),
-            Action::Append(id) => self.add(Some(id), None),
+            Action::Add => self.add(None, QueueGap::Enqueue),
+            Action::Append(id) => self.add(Some(id), QueueGap::Enqueue),
             Action::Toggle => self.control(Control::Toggle),
             Action::Next => self.control(Control::Next),
             Action::Previous => self.control(Control::Previous),
             Action::Queue(key) => self.control(Control::Select(key)),
             Action::MoveQueued(keys, before) => self.control(Control::Move(keys, before)),
             Action::RemoveQueued(keys) => self.control(Control::Remove(keys)),
-            Action::ClearQueue => self.control(Control::Clear),
+            Action::ClearQueue => self.control(Control::ClearManual),
             Action::Seek(f) => {
                 if let Some(it) = &self.now {
                     let target = f.clamp(0., 0.999) * self.duration;
@@ -1173,26 +1183,32 @@ impl<I> Model<I> {
             other => self.dialog_action(other),
         }
     }
-    pub fn manual_item(&self, index: usize) -> Option<&Item> {
-        if index < PAGE {
-            return self.manual.get(index);
+    pub fn queue_item(&self, index: usize) -> Option<&Item> {
+        if self.has_more
+            && index.saturating_add(QUEUE_LOW_WATER) >= self.queue_keys.len()
+            && !self.extending.replace(true)
+        {
+            self.send(Request::ExtendQueue(self.queue_keys.clone()));
         }
-        if index >= self.manual_keys.len() {
+        if index < PAGE {
+            return self.upcoming.get(index);
+        }
+        if index >= self.queue_keys.len() {
             return None;
         }
         let start = index / PAGE * PAGE;
-        if let Some(page) = self.manual_pages.get(&start) {
+        if let Some(page) = self.queue_pages.get(&start) {
             return page.get(index - start);
         }
-        if self.manual_pending.borrow_mut().insert(start) {
-            self.send(Request::ManualPage(self.manual_keys.clone(), start));
+        if self.queue_pending.borrow_mut().insert(start) {
+            self.send(Request::QueuePage(self.queue_keys.clone(), start));
         }
         None
     }
     pub fn enqueue_queued(&self, keys: Vec<u64>) {
-        self.enqueue_queued_before(keys, None);
+        self.enqueue_queued_before(keys, QueueGap::Enqueue);
     }
-    pub fn enqueue_queued_before(&self, keys: Vec<u64>, before: Option<u64>) {
+    pub fn enqueue_queued_before(&self, keys: Vec<u64>, before: QueueGap) {
         self.send(Request::DuplicateQueued(keys, before));
     }
     pub fn insert_queued(&self, keys: Vec<u64>, gap: usize) {
@@ -1202,31 +1218,31 @@ impl<I> Model<I> {
         self.send(Request::AppendQueued(keys, playlist));
     }
     pub fn drop_album(&self, album: String, playlist: Option<String>) {
-        self.send(Request::AddAlbum(album, playlist, None));
+        self.send(Request::AddAlbum(album, playlist, QueueGap::Enqueue));
     }
-    pub fn drop_album_before(&self, album: String, before: Option<u64>) {
+    pub fn drop_album_before(&self, album: String, before: QueueGap) {
         self.send(Request::AddAlbum(album, None, before));
     }
     pub fn enqueue_playlist(&self, id: &str) {
-        self.enqueue_playlist_before(id, None);
+        self.enqueue_playlist_before(id, QueueGap::Enqueue);
     }
-    pub fn enqueue_playlist_before(&self, id: &str, before: Option<u64>) {
+    pub fn enqueue_playlist_before(&self, id: &str, before: QueueGap) {
         self.send(Request::EnqueuePlaylist(id.to_owned(), before));
     }
     pub fn drop_song(&self, song: String, playlist: Option<String>) {
         if let Some(id) = playlist {
             self.send(Request::Append(id, vec![song]))
         } else {
-            self.drop_song_before(song, None)
+            self.drop_song_before(song, QueueGap::Enqueue)
         }
     }
-    pub fn drop_song_before(&self, song: String, before: Option<u64>) {
+    pub fn drop_song_before(&self, song: String, before: QueueGap) {
         self.control(Control::Enqueue(vec![song], before))
     }
-    pub fn enqueue_before(&self, before: Option<u64>) {
+    pub fn enqueue_before(&self, before: QueueGap) {
         self.add(None, before)
     }
-    fn add(&self, playlist: Option<String>, before: Option<u64>) {
+    fn add(&self, playlist: Option<String>, before: QueueGap) {
         if self.selected.rows.is_empty() {
             return;
         }
@@ -1379,6 +1395,37 @@ mod tests {
         (model, requests)
     }
     #[test]
+    fn approaching_queue_end_requests_only_one_page_per_order() {
+        let (mut m, requests) = model();
+        let transport = |len, has_more| {
+            Event::Transport(Box::new(worker::Transport {
+                queue_keys: (1..=len).collect(),
+                has_more,
+                ..Default::default()
+            }))
+        };
+        m.update(transport(50, true), |_| ());
+        m.queue_item(39);
+        assert!(requests.is_empty());
+        m.queue_item(40);
+        m.queue_item(49);
+        let Request::ExtendQueue(keys) = requests.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(keys.len(), 50);
+        assert!(requests.is_empty());
+        m.update(transport(100, true), |_| ());
+        m.queue_item(90);
+        assert!(matches!(requests.try_recv(), Ok(Request::ExtendQueue(_))));
+        m.update(transport(101, false), |_| ());
+        m.queue_item(100);
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(Request::QueuePage(_, 100))
+        ));
+        assert!(requests.is_empty());
+    }
+    #[test]
     fn rapid_seeks_keep_the_latest_target_until_the_worker_catches_up() {
         let (mut m, _requests) = model();
         let track = |key| {
@@ -1505,7 +1552,9 @@ mod tests {
         m.selected.select(0, false, false);
         m.selected.select(499, true, false);
         m.act(Action::Add);
-        let Request::Selection(view, ranges, None, None) = requests.try_recv().unwrap() else {
+        let Request::Selection(view, ranges, None, QueueGap::Enqueue) =
+            requests.try_recv().unwrap()
+        else {
             panic!()
         };
         assert_eq!(view, v);

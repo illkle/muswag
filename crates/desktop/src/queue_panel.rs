@@ -1,5 +1,9 @@
 use super::*;
+use rune::{Curve, Easing};
 use std::collections::HashSet;
+
+const SHUFFLE_GAP: f32 = 7.;
+const SHUFFLE_MOTION: Curve = Curve::tween(0.25, Easing::EASE_OUT);
 
 // Keys identify occurrences. Reordering or playing a row must never silently
 // shift the selection to another song with the same id.
@@ -45,14 +49,13 @@ impl Music {
             .now
             .iter()
             .map(|it| it.key)
-            .chain(self.m.manual_keys.iter().copied())
-            .chain(self.m.upcoming.iter().map(|it| it.key))
+            .chain(self.m.queue_keys.iter().copied())
             .collect()
     }
-    pub(super) fn manual_selection(&self, key: u64) -> Vec<u64> {
+    pub(super) fn pending_selection(&self, key: u64) -> Vec<u64> {
         if self.queue_selection.keys.contains(&key) {
-            self.queue_selection.ordered(&self.m.manual_keys)
-        } else if self.m.manual_keys.contains(&key) {
+            self.queue_selection.ordered(&self.m.queue_keys)
+        } else if self.m.queue_keys.contains(&key) {
             vec![key]
         } else {
             vec![]
@@ -79,7 +82,7 @@ impl Music {
             "a" if cmd => q.keys.extend(order.iter().copied()),
             "escape" => q.clear(),
             "delete" | "backspace" => {
-                let keys = q.ordered(&self.m.manual_keys);
+                let keys = q.ordered(&self.m.queue_keys);
                 if !keys.is_empty() {
                     self.m.act(A::RemoveQueued(keys));
                 }
@@ -103,13 +106,7 @@ impl Music {
                 } else {
                     q.select(order, order[i], shift, false);
                 }
-                let index = i
-                    + 1
-                    + usize::from(self.m.now.is_some() && i > 0)
-                    + usize::from(
-                        !self.m.manual_keys.is_empty()
-                            && i >= self.m.manual_keys.len() + usize::from(self.m.now.is_some()),
-                    );
+                let index = self.queue_row_index(i);
                 tx.scroll_center_unless_visible_in_instant(
                     "queue-scroll",
                     format!("queue-row-{index}"),
@@ -119,13 +116,30 @@ impl Music {
         }
         true
     }
-    pub(super) fn queue(&self) -> El {
+    pub(super) fn queue(&self, reduced_motion: bool) -> El {
+        // Live bindings let just the header animate through instant transport updates.
+        let shown = f32::from(self.m.shuffle);
+        for (signal, target) in [
+            (&self.shuffle_width, (16. + SHUFFLE_GAP) * shown),
+            (&self.shuffle_opacity, shown),
+        ] {
+            if reduced_motion {
+                signal.snap(target);
+            } else {
+                signal.set(target);
+            }
+        }
         let count = self
             .queue_lengths()
             .into_iter()
             .filter(|n| *n > 0)
             .map(|n| n + 1)
             .sum::<usize>();
+        let background = rgb(if self.dragging.is_some() {
+            SELECT
+        } else {
+            SIDE
+        });
         let body = if count == 0 {
             label("Queue is empty", 14., DIM).pl(17.).pt(TOP + 12.)
         } else {
@@ -151,19 +165,19 @@ impl Music {
                             count,
                             ROW,
                             |_: &Self, i| format!("queue-row-{i}").into(),
-                            |s, i| s.queue_row(i),
+                            move |s, i| s.queue_row(i, background),
                         ),
                 )
                 .scroll_bar_styled(bar_style().track_offset(TOP, 0.))
         };
-        let background = rgb(if self.dragging.is_some() {
-            SELECT
+        let panel = if reduced_motion {
+            col().instant_changes()
         } else {
-            SIDE
-        });
-        col()
+            col()
+        };
+        panel
             .key("queue")
-            .data(DropTarget::Queue)
+            .data(DropTarget::Queue(count))
             .w(QUEUE)
             .fill(background)
             .child(body)
@@ -181,15 +195,28 @@ impl Music {
     fn queue_lengths(&self) -> [usize; 3] {
         [
             usize::from(self.m.now.is_some()),
-            self.m.manual_keys.len(),
-            self.m.upcoming.len(),
+            self.m.manual_len,
+            self.m.queue_keys.len() - self.m.manual_len,
         ]
+    }
+    // Keyboard selection counts occurrences. Virtual rows also count the
+    // header of every nonempty section up to the selected occurrence.
+    fn queue_row_index(&self, index: usize) -> usize {
+        let mut row = index;
+        let mut start = 0;
+        for len in self.queue_lengths() {
+            if len > 0 && start <= index {
+                row += 1;
+            }
+            start += len;
+        }
+        row
     }
     pub(super) fn select_queue(&mut self, key: u64, mods: rune::Mods) {
         self.queue_selection
             .select(&self.queue_order(), key, mods.shift, mods.cmd || mods.ctrl);
     }
-    fn queue_row(&self, index: usize) -> El {
+    fn queue_row(&self, index: usize, background: Color) -> El {
         let outer = col().key(format!("queue-row-{index}")).h(ROW).w_full();
         let mut at = index;
         for (section, len) in self.queue_lengths().into_iter().enumerate() {
@@ -205,29 +232,49 @@ impl Music {
                     0 => "Now playing".into(),
                     1 => "Next in queue".into(),
                     _ if self.m.source_name.is_empty() => "Next up".into(),
-                    _ => format!(
-                        "Next from {}{}",
-                        self.m.source_name,
-                        if self.m.shuffle { " · shuffled" } else { "" }
-                    ),
+                    _ => format!("Next from {}", self.m.source_name),
                 };
-                let mut header = line()
-                    .h(ROW)
-                    .px(4.)
-                    .child(weight(name, 14., INK, 600.).grow(1.).shrink());
+                let mut header = line().h(ROW).px(4.);
+                let mut title = weight(name, 14., INK, 600.).grow(1.).shrink().min_w(0.);
+                if section == 2 {
+                    let icon = self
+                        .icon(Icon::Shuffle, INK)
+                        .key("queue-shuffle")
+                        .mr(SHUFFLE_GAP)
+                        .live_opacity(self.shuffle_opacity.smooth_with(SHUFFLE_MOTION));
+                    // The icon follows the label's leading edge in both directions.
+                    header = header.clip_x().child(
+                        line()
+                            .min_w(0.)
+                            .h(16.)
+                            .justify_end()
+                            .live_width(self.shuffle_width.smooth_with(SHUFFLE_MOTION))
+                            .child(if self.m.shuffle {
+                                icon.label("Shuffle on")
+                            } else {
+                                icon.a11y_hidden()
+                            }),
+                    );
+                    title = title.key("queue-source-title");
+                }
+                header = header.child(title);
                 if section == 1 {
-                    header = header
-                        .child(click("clear-queue", A::ClearQueue).child(label("Clear", 13., DIM)))
+                    header = header.child(
+                        click("clear-queue", A::ClearQueue)
+                            .h(32.)
+                            .child(label("Clear", 13., DIM)),
+                    );
                 }
                 return outer.child(header);
             }
-            let j = at - 1;
+            let j = at - 1 + if section == 2 { self.m.manual_len } else { 0 };
             let Some(it) = (match section {
                 0 => self.m.now.as_ref(),
-                1 => self.m.manual_item(j),
-                _ => self.m.upcoming.get(j),
+                _ => self.m.queue_item(j),
             }) else {
-                return outer;
+                // IDs arrive before metadata. Keep the drop gap anchored even
+                // while the worker is resolving titles and artwork.
+                return outer.data(DropTarget::Queued(self.m.queue_keys[j]));
             };
             let mut item = line()
                 .h(ROW)
@@ -240,16 +287,40 @@ impl Music {
             if self.queue_selection.keys.contains(&it.key) {
                 item = item.fill(rgb(SELECT))
             }
-            if section == 1 {
-                item = item.data(DropTarget::Manual(j)).child(
-                    click(format!("remove-{j}"), A::RemoveQueued(vec![it.key]))
-                        .child(self.icon(X, DIM)),
+            if section != 0 {
+                item = item.hover_group().data(DropTarget::Queued(it.key)).child(
+                    line()
+                        .size(38., 32.)
+                        .justify_end()
+                        .child(label(&it.time, 12., DIM).group_opacity(1., 0.))
+                        .child(
+                            click(format!("remove-{j}"), A::RemoveQueued(vec![it.key]))
+                                .absolute(6., 0.)
+                                .size(32., 32.)
+                                .center()
+                                .group_opacity(0., 1.)
+                                .child(self.icon(X, DIM)),
+                        ),
                 );
             } else {
                 item = item.child(label(&it.time, 12., DIM))
             }
-            return outer
-                .child(self.draggable(item.key(format!("q-{}", it.key)), Source::Queued(it.key)));
+            let item = self.draggable(item.key(format!("q-{}", it.key)), Source::Queued(it.key));
+            if section == 2 {
+                // Keep the virtual slot fixed while Rune fades its old and new contents.
+                // Include the background so overlapping labels don't add up at full brightness.
+                return outer.child(
+                    col()
+                        .key(format!("queue-source-{j}-{}", self.m.shuffle))
+                        .w_full()
+                        .h(ROW)
+                        .fill(background)
+                        .transition(rune::Transition::opacity())
+                        .transition_motion(SHUFFLE_MOTION, SHUFFLE_MOTION)
+                        .child(item),
+                );
+            }
+            return outer.child(item);
         }
         outer
     }

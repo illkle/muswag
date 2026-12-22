@@ -116,8 +116,8 @@ impl Music {
             let disabled = match j {
                 0 => m.now.is_none() && m.source_name.is_empty() && !m.shuffle,
                 1 => m.now.is_none(),
-                2 => m.now.is_none() && m.manual.is_empty() && m.upcoming.is_empty(),
-                _ => m.manual.is_empty() && m.upcoming.is_empty(),
+                2 => m.now.is_none() && m.upcoming.is_empty(),
+                _ => m.upcoming.is_empty(),
             };
             let button = click(format!("control-{j}"), a)
                 .size(button_size, button_size)

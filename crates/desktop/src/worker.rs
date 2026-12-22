@@ -31,14 +31,14 @@ pub struct Page {
 #[derive(Default)]
 pub struct Transport {
     pub now: Option<Item>,
-    pub manual: Vec<Item>,
-    pub manual_keys: Arc<[u64]>,
+    pub upcoming: Vec<Item>,
+    pub queue_keys: Arc<[u64]>,
+    pub manual_len: usize,
     pub source_name: String,
     pub has_more: bool,
     pub buffering: bool,
     pub download: Option<audio::DownloadProgress>,
     pub recovering: bool,
-    pub upcoming: Vec<Item>,
     pub shuffled: bool,
     pub volume: u8,
     pub muted: bool,
@@ -64,7 +64,7 @@ pub enum Event {
     Page(u64, usize, Box<Page>),
     Jump(u64, usize),
     Transport(Box<Transport>),
-    ManualPage(Arc<[u64]>, usize, Vec<Item>),
+    QueuePage(Arc<[u64]>, usize, Vec<Item>),
     InsertQueued(u64, usize, Vec<String>),
     Skipped(Art),
     AlbumArt(std::collections::HashMap<String, String>),
@@ -73,33 +73,33 @@ pub enum Event {
     Position(f64, Spectrum),
     SeekHandled(u64),
     Unplayable(String, bool),
-    ClearUnplayable,
     Error(String),
 }
 pub enum Control {
     Start(View, Option<usize>),
-    Enqueue(Vec<String>, Option<u64>),
+    Enqueue(Vec<String>, QueueGap),
     Toggle,
     Next,
     Previous,
     Shuffle(bool),
     Select(u64),
     Remove(Vec<u64>),
-    Move(Vec<u64>, Option<u64>),
+    Move(Vec<u64>, QueueGap),
     Seek(u64, f64),
     Volume(u8, bool),
-    Clear,
+    ClearManual,
 }
 pub enum Request {
     Discover(Option<String>),
     Discovered(u64, Option<String>, Result<engine::Engine>),
-    AddAlbum(String, Option<String>, Option<u64>),
-    EnqueuePlaylist(String, Option<u64>),
-    ManualPage(Arc<[u64]>, usize),
+    AddAlbum(String, Option<String>, QueueGap),
+    EnqueuePlaylist(String, QueueGap),
+    QueuePage(Arc<[u64]>, usize),
+    ExtendQueue(Arc<[u64]>),
     AppendQueued(Vec<u64>, String),
-    DuplicateQueued(Vec<u64>, Option<u64>),
+    DuplicateQueued(Vec<u64>, QueueGap),
     InsertQueued(u64, Vec<u64>, usize),
-    AlbumSelection(String, Vec<Range<u32>>, Option<String>, Option<u64>),
+    AlbumSelection(String, Vec<Range<u32>>, Option<String>, QueueGap),
     Preferences(Preferences),
     AutoSync,
     LoginChecked(Result<Client>),
@@ -108,7 +108,7 @@ pub enum Request {
     Searched(u64, String, Arc<[Playlist]>, Result<Vec<Hit>>),
     Search(String),
     Find(u64, String, String),
-    Selection(View, Vec<Range<u32>>, Option<String>, Option<u64>),
+    Selection(View, Vec<Range<u32>>, Option<String>, QueueGap),
     Control(Control),
     Login(Credentials),
     Logout,
@@ -239,7 +239,7 @@ struct State {
     images: Sender<covers::Job>,
     client: Option<Client>,
     queue: Queue,
-    shuffled_source: Option<Vec<String>>,
+    shuffled_source: Option<Vec<(usize, String)>>,
     engine: Option<engine::Engine>,
     probe: u64,
     player: Option<Player>,
@@ -249,7 +249,7 @@ struct State {
     source: Option<audio::Source>,
     next_source: Option<audio::Source>,
     prefetched: Option<u64>,
-    manual_keys: Arc<[u64]>,
+    queue_keys: Arc<[u64]>,
     buffering: bool,
     recovering: bool,
     attempt: playback::Attempt,
@@ -294,7 +294,7 @@ impl State {
             source: None,
             next_source: None,
             prefetched: None,
-            manual_keys: Arc::default(),
+            queue_keys: Arc::default(),
             buffering: false,
             recovering: false,
             attempt: Default::default(),
@@ -385,7 +385,7 @@ impl State {
     }
     fn library(&mut self) -> Result<()> {
         self.search.invalidate();
-        self.manual_keys = Arc::default();
+        self.queue_keys = Arc::default();
         self.song_count = None;
         let artists = self.db.artists()?.into_iter().map(Item::portrait).collect();
         self.refresh_playlists()?;
@@ -737,8 +737,13 @@ impl State {
                 self.sync_meter();
             }
             Request::Control(c) => self.control(c)?,
-            Request::ManualPage(keys, start) if Arc::ptr_eq(&keys, &self.manual_keys) => {
-                self.emit(Event::ManualPage(keys, start, self.manual_page(start)?));
+            Request::ExtendQueue(keys) if Arc::ptr_eq(&keys, &self.queue_keys) => {
+                self.extend_queue()?;
+                self.persist()?;
+                self.transport()?;
+            }
+            Request::QueuePage(keys, start) if Arc::ptr_eq(&keys, &self.queue_keys) => {
+                self.emit(Event::QueuePage(keys, start, self.queue_page(start)?));
             }
             Request::AppendQueued(keys, playlist) => {
                 let ids = self.queue.selected_ids(&keys);

@@ -156,9 +156,9 @@ fn queue_keyboard_selection_tracks_duplicate_occurrences() {
     let mut rt = scene();
     rt.update(|s, _| {
         s.m.prefs.queue_open = true;
-        s.m.manual_keys = vec![5, 7, 9].into();
-        s.m.manual =
-            s.m.manual_keys
+        s.m.queue_keys = vec![5, 7, 9].into();
+        s.m.upcoming =
+            s.m.queue_keys
                 .iter()
                 .map(|&key| Item {
                     key,
@@ -317,13 +317,196 @@ fn album_options_fit_beside_search_with_queue_open() {
 }
 
 #[test]
+fn queue_headers_and_keyboard_follow_the_manual_section() {
+    let mut rt = scene();
+    rt.update(|s, _| {
+        s.m.prefs.queue_open = true;
+        s.m.now = s.m.item(0).cloned();
+        s.m.queue_keys = vec![11, 12, 13].into();
+        s.m.upcoming =
+            s.m.queue_keys
+                .iter()
+                .map(|&key| Item {
+                    key,
+                    title: format!("Track {key}"),
+                    ..Default::default()
+                })
+                .collect();
+        s.m.source_name = "Songs".into();
+        s.m.manual_len = 1;
+    });
+    draw(&mut rt);
+    assert!(rt.presented("clear-queue").is_some());
+    assert_eq!(rt.presented("queue-shuffle").unwrap().1, 0.);
+    assert_eq!(
+        rt.presented("q-12").unwrap().0[1] - rt.presented("q-11").unwrap().0[1],
+        2. * ROW
+    );
+    rt.click("q-11");
+    key(&mut rt, Key::Down, true, false);
+    assert_eq!(rt.state.queue_keys(11), [11, 12]);
+    rt.update(|s, _| s.m.shuffle = true);
+    draw(&mut rt);
+    let shuffle = rt.presented("queue-shuffle").unwrap().0;
+    assert!(shuffle[1] > rt.presented("q-11").unwrap().0[1]);
+    assert!(shuffle[1] < rt.presented("q-12").unwrap().0[1]);
+    rt.update(|s, _| {
+        s.m.queue_keys = vec![12, 13].into();
+        s.m.upcoming.remove(0);
+        s.m.manual_len = 0;
+    });
+    draw(&mut rt);
+    assert!(rt.presented("clear-queue").is_none());
+    assert_eq!(rt.presented("queue-shuffle").unwrap().1, 1.);
+    assert_eq!(rt.presented("q-12").unwrap().0[1], TOP + 3. * ROW);
+}
+
+#[test]
+fn shuffle_header_slides_and_fades_without_moving_tracks() {
+    let mut rt = scene();
+    rt.update(|s, tx| {
+        tx.instant();
+        s.m.prefs.queue_open = true;
+        s.m.source_name = "Songs".into();
+        s.m.queue_keys = vec![11].into();
+        s.m.upcoming = vec![Item {
+            key: 11,
+            title: "Test".into(),
+            ..Default::default()
+        }];
+    });
+    draw(&mut rt);
+    let sample = |rt: &Runtime<Music>| {
+        let (icon, alpha) = rt.presented("queue-shuffle").unwrap();
+        (
+            rt.presented("queue-source-title").unwrap().0[0],
+            icon[0],
+            alpha,
+        )
+    };
+    let off = sample(&rt);
+    let on = (off.0 + 23., off.0, 1.);
+    let track = rt.presented("q-11").unwrap().0;
+    for enabled in [true, false] {
+        rt.update(|s, tx| {
+            tx.instant();
+            s.m.shuffle = enabled;
+        });
+        draw(&mut rt);
+        let (title, icon, opacity) = sample(&rt);
+        assert!(off.0 < title && title < on.0);
+        assert!(off.1 < icon && icon < on.1);
+        assert!(0. < opacity && opacity < 1.);
+        assert_eq!(rt.presented("q-11").unwrap().0, track);
+        for _ in 0..16 {
+            rt.frame(0.016);
+        }
+        assert_eq!(sample(&rt), if enabled { on } else { off });
+    }
+    rt.set_system_reduced_motion(true);
+    rt.update(|s, _| s.m.shuffle = true);
+    draw(&mut rt);
+    assert_eq!(sample(&rt), on);
+}
+
+#[test]
+fn shuffle_crossfades_only_source_tracks() {
+    let mut rt = scene();
+    rt.update(|s, _| s.m.prefs.queue_open = true);
+    let transport = |shuffled, next| {
+        let mut event = Event::Transport(Default::default());
+        if let Event::Transport(t) = &mut event {
+            t.now = Some(Item {
+                key: 10,
+                ..Default::default()
+            });
+            t.shuffled = shuffled;
+            t.manual_len = 1;
+            t.queue_keys = vec![11, next].into();
+            t.upcoming = t
+                .queue_keys
+                .iter()
+                .map(|&key| Item {
+                    key,
+                    title: format!("Track {key}"),
+                    ..Default::default()
+                })
+                .collect();
+        }
+        event
+    };
+    rt.update(|s, tx| s.events(vec![transport(false, 12)], tx));
+    draw(&mut rt);
+    let now = rt.presented("q-10").unwrap();
+    let manual = rt.presented("q-11").unwrap();
+    for (enabled, old, new) in [(true, 12, 13), (false, 13, 12)] {
+        rt.update(|s, tx| s.events(vec![transport(enabled, new)], tx));
+        let old = format!("q-{old}");
+        let new = format!("q-{new}");
+        for _ in 0..7 {
+            rt.frame(0.016);
+        }
+        let (old_rect, outgoing) = rt.presented(&old).unwrap();
+        let (new_rect, incoming) = rt.presented(&new).unwrap();
+        assert_eq!(old_rect, new_rect);
+        assert!(outgoing > 0. && incoming > 0.);
+        assert!((outgoing + incoming - 1.).abs() < 0.001);
+        assert_eq!(rt.presented("q-10").unwrap(), now);
+        assert_eq!(rt.presented("q-11").unwrap(), manual);
+        for _ in 0..9 {
+            rt.frame(0.016);
+        }
+        assert!(rt.presented(&old).is_none());
+        assert_eq!(rt.presented(&new).unwrap(), (new_rect, 1.));
+    }
+    rt.set_system_reduced_motion(true);
+    draw(&mut rt);
+    rt.update(|s, tx| s.events(vec![transport(true, 13)], tx));
+    draw(&mut rt);
+    assert!(rt.presented("q-12").is_none());
+    assert_eq!(rt.presented("q-13").unwrap().1, 1.);
+}
+
+#[test]
+fn queue_drop_line_tracks_both_halves_and_space_after_the_last_song() {
+    let mut rt = scene();
+    rt.update(|s, _| {
+        s.m.prefs.queue_open = true;
+        s.m.now = s.m.item(0).cloned();
+        s.m.queue_keys = vec![11, 12, 13].into();
+        s.m.upcoming =
+            s.m.queue_keys
+                .iter()
+                .map(|&key| Item {
+                    key,
+                    title: format!("Track {key}"),
+                    ..Default::default()
+                })
+                .collect();
+    });
+    draw(&mut rt);
+    let (x, y) = rt.find("row-0").unwrap();
+    let [left, top, w, h] = rt.presented("q-12").unwrap().0;
+    let qx = left + w / 2.;
+    rt.pointer_down(x, y);
+    for (dy, expected) in [(0.25, 0.), (0.75, 1.), (3., 2.)] {
+        rt.pointer_move(qx, top + dy * h);
+        draw(&mut rt);
+        assert_eq!(rt.state.marker, Some([left, top + expected * h, w]));
+    }
+    rt.pointer_up(qx, top + 3. * h);
+    draw(&mut rt);
+    assert!(rt.state.marker.is_none());
+}
+
+#[test]
 fn dragging_to_queue_edge_scrolls_until_release() {
     let mut rt = scene();
     rt.update(|s, _| {
         s.m.prefs.queue_open = true;
-        s.m.manual_keys = (1..=60).collect();
-        s.m.manual =
-            s.m.manual_keys
+        s.m.queue_keys = (1..=60).collect();
+        s.m.upcoming =
+            s.m.queue_keys
                 .iter()
                 .map(|&key| Item {
                     key,

@@ -1,34 +1,47 @@
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Occurrence {
     pub key: u64,
     pub id: String,
+    #[serde(default)]
+    added: bool,
+    // A precise drop in the source is pinned for shuffle but does not
+    // belong to the "Next in queue" section or its Clear action.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    inline: bool,
+    #[serde(default)]
+    rank: usize,
+}
+
+/// Both sides of a drop refer to a particular occurrence. Even the gap
+/// after the last visible song stays put if a page arrives during a drag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum QueueGap {
+    Enqueue,
+    Before(u64),
+    After(u64),
 }
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Queue {
     serial: u64,
     pub current: Option<Occurrence>,
-    #[serde(default)]
-    manual: VecDeque<Occurrence>,
-    #[serde(default)]
-    consumed: usize,
+    // History and upcoming songs share one order. The cursor points just
+    // past the current song, or to the front before playback starts.
     #[serde(skip)]
-    edited: bool,
-    source: Vec<Occurrence>,
-    order: Vec<usize>,
+    items: Vec<Occurrence>,
     cursor: usize,
+    #[serde(skip)]
+    dirty: bool,
+    custom_order: bool,
     pub shuffled: bool,
-    #[serde(default)]
     pub source_name: String,
-    #[serde(default)]
     pub window: Option<SourceWindow>,
 }
-/// The library order, or the ID of the playlist, backing the loaded source.
-/// Old saved queues contain their entire source and have no window.
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum SourceRef {
     Songs(String),
@@ -38,29 +51,96 @@ pub enum SourceRef {
 pub struct SourceWindow {
     pub source: SourceRef,
     pub start: usize,
+    /// Absolute source offset, independent of edits to the live list.
+    #[serde(default)]
+    pub end: usize,
+    #[serde(default)]
+    pub last: Option<String>,
     pub has_more: bool,
     pub seed: Option<u64>,
-    /// Pinned song and its original index, to disambiguate playlist duplicates.
+    /// When shuffle was disabled after edits, keep the same set of unseen
+    /// IDs, but read them in original source order.
+    #[serde(default)]
+    pub ordered_from: Option<usize>,
     pub first: Option<(String, usize)>,
+}
+
+#[derive(Deserialize)]
+struct LegacyQueue {
+    serial: u64,
+    current: Option<Occurrence>,
+    #[serde(default)]
+    manual: Vec<Occurrence>,
+    #[serde(default)]
+    consumed: usize,
+    source: Vec<Occurrence>,
+    order: Vec<usize>,
+    cursor: usize,
+    shuffled: bool,
+    #[serde(default)]
+    source_name: String,
+    #[serde(default)]
+    window: Option<SourceWindow>,
 }
 
 impl crate::Library {
     pub fn load_queue(&self) -> anyhow::Result<Queue> {
-        let mut queue: Queue = self.load("queue")?;
-        if !queue.manual.is_empty() {
-            // Previous native versions embedded pending occurrences in the
-            // queue. Split them out atomically on the next save.
-            queue.edited = true;
-        } else {
-            queue.manual = self.load("queue_manual")?;
-            anyhow::ensure!(queue.consumed <= queue.manual.len(), "Invalid queue cursor");
-            queue.manual.drain(..queue.consumed);
+        if let Some(mut queue) = self.load::<Option<Queue>>("queue_live")? {
+            queue.items = self.load("queue_items")?;
+            anyhow::ensure!(queue.cursor <= queue.items.len(), "Invalid queue cursor");
+            return Ok(queue);
         }
-        Ok(queue)
+        let Some(mut old) = self.load::<Option<LegacyQueue>>("queue")? else {
+            return Ok(Queue::default());
+        };
+        if old.manual.is_empty() {
+            old.manual = self.load("queue_manual")?;
+            anyhow::ensure!(old.consumed <= old.manual.len(), "Invalid queue cursor");
+            old.manual.drain(..old.consumed);
+        }
+        let mut items = Vec::new();
+        for index in old.order {
+            let Some(song) = old.source.get(index) else {
+                anyhow::bail!("Invalid queue order")
+            };
+            items.push(Occurrence {
+                rank: index,
+                ..song.clone()
+            });
+        }
+        anyhow::ensure!(old.cursor <= items.len(), "Invalid queue cursor");
+        if let Some(w) = &mut old.window {
+            w.end = w.start + items.len();
+            w.last = items.last().map(|o| o.id.clone());
+        }
+        if let Some(now) = &mut old.current {
+            if let Some(item) = items[..old.cursor].last().filter(|o| o.key == now.key) {
+                *now = item.clone();
+            } else {
+                now.added = true;
+                items.insert(old.cursor, now.clone());
+                old.cursor += 1;
+            }
+        }
+        for item in &mut old.manual {
+            item.added = true;
+        }
+        items.splice(old.cursor..old.cursor, old.manual);
+        Ok(Queue {
+            serial: old.serial,
+            current: old.current,
+            items,
+            cursor: old.cursor,
+            dirty: true,
+            custom_order: false,
+            shuffled: old.shuffled,
+            source_name: old.source_name,
+            window: old.window,
+        })
     }
 
-    /// Moving to another track only changes the small source window and
-    /// cursor. Rewrite pending IDs on edits, or to compact a consumed prefix.
+    /// Advancing playback writes only the cursor and continuation. Edits
+    /// and page loads commit the list and its cursor in one transaction.
     pub fn save_queue(
         &self,
         queue: &mut Queue,
@@ -68,370 +148,473 @@ impl crate::Library {
         volume: (u8, bool),
     ) -> anyhow::Result<()> {
         let tx = self.db.unchecked_transaction()?;
-        if queue.edited || (queue.consumed > 0 && queue.consumed >= queue.manual.len()) {
-            self.save("queue_manual", &queue.manual)?;
-            queue.edited = true;
-            queue.consumed = 0;
+        if queue.dirty {
+            self.save("queue_items", &queue.items)?;
+            tx.execute(
+                "DELETE FROM state WHERE key IN ('queue','queue_manual')",
+                [],
+            )?;
         }
-        let manual = std::mem::take(&mut queue.manual);
-        let saved = self.save("queue", queue);
-        queue.manual = manual;
-        saved?;
+        self.save("queue_live", queue)?;
         self.save("position", &position)?;
         self.save("volume", &volume)?;
         tx.commit()?;
-        queue.edited = false;
+        queue.dirty = false;
         Ok(())
     }
 }
 
 impl Queue {
-    pub fn manual(&self) -> &VecDeque<Occurrence> {
-        &self.manual
+    pub fn upcoming(&self) -> &[Occurrence] {
+        &self.items[self.cursor..]
     }
-    fn occurrence(&mut self, id: String) -> Occurrence {
+
+    fn occurrence(&mut self, id: String, added: bool, rank: usize) -> Occurrence {
         self.serial += 1;
         Occurrence {
             key: self.serial,
             id,
+            added,
+            inline: false,
+            rank,
         }
     }
     pub fn selected_ids(&self, keys: &[u64]) -> Vec<String> {
         let selected = keys.iter().copied().collect::<HashSet<_>>();
         self.current
             .iter()
-            .chain(&self.manual)
             .chain(self.upcoming())
-            .filter(|item| selected.contains(&item.key))
-            .map(|item| item.id.clone())
+            .filter(|o| selected.contains(&o.key))
+            .map(|o| o.id.clone())
             .collect()
     }
-    pub fn enqueue(&mut self, ids: Vec<String>) {
-        self.insert_before(ids, None);
+    /// Only the leading block of explicit additions plays before the source.
+    pub fn manual_len(&self) -> usize {
+        self.upcoming()
+            .iter()
+            .take_while(|o| o.added && !o.inline)
+            .count()
     }
-    /// A vanished anchor makes a stale drop a no-op, not an accidental append.
-    pub fn insert_before(&mut self, ids: Vec<String>, before: Option<u64>) {
-        let at = if let Some(key) = before {
-            let Some(i) = self.manual.iter().position(|o| o.key == key) else {
-                return;
-            };
-            i
-        } else {
-            self.manual.len()
-        };
-        self.edited = true;
-        let tail = self.manual.split_off(at);
-        for id in ids {
-            let item = self.occurrence(id);
-            self.manual.push_back(item);
+    pub fn clear_manual(&mut self) {
+        let count = self.manual_len();
+        if count > 0 {
+            self.items.drain(self.cursor..self.cursor + count);
+            self.dirty = true;
         }
-        self.manual.extend(tail);
     }
-    pub fn remove_queued(&mut self, keys: &[u64]) {
-        let selected = keys.iter().copied().collect::<HashSet<_>>();
-        self.edited = true;
-        self.manual.retain(|i| !selected.contains(&i.key))
+
+    // The gap after the last manual song and the one before the first
+    // source song have the same index, but belong to different sections.
+    fn gap(&self, gap: QueueGap) -> Option<(usize, bool)> {
+        let upcoming = self.upcoming();
+        let manual = self.manual_len();
+        match gap {
+            QueueGap::Enqueue => Some((self.cursor + manual, true)),
+            QueueGap::Before(k) | QueueGap::After(k) => {
+                let i = upcoming.iter().position(|o| o.key == k)?;
+                Some((
+                    self.cursor + i + usize::from(matches!(gap, QueueGap::After(_))),
+                    i < manual,
+                ))
+            }
+        }
     }
-    pub fn move_queued(&mut self, keys: &[u64], before: Option<u64>) {
-        let selected = keys.iter().copied().collect::<HashSet<_>>();
-        // Count unselected occurrences to the original gap. The anchor
-        // itself may be part of the selection.
-        let at = if let Some(key) = before {
-            let Some(gap) = self.manual.iter().position(|o| o.key == key) else {
-                return;
-            };
-            self.manual
-                .iter()
-                .take(gap)
-                .filter(|o| !selected.contains(&o.key))
-                .count()
-        } else {
-            self.manual.len()
+    pub fn insert(&mut self, ids: Vec<String>, gap: QueueGap) {
+        let Some((at, manual)) = self.gap(gap) else {
+            return;
         };
-        let (moving, mut rest): (VecDeque<_>, VecDeque<_>) = self
-            .manual
-            .drain(..)
-            .partition(|o| selected.contains(&o.key));
-        let tail = rest.split_off(at.min(rest.len()));
-        rest.extend(moving);
-        rest.extend(tail);
-        self.manual = rest;
-        self.edited = true;
-    }
-    /// The absolute gap after the last source track. Manual tracks don't
-    /// advance it, even when they have the same song ID as a source track.
-    pub fn source_gap(&self) -> usize {
-        self.window.as_ref().map_or(0, |w| w.start) + self.cursor
-    }
-    pub fn anchor(&self) -> Option<&Occurrence> {
-        let i = self.cursor.checked_sub(1)?;
-        self.source.get(self.order[i])
-    }
-    pub fn needs_window(&self) -> bool {
-        self.window.as_ref().is_some_and(|w| {
-            (w.start > 0 && self.cursor <= 2) || (w.has_more && self.order.len() - self.cursor < 32)
-        })
-    }
-    /// Replace the buffered tracks but retain occurrence keys in the overlap,
-    /// so the prefetched track and any in-flight clicks remain valid.
-    pub fn replace_window(&mut self, window: SourceWindow, ids: Vec<String>, gap: usize) {
-        let left = self.window.as_ref().map_or(0, |w| w.start);
-        let mut old = std::mem::take(&mut self.source)
+        if ids.is_empty() {
+            return;
+        }
+        let new: Vec<_> = ids
             .into_iter()
-            .map(Some)
-            .collect::<Vec<_>>();
-        // Keep the playing occurrence attached when it moved because of
-        // shuffle or an edit before it, even among duplicate song IDs.
-        let mut anchor = self
-            .cursor
-            .checked_sub(1)
-            .and_then(|i| old.get_mut(i))
-            .and_then(|slot| {
-                let position = gap.checked_sub(window.start + 1)?;
-                (slot.as_ref()?.id == *ids.get(position)?).then(|| slot.take().unwrap())
-            });
-        self.source = ids
-            .into_iter()
-            .enumerate()
-            .map(|(i, id)| {
-                if window.start + i + 1 == gap
-                    && let Some(o) = anchor.take()
-                {
-                    return o;
-                }
-                if let Some(j) = (window.start + i).checked_sub(left)
-                    && let Some(slot) = old.get_mut(j)
-                    && slot.as_ref().is_some_and(|o| o.id == id)
-                {
-                    return slot.take().unwrap();
-                }
-                self.occurrence(id)
+            .map(|id| Occurrence {
+                inline: !manual,
+                ..self.occurrence(id, true, 0)
             })
             .collect();
-        self.order = (0..self.source.len()).collect();
-        self.cursor = gap.saturating_sub(window.start).min(self.source.len());
-        self.window = Some(window);
+        self.custom_order |= !manual;
+        self.items.splice(at..at, new);
+        self.dirty = true;
     }
-    pub fn upcoming(&self) -> impl Iterator<Item = &Occurrence> {
-        self.order
-            .iter()
-            .skip(self.cursor)
-            .map(|&i| &self.source[i])
+    pub fn remove_queued(&mut self, keys: &[u64]) {
+        self.edit(keys, None)
+    }
+    pub fn move_queued(&mut self, keys: &[u64], gap: QueueGap) {
+        if let Some(at) = self.gap(gap) {
+            self.edit(keys, Some(at))
+        }
+    }
+    fn edit(&mut self, keys: &[u64], at: Option<(usize, bool)>) {
+        let selected = keys.iter().copied().collect::<HashSet<_>>();
+        let mut moved = Vec::new();
+        let mut dest = at.map_or(0, |(index, _)| index);
+        let mut i = 0;
+        self.items.retain(|o| {
+            let index = i;
+            i += 1;
+            if index < self.cursor || !selected.contains(&o.key) {
+                return true;
+            }
+            self.custom_order |= !o.added || at.is_some_and(|(_, manual)| !manual);
+            self.dirty = true;
+            if let Some((gap, manual)) = at {
+                dest -= usize::from(index < gap);
+                let mut song = o.clone();
+                song.added |= manual;
+                song.inline = song.added && !manual;
+                moved.push(song);
+            }
+            false
+        });
+        if !moved.is_empty() {
+            self.items.splice(dest..dest, moved);
+        }
+    }
+    pub fn custom_order(&self) -> bool {
+        self.custom_order
+    }
+    pub fn anchor(&self) -> Option<&Occurrence> {
+        self.items[..self.cursor].iter().rev().find(|o| !o.added)
+    }
+    pub fn source_gap(&self) -> usize {
+        self.window.as_ref().map_or(0, |w| w.start)
+            + self.items[..self.cursor]
+                .iter()
+                .filter(|o| !o.added)
+                .count()
+    }
+    pub fn needs_history(&self) -> bool {
+        self.cursor <= 2 && self.window.as_ref().is_some_and(|w| w.start > 0)
+    }
+    pub fn extend(&mut self, ids: Vec<String>) {
+        let start = self.items.len();
+        self.append_page(ids);
+        if self.custom_order
+            && self.shuffled
+            && self
+                .window
+                .as_ref()
+                .is_some_and(|w| w.seed.is_none() || w.ordered_from.is_some())
+        {
+            self.items[start..].shuffle(&mut rand::rng());
+        }
+    }
+    pub fn restore_ranks(&mut self, loaded: &[(usize, String)]) {
+        let ranks: std::collections::HashMap<_, _> =
+            loaded.iter().map(|(i, id)| (id, *i)).collect();
+        for o in &mut self.items[self.cursor..] {
+            if let Some(i) = ranks.get(&o.id) {
+                o.rank = *i;
+            }
+        }
+    }
+    fn append_page(&mut self, ids: Vec<String>) {
+        for id in ids {
+            let o = self.occurrence(id, false, self.items.len());
+            self.items.push(o);
+        }
+        self.dirty = true;
+    }
+    /// During ordinary playback the source can supply older history again.
+    /// Keep a custom history intact, including inserts and reordered songs.
+    pub fn trim_history(&mut self, keep: usize) {
+        let Some(window) = &mut self.window else {
+            return;
+        };
+        let trim = self.cursor.saturating_sub(keep + 1);
+        if trim > 0 && !self.custom_order && !self.items[..trim].iter().any(|o| o.added) {
+            self.items.drain(..trim);
+            self.cursor -= trim;
+            window.start += trim;
+            self.dirty = true;
+        }
+    }
+    pub fn prepend_history(&mut self, ids: Vec<String>) {
+        let page: Vec<_> = ids
+            .into_iter()
+            .map(|id| self.occurrence(id, false, 0))
+            .collect();
+        self.cursor += page.len();
+        self.items.splice(..0, page);
+        self.dirty = true;
     }
     pub fn start(&mut self, ids: Vec<String>, at: Option<usize>) {
-        self.source_name.clear();
+        let additions = self
+            .items
+            .drain(self.cursor..)
+            .filter(|o| o.added && !o.inline)
+            .collect::<Vec<_>>();
+        self.items.clear();
         self.window = None;
-        self.source = ids.into_iter().map(|id| self.occurrence(id)).collect();
-        self.order = (0..self.source.len()).collect();
-        self.cursor = at.unwrap_or(0);
-        if at.is_none() || self.shuffled {
-            self.shuffled = true;
-            self.order.shuffle(&mut rand::rng());
+        self.source_name.clear();
+        self.custom_order = false;
+        self.append_page(ids);
+        self.shuffled |= at.is_none();
+        if self.shuffled {
+            self.items.shuffle(&mut rand::rng());
             if let Some(index) = at
-                && let Some(i) = self.order.iter().position(|&x| x == index)
+                && let Some(i) = self.items.iter().position(|o| o.rank == index)
             {
-                self.order.swap(i, 0)
+                self.items.swap(0, i);
             }
-            self.cursor = 0;
         }
-        let current = self.upcoming().next().cloned();
-        self.current = current;
-        if self.current.is_some() {
+        self.cursor = if self.shuffled { 0 } else { at.unwrap_or(0) }.min(self.items.len());
+        self.current = self.items.get(self.cursor).cloned();
+        self.cursor += usize::from(self.current.is_some());
+        self.items.splice(self.cursor..self.cursor, additions);
+    }
+
+    /// Rebuild an unedited source on shuffle, retaining the playing key
+    /// and explicit inserts at their distances from the playhead.
+    pub fn replace_order(&mut self, window: SourceWindow, ids: Vec<String>, gap: usize) {
+        let anchor = self.anchor().cloned();
+        let added = self
+            .items
+            .drain(self.cursor..)
+            .enumerate()
+            .filter(|(_, o)| o.added)
+            .collect::<Vec<_>>();
+        self.items.clear();
+        self.append_page(ids);
+        self.cursor = gap.saturating_sub(window.start).min(self.items.len());
+        if let Some(o) = anchor
+            && self.cursor > 0
+            && self.items[self.cursor - 1].id == o.id
+        {
+            self.items[self.cursor - 1] = o;
+        }
+        if let Some(now) = &self.current
+            && (now.added
+                || self.items[..self.cursor]
+                    .last()
+                    .is_none_or(|o| o.key != now.key))
+        {
+            self.items.insert(self.cursor, now.clone());
             self.cursor += 1;
         }
+        for (i, o) in added {
+            self.items
+                .insert((self.cursor + i).min(self.items.len()), o);
+        }
+        self.window = Some(window);
     }
+    /// In a finite list remember the edited order before shuffling. Explicit
+    /// additions keep their positions and deleted keys cannot reappear.
     pub fn shuffle(&mut self, enabled: bool) {
         if enabled == self.shuffled {
             return;
         }
         self.shuffled = enabled;
+        let mut songs = self.items[self.cursor..]
+            .iter()
+            .filter(|o| !o.added)
+            .cloned()
+            .collect::<Vec<_>>();
         if enabled {
-            let first = self.cursor.checked_sub(1).map(|i| self.order[i]);
-            self.order.shuffle(&mut rand::rng());
-            if let Some(index) = first {
-                let position = self.order.iter().position(|&i| i == index).unwrap();
-                self.order.swap(0, position);
-                self.cursor = 1;
+            for (i, o) in songs.iter_mut().enumerate() {
+                o.rank = i;
             }
+            songs.shuffle(&mut rand::rng());
         } else {
-            self.cursor = self.cursor.checked_sub(1).map_or(0, |n| self.order[n] + 1);
-            self.order = (0..self.source.len()).collect();
+            songs.sort_by_key(|o| o.rank);
         }
+        for (slot, song) in self.items[self.cursor..]
+            .iter_mut()
+            .filter(|o| !o.added)
+            .zip(songs)
+        {
+            *slot = song;
+        }
+        self.dirty = true;
     }
     pub fn clear(&mut self) {
-        // Don't reuse keys from before a clear while the UI still holds them.
         *self = Self {
             serial: self.serial,
-            edited: true,
+            dirty: true,
             ..Self::default()
         };
     }
     pub fn advance(&mut self) -> bool {
-        if let Some(manual) = self.manual.pop_front() {
-            self.consumed += 1;
-            self.current = Some(manual);
-        } else if let Some(&index) = self.order.get(self.cursor) {
-            self.current = Some(self.source[index].clone());
-            self.cursor += 1;
-        } else {
-            return false;
-        }
-        true
-    }
-    /// A manual track steps back into the source it interrupted. Consumed
-    /// queue items are never reinserted into the user queue.
-    pub fn previous(&mut self) -> bool {
-        if self.cursor == 0 {
-            return false;
-        }
-        if self.current.as_ref() == self.anchor() {
-            if self.cursor == 1 {
-                return false;
-            }
-            self.cursor -= 1;
-        }
-        self.current = self.anchor().cloned();
-        true
-    }
-    /// Only pending occurrences are selectable. Clicking the current row or
-    /// receiving a stale click after playback advanced must not duplicate it.
-    pub fn select(&mut self, key: u64) -> bool {
-        if self.current.as_ref().is_some_and(|item| item.key == key) {
-            return false;
-        }
-        let next = if let Some(i) = self.manual.iter().position(|i| i.key == key) {
-            self.consumed += i + 1;
-            self.manual.drain(..i);
-            self.manual.pop_front().unwrap()
-        } else if let Some(offset) = self.order[self.cursor..]
-            .iter()
-            .position(|&i| self.source[i].key == key)
-        {
-            self.edited = true;
-            self.manual.clear();
-            let i = self.cursor + offset;
-            self.cursor = i + 1;
-            self.source[self.order[i]].clone()
-        } else {
+        let Some(o) = self.items.get(self.cursor) else {
             return false;
         };
-        self.current = Some(next);
+        self.current = Some(o.clone());
+        self.cursor += 1;
         true
     }
+    pub fn previous(&mut self) -> bool {
+        if self.cursor < 2 {
+            return false;
+        }
+        self.cursor -= 1;
+        self.current = Some(self.items[self.cursor - 1].clone());
+        true
+    }
+    pub fn select(&mut self, key: u64) -> bool {
+        let Some(i) = self.upcoming().iter().position(|o| o.key == key) else {
+            return false;
+        };
+        self.cursor += i;
+        self.advance()
+    }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use QueueGap::*;
+
+    fn keys(q: &Queue) -> Vec<u64> {
+        q.upcoming().iter().map(|o| o.key).collect()
+    }
+
     #[test]
     fn disjoint_queue_edits_use_occurrence_order_and_original_gaps() {
         let mut q = Queue::default();
-        q.enqueue(["a", "b", "a", "c", "d"].map(String::from).to_vec());
-        let keys = |q: &Queue| q.manual.iter().map(|o| o.key).collect::<Vec<_>>();
-        q.move_queued(&[4, 1], Some(3));
-        assert_eq!(keys(&q), [2, 1, 4, 3, 5]);
-        q.move_queued(&[1, 4], Some(4));
-        assert_eq!(keys(&q), [2, 1, 4, 3, 5]);
-        q.insert_before(vec!["z".to_owned()], Some(1));
-        q.remove_queued(&[3, 5]);
-        q.move_queued(&[6, 1], None);
-        q.insert_before(vec!["vanished".to_owned()], Some(3));
-        assert_eq!(keys(&q), [2, 4, 6, 1]);
-        assert_eq!(q.selected_ids(&[6, 1, 2]), ["b", "z", "a"]);
+        q.start(
+            ["now", "a", "b", "a", "c", "d"].map(String::from).to_vec(),
+            Some(0),
+        );
+        q.move_queued(&[5, 2], Before(4));
+        assert_eq!(keys(&q), [3, 2, 5, 4, 6]);
+        q.move_queued(&[2, 5], After(2));
+        assert_eq!(keys(&q), [3, 2, 5, 4, 6]);
+        q.insert(vec!["z".to_owned()], Before(2));
+        q.remove_queued(&[4, 6]);
+        q.move_queued(&[7, 2], After(5));
+        q.insert(vec!["vanished".to_owned()], Before(4));
+        assert_eq!(keys(&q), [3, 5, 7, 2]);
+        assert_eq!(q.selected_ids(&[7, 2, 3]), ["b", "z", "a"]);
+        assert_eq!(q.current.unwrap().id, "now");
     }
+
     #[test]
     fn selecting_current_or_consumed_rows_cannot_duplicate_history() {
-        let mut queue = Queue::default();
-        queue.start(vec!["A".into(), "B".into(), "C".into()], Some(0));
-        let a = queue.current.as_ref().unwrap().key;
-        assert!(!queue.select(a));
-        queue.previous();
-        queue.advance();
-        assert_eq!(queue.current.as_ref().unwrap().id, "B");
-        assert!(!queue.select(a));
-        let c = queue.upcoming().next().unwrap().key;
-        assert!(queue.select(c));
-        assert_eq!(queue.current.as_ref().unwrap().id, "C");
-        assert!(queue.upcoming().next().is_none());
-    }
-    #[test]
-    fn skipping_consumes_exact_prefix_and_previous_returns_to_source() {
         let mut q = Queue::default();
         q.start(["a", "b", "c"].map(String::from).to_vec(), Some(0));
-        q.enqueue(["x", "x", "y"].map(String::from).to_vec());
-        let keys = q.manual.iter().map(|o| o.key).collect::<Vec<_>>();
-        let current = q.current.as_ref().unwrap().key;
-        let next = q.upcoming().next().unwrap().key;
-        assert_eq!(
-            q.selected_ids(&[next, keys[2], current, keys[0]]),
-            ["a", "x", "y", "b"]
-        );
-        assert!(q.select(keys[1]));
-        assert_eq!(q.current.as_ref().unwrap().key, keys[1]);
-        assert_eq!(q.manual.len(), 1);
-        assert!(q.previous());
-        assert_eq!(q.current.as_ref().unwrap().id, "a");
-        assert_eq!(q.manual[0].key, keys[2]);
-        let key = q.upcoming().last().unwrap().key;
-        assert!(q.select(key));
-        assert!(q.manual.is_empty());
+        assert!(!q.select(1));
+        assert!(!q.previous());
+        assert!(q.advance());
+        assert!(!q.select(1));
+        q.remove_queued(&[1, 2]);
+        assert!(q.select(3));
+        assert!(q.upcoming().is_empty());
         assert!(!q.advance());
-        assert_eq!(q.current.as_ref().unwrap().id, "c");
         assert!(q.previous());
-        assert_eq!(q.current.as_ref().unwrap().id, "b");
-        q.clear();
-        q.enqueue(vec!["z".to_owned()]);
-        assert!(q.manual[0].key > keys[2]);
-        assert!(q.current.is_none());
-        assert!(q.upcoming().next().is_none());
+        assert_eq!(q.current.unwrap().id, "b");
     }
+
     #[test]
-    fn cursor_saves_do_not_rewrite_a_long_manual_tail() -> anyhow::Result<()> {
+    fn previous_and_next_follow_the_edited_list() {
+        let mut q = Queue::default();
+        q.start(["a", "b", "c"].map(String::from).to_vec(), Some(0));
+        q.insert(vec!["x".into(), "x".into(), "y".into()], Enqueue);
+        assert_eq!(keys(&q), [4, 5, 6, 2, 3]);
+        assert!(q.select(5));
+        assert_eq!(keys(&q), [6, 2, 3]);
+        assert!(q.previous());
+        assert_eq!(q.current.as_ref().unwrap().key, 4);
+        assert!(q.advance());
+        assert_eq!(q.current.as_ref().unwrap().key, 5);
+        q.clear();
+        q.insert(vec!["z".into()], Enqueue);
+        assert_eq!(keys(&q), [7]);
+        assert!(q.current.is_none());
+    }
+
+    #[test]
+    fn cursor_saves_do_not_rewrite_a_long_tail() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let db = crate::Library::open(dir.path(), None)?;
         let mut q = Queue::default();
-        q.enqueue((0..400).map(|i| i.to_string()).collect());
-        db.save("queue", &q)?; // old native profile
-        let mut q = db.load_queue()?;
+        q.insert((0..400).map(|i| i.to_string()).collect(), Enqueue);
         db.save_queue(&mut q, 0., (50, false))?;
-        let selected = q.manual[75].key;
-        assert!(q.select(selected));
+        db.db.execute_batch("CREATE TRIGGER detect_rewrite BEFORE INSERT ON state WHEN NEW.key='queue_items' BEGIN SELECT RAISE(FAIL,'rewritten'); END;")?;
+        assert!(q.select(76));
         assert!(q.advance());
         db.save_queue(&mut q, 3.5, (75, true))?;
-        assert_eq!(db.load::<Vec<Occurrence>>("queue_manual")?.len(), 400);
+        db.db.execute_batch("DROP TRIGGER detect_rewrite")?;
         let mut q = db.load_queue()?;
         assert_eq!(q.current.as_ref().unwrap().id, "76");
-        assert_eq!(q.manual[0].id, "77");
+        assert_eq!(q.upcoming()[0].id, "77");
         assert_eq!(db.load::<f64>("position")?, 3.5);
-        q.insert_before(vec!["new".into()], Some(q.manual[0].key));
+        q.insert(vec!["new".into()], Before(q.upcoming()[0].key));
         db.save_queue(&mut q, 0., (50, false))?;
-        assert_eq!(db.load_queue()?.manual[0].id, "new");
+        assert_eq!(db.load_queue()?.upcoming()[0].id, "new");
         q.clear();
         db.save_queue(&mut q, 0., (50, false))?;
-        assert!(db.load_queue()?.manual.is_empty());
+        assert!(db.load_queue()?.upcoming().is_empty());
         Ok(())
     }
+
     #[test]
-    fn manual_duplicates_and_source_survive_restart() {
+    fn migrate_split_queues_with_consumed_prefix_and_duplicate_ids() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = crate::Library::open(dir.path(), None)?;
+        db.save(
+            "queue",
+            &serde_json::json!({
+                "serial":6,"current":{"key":4,"id":"x"},"manual":[],"consumed":1,
+                "source":[{"key":1,"id":"a"},{"key":2,"id":"b"},{"key":3,"id":"a"}],
+                "order":[0,1,2],"cursor":1,"shuffled":false,
+                "window":{"source":{"Songs":"title"},"start":5,"has_more":true}
+            }),
+        )?;
+        db.save(
+            "queue_manual",
+            &serde_json::json!([{"key":4,"id":"x"},{"key":5,"id":"x"},{"key":6,"id":"y"}]),
+        )?;
+        let mut q = db.load_queue()?;
+        assert_eq!(keys(&q), [5, 6, 2, 3]);
+        assert_eq!(q.window.as_ref().unwrap().end, 8);
+        q.move_queued(&[3], Before(6));
+        q.remove_queued(&[2]);
+        db.save_queue(&mut q, 0., (50, false))?;
+        let mut q = db.load_queue()?;
+        assert_eq!(keys(&q), [5, 3, 6]);
+        assert!(q.previous());
+        assert_eq!(q.current.unwrap().id, "a");
+        Ok(())
+    }
+
+    #[test]
+    fn drops_at_the_section_boundary_follow_the_target_row() {
         let mut q = Queue::default();
-        q.start(vec!["1".into(), "2".into(), "3".into()], Some(0));
-        q.enqueue(vec!["x".into(), "x".into()]);
-        let (a, b) = (q.manual[0].key, q.manual[1].key);
-        q.move_queued(&[b], Some(a));
-        assert_eq!(q.manual[0].key, b);
-        q.move_queued(&[b], None);
-        assert_eq!(q.manual[1].key, b);
-        q.move_queued(&[b], Some(u64::MAX));
-        assert_eq!(q.manual[1].key, b);
-        q.remove_queued(&[a]);
+        q.start(["now", "a", "b"].map(String::from).to_vec(), Some(0));
+        q.insert(vec!["x".into()], Enqueue);
+        q.insert(vec!["y".into()], After(4));
+        q.insert(vec!["z".into()], Before(2));
+        assert_eq!(keys(&q), [4, 5, 6, 2, 3]);
+        assert_eq!(q.manual_len(), 2);
+        // Move a song out of the manual section, then into it again.
+        q.move_queued(&[5], After(2));
+        assert_eq!(q.manual_len(), 1);
+        q.move_queued(&[5], Before(4));
+        assert_eq!(q.manual_len(), 2);
+        q.move_queued(&[4], After(2));
+        q.clear_manual();
+        assert_eq!(keys(&q), [6, 2, 4, 3]);
+        assert_eq!(q.manual_len(), 0);
+        q.clear_manual();
+        assert_eq!(keys(&q), [6, 2, 4, 3]);
+        assert!(q.advance());
+        assert_eq!(q.current.as_ref().unwrap().id, "z");
+    }
+
+    #[test]
+    fn album_edits_survive_shuffle_with_manual_insertions() {
+        let mut q = Queue::default();
+        q.start(
+            ["a", "b", "c", "d", "e"].map(String::from).to_vec(),
+            Some(0),
+        );
+        q.remove_queued(&[3]);
+        q.move_queued(&[5], Before(4));
+        q.insert(vec!["x".into()], After(2));
         q.shuffle(true);
-        let mut restored: Queue = serde_json::from_slice(&serde_json::to_vec(&q).unwrap()).unwrap();
-        restored.advance();
-        assert_eq!(restored.current.as_ref().unwrap().key, b);
-        restored.shuffle(false);
-        restored.advance();
-        assert_eq!(restored.current.as_ref().unwrap().id, "2");
-        restored.previous();
-        assert_eq!(restored.current.as_ref().unwrap().id, "1");
-        assert!(restored.manual.is_empty());
+        assert_eq!(keys(&q)[1], 6);
+        q.shuffle(false);
+        assert_eq!(keys(&q), [2, 6, 5, 4]);
     }
 }

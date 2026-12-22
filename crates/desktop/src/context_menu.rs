@@ -117,11 +117,11 @@ impl Music {
                         A::RemoveSongs,
                     ))
                 }
-                Source::Queued(k) if !self.manual_selection(k).is_empty() => {
+                Source::Queued(k) if !self.pending_selection(k).is_empty() => {
                     menu = menu.child(item(
                         "remove-tracks",
                         "Remove from queue",
-                        A::RemoveQueued(self.manual_selection(k)),
+                        A::RemoveQueued(self.pending_selection(k)),
                     ))
                 }
                 _ => (),

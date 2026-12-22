@@ -17,6 +17,7 @@ pub(super) fn hint(a: &A) -> Option<&'static str> {
         A::Next => "Next track",
         A::Mute => "Mute or unmute",
         A::RemoveQueued(_) => "Remove from queue",
+        A::ClearQueue => "Clear manually queued tracks",
         _ => return None,
     })
 }

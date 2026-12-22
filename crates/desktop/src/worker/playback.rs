@@ -66,30 +66,36 @@ impl State {
             .collect())
     }
 
-    pub(super) fn manual_page(&self, start: usize) -> Result<Vec<Item>> {
-        self.rows(self.queue.manual().iter().skip(start).take(PAGE).collect())
+    pub(super) fn queue_page(&self, start: usize) -> Result<Vec<Item>> {
+        self.rows(
+            self.queue
+                .upcoming()
+                .iter()
+                .skip(start)
+                .take(PAGE)
+                .collect(),
+        )
     }
 
     pub(super) fn transport(&mut self) -> Result<()> {
         if self
-            .manual_keys
+            .queue_keys
             .iter()
             .copied()
-            .ne(self.queue.manual().iter().map(|o| o.key))
+            .ne(self.queue.upcoming().iter().map(|o| o.key))
         {
-            self.manual_keys = self.queue.manual().iter().map(|o| o.key).collect();
+            self.queue_keys = self.queue.upcoming().iter().map(|o| o.key).collect();
         }
         self.emit(Event::Transport(Box::new(Transport {
             now: self.rows(self.queue.current.iter().collect())?.pop(),
-            manual: self.manual_page(0)?,
-            manual_keys: self.manual_keys.clone(),
+            upcoming: self.queue_page(0)?,
+            queue_keys: self.queue_keys.clone(),
+            manual_len: self.queue.manual_len(),
             source_name: self.queue.source_name.clone(),
-            has_more: self.queue.window.as_ref().is_some_and(|w| w.has_more)
-                || self.queue.upcoming().nth(PAGE).is_some(),
+            has_more: self.queue.window.as_ref().is_some_and(|w| w.has_more),
             buffering: self.buffering,
             download: self.source.as_ref().map(audio::Source::progress),
             recovering: self.recovering,
-            upcoming: self.rows(self.queue.upcoming().take(PAGE).collect())?,
             shuffled: self.queue.shuffled,
             playing: self.playing,
             volume: self.volume,
@@ -132,11 +138,7 @@ impl State {
         if self.player.is_none() || self.queue.current.is_none() {
             return Ok(());
         }
-        let next = self
-            .queue
-            .manual()
-            .front()
-            .or_else(|| self.queue.upcoming().next());
+        let next = self.queue.upcoming().first();
         let key = next.map(|i| i.key);
         if key != self.prefetched {
             let (url, source) = if let Some(i) = next {
@@ -460,15 +462,16 @@ impl State {
                 self.emit(Event::Volume(n, muted));
                 return Ok(());
             }
-            Enqueue(ids, before) => self.queue.insert_before(ids, before),
-            Remove(keys) => self.queue.remove_queued(&keys),
+            Enqueue(ids, before) => self.queue.insert(ids, before),
+            Remove(keys) => {
+                self.queue.remove_queued(&keys);
+                self.refresh_source(false)?;
+            }
             Move(keys, before) => self.queue.move_queued(&keys, before),
             Shuffle(on) => self.shuffle_source(on)?,
-            Clear => {
-                self.queue.clear();
-                self.shuffled_source = None;
-                self.emit(Event::ClearUnplayable);
-                load = true;
+            ClearManual => {
+                self.queue.clear_manual();
+                self.refresh_source(false)?;
             }
         }
         if load {
@@ -527,6 +530,39 @@ mod tests {
     }
 
     #[test]
+    fn clear_manual_preserves_the_playhead_and_shuffled_source() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut s, events) = state(dir.path())?;
+        s.queue
+            .start(["now", "a", "b", "c"].map(String::from).to_vec(), Some(0));
+        s.position = 67.;
+        s.playing = true;
+        let current = s.queue.current.clone();
+        s.control(Control::Enqueue(
+            vec!["a".into(), "extra".into()],
+            QueueGap::Enqueue,
+        ))?;
+        s.control(Control::Shuffle(true))?;
+        let source = s.queue.upcoming()[2..].to_vec();
+        s.control(Control::ClearManual)?;
+        let mut lengths = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let Event::Transport(t) = event {
+                assert!(t.playing);
+                assert_eq!(t.position, 67.);
+                lengths.push(t.manual_len);
+            }
+        }
+        assert_eq!(lengths, [2, 2, 0]);
+        assert_eq!(s.queue.current, current);
+        assert!(s.queue.shuffled);
+        assert_eq!(s.queue.upcoming(), source);
+        assert_eq!(s.db.load_queue()?.upcoming(), source);
+        assert_eq!(s.db.load::<f64>("position")?, 67.);
+        Ok(())
+    }
+
+    #[test]
     fn large_queue_resolves_pages_and_selections_by_occurrence() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (mut s, events) = state(dir.path())?;
@@ -542,29 +578,32 @@ mod tests {
             songs,
             ..Default::default()
         })?;
-        s.control(Control::Enqueue(ids, None))?;
+        s.control(Control::Enqueue(ids, QueueGap::Enqueue))?;
         let Event::Transport(t) = events.try_recv()? else {
             panic!()
         };
-        assert_eq!(t.manual.len(), PAGE);
-        assert_eq!(t.manual_keys.len(), 301);
-        let keys = t.manual_keys;
-        s.handle(Request::ManualPage(keys.clone(), 200))?;
-        let Event::ManualPage(_, _, page) = events.try_recv()? else {
+        assert_eq!(t.upcoming.len(), PAGE);
+        assert_eq!(t.queue_keys.len(), 301);
+        let keys = t.queue_keys;
+        s.handle(Request::QueuePage(keys.clone(), 200))?;
+        let Event::QueuePage(_, _, page) = events.try_recv()? else {
             panic!()
         };
         assert!(page[0].unavailable);
         assert_eq!((page[1].key, page[1].id.as_str()), (keys[201], "201"));
-        s.handle(Request::DuplicateQueued(vec![keys[300], keys[201]], None))?;
+        s.handle(Request::DuplicateQueued(
+            vec![keys[300], keys[201]],
+            QueueGap::Enqueue,
+        ))?;
         let Event::Transport(t) = events.try_recv()? else {
             panic!()
         };
-        assert_eq!(t.manual_keys.len(), 303);
-        assert_eq!(s.queue.selected_ids(&t.manual_keys[301..]), ["201", "300"]);
-        s.handle(Request::ManualPage(keys, 200))?;
+        assert_eq!(t.queue_keys.len(), 303);
+        assert_eq!(s.queue.selected_ids(&t.queue_keys[301..]), ["201", "300"]);
+        s.handle(Request::QueuePage(keys, 200))?;
         assert!(events.try_recv().is_err());
-        s.control(Control::Clear)?;
-        assert!(s.db.load_queue()?.manual().is_empty());
+        s.control(Control::ClearManual)?;
+        assert!(s.db.load_queue()?.upcoming().is_empty());
         Ok(())
     }
 
@@ -613,7 +652,7 @@ mod tests {
         s.prefs.audio_device = "null".into();
         s.control(Control::Enqueue(
             (0..6).map(|i| i.to_string()).collect(),
-            None,
+            QueueGap::Enqueue,
         ))?;
         s.control(Control::Toggle)?;
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -640,7 +679,7 @@ mod tests {
         assert_eq!(retries, ["0", "1", "2", "3"]);
         assert_eq!(failures, retries);
         assert_eq!(s.queue.current.as_ref().unwrap().id, "3");
-        assert_eq!(s.queue.manual().len(), 2);
+        assert_eq!(s.queue.upcoming().len(), 2);
         assert!(!s.playing && !s.buffering && !s.recovering);
         Ok(())
     }
