@@ -276,3 +276,34 @@ fn selected_rows_use_the_order_captured_before_the_worker_runs() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn old_song_window_without_next_resumes_in_saved_descending_order() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut s, _) = state(dir.path())?;
+    let songs = (0..60)
+        .map(|i| Record {
+            id: format!("{i:02}"),
+            artist: format!("Artist {i:02}"),
+            ..Default::default()
+        })
+        .collect();
+    s.db.replace(&Snapshot {
+        songs,
+        ..Default::default()
+    })?;
+    let current = serde_json::json!({"key":1, "id":"59"});
+    s.db.save("queue_items", &vec![&current])?;
+    s.db.save("queue_live", &serde_json::json!({
+        "serial":1, "cursor":1, "current":current, "custom_order":false,
+        "shuffled":false, "source_name":"Songs",
+        "window":{"source":{"Songs":"artist-desc"}, "start":0, "end":1, "last":"59", "has_more":true}
+    }))?;
+    s.restore()?;
+    assert_eq!(s.queue.upcoming()[0].id, "58");
+    assert_eq!(s.queue.window.as_ref().unwrap().next.as_deref(), Some("08"));
+    s.persist()?;
+    let saved: serde_json::Value = s.db.load("queue_live")?;
+    assert_eq!(saved["window"]["source"]["Songs"], "artist-desc");
+    Ok(())
+}

@@ -221,6 +221,7 @@ impl State {
 
             Request::Login(auth) => self.login(auth)?,
             Request::LoginChecked(result) => self.login_checked(result)?,
+            Request::Features(url, features) => self.save_features(url, features)?,
             Request::Logout => self.logout(vec![])?,
             Request::SyncLogout => self.sync_logout()?,
             Request::DiscardLogout(expected) => self.logout(expected)?,

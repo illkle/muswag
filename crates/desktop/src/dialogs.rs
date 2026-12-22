@@ -156,11 +156,11 @@ impl<I> Model<I> {
                     let current = original.as_ref();
                     form.public = current.is_some_and(|p| p.public);
                     let name = current.map_or("", |p| p.name.as_str());
-                    let comment = current.map_or("", |p| p.comment.as_str());
-                    form.fields = vec![
-                        ("Name", name.to_owned()),
-                        ("Description", comment.to_owned()),
-                    ];
+                    form.fields.push(("Name", name.to_owned()));
+                    if self.playlist_comments {
+                        let comment = current.map_or("", |p| p.comment.as_str());
+                        form.fields.push(("Description", comment.to_owned()));
+                    }
                 }
                 form.original = original;
                 form.seed = match a {
@@ -256,7 +256,14 @@ impl<I> Model<I> {
                         ..Default::default()
                     });
                     p.name = f[0].1.trim().into();
-                    p.comment = f[1].1.clone();
+                    if let Some((_, comment)) = f.get(1) {
+                        if !self.playlist_comments && *comment != p.comment {
+                            self.error =
+                                "This server does not support playlist descriptions.".into();
+                            return;
+                        }
+                        p.comment.clone_from(comment);
+                    }
                     p.public = self.form.public;
                     match self.form.seed.as_ref() {
                         Some(Seed::Selected(generation, ranges)) => {

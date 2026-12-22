@@ -141,6 +141,54 @@ fn audio_cache_defaults_to_one_gb_and_accepts_zero() {
 }
 
 #[test]
+fn playlist_forms_respect_server_comment_support() {
+    let (mut m, requests) = model();
+    m.update(
+        Event::Features(muswag_library::ServerFeatures {
+            playlist_comments: false,
+        }),
+        drop,
+    );
+    m.act(Action::Create);
+    assert_eq!(m.form.fields.len(), 1);
+    m.form.fields[0].1 = "Mix".into();
+    m.act(Action::Submit);
+    let Request::Change(created) = requests.try_recv().unwrap() else {
+        panic!()
+    };
+    let mut p = created.local.unwrap();
+    assert!(p.comment.is_empty());
+    p.comment = "old offline edit".into();
+    m.entries = vec![p.clone()].into();
+    m.act(Action::Edit(p.id.clone()));
+    assert_eq!(m.form.fields.len(), 1);
+    m.form.fields[0].1 = "Renamed".into();
+    m.act(Action::Submit);
+    let Request::Change(edited) = requests.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(edited.local.unwrap().comment, p.comment);
+    m.update(Event::Session("other".into(), "user".into()), drop);
+    m.act(Action::Create);
+    assert_eq!(m.form.fields[1].0, "Description");
+}
+
+#[test]
+fn song_art_when_album_has_no_cover() {
+    let (mut m, _rx) = model();
+    m.update(
+        Event::AlbumArt([("album".to_string(), String::new())].into()),
+        |_| (),
+    );
+    let song = Item {
+        album_id: "album".into(),
+        cover: "track-cover".into(),
+        ..Default::default()
+    };
+    assert_eq!(m.cover_id(&song), "track-cover");
+}
+
+#[test]
 fn lengths_display_hours_and_drop_partial_seconds() {
     assert_eq!(time(59.94), "0:59");
     assert_eq!(time(3725.5), "1:02:05");

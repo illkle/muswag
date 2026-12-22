@@ -97,6 +97,7 @@ pub struct Model<I> {
     pub server: String,
     pub url: String,
     pub username: String,
+    playlist_comments: bool,
     pub progress: String,
     pub dialog: Option<Dialog>,
     pub form: Form,
@@ -200,6 +201,7 @@ impl<I> Model<I> {
             server: String::new(),
             url: String::new(),
             username: String::new(),
+            playlist_comments: true,
             progress: String::new(),
             dialog: None,
             form: Form::default(),
@@ -300,6 +302,7 @@ impl<I> Model<I> {
     pub fn cover_id<'a>(&'a self, item: &'a Item) -> &'a str {
         self.album_art
             .get(&item.album_id)
+            .filter(|id| !id.is_empty())
             .map_or(&item.cover, String::as_str)
     }
     pub fn art_key(&self, item: &Item, large: bool) -> Option<Art> {

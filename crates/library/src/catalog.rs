@@ -234,6 +234,17 @@ impl From<String> for AlbumOrder {
 }
 
 impl AlbumOrder {
+    pub(crate) fn page_sql(self) -> String {
+        let sort = match self {
+            Self::Year => "released='',released",
+            Self::Artist => "sort_artist,released DESC",
+            Self::ArtistDesc => "sort_artist DESC,released DESC",
+            Self::Added => "added DESC",
+            Self::YearDesc => "released DESC",
+        };
+        format!("SELECT id,data FROM albums ORDER BY {sort},id LIMIT ? OFFSET ?")
+    }
+
     pub fn reversed(self) -> Self {
         match self {
             Self::Year => Self::YearDesc,
@@ -258,16 +269,9 @@ impl Library {
         offset: usize,
         limit: usize,
     ) -> Result<(Vec<Record>, usize)> {
-        let sort = match order.into() {
-            AlbumOrder::Year => "released='',released",
-            AlbumOrder::Artist => "sort_artist,released DESC",
-            AlbumOrder::ArtistDesc => "sort_artist DESC,released DESC",
-            AlbumOrder::Added => "added DESC",
-            AlbumOrder::YearDesc => "released DESC",
-        };
         let items = read(
             &self.db,
-            &format!("SELECT id,data FROM albums ORDER BY {sort},id LIMIT ? OFFSET ?"),
+            &order.into().page_sql(),
             params![limit as i64, offset as i64],
         )?;
         Ok((

@@ -43,6 +43,7 @@ impl<I> Model<I> {
             Event::PlaylistRenamed(old, new) => self.rename_playlist(old, new),
             Event::PlaylistIssues(issues) => self.playlist_issues = issues,
             Event::LoggingOut(active) => self.logging_out = active,
+            Event::Features(features) => self.playlist_comments = features.playlist_comments,
             Event::Session(url, user) => return self.start_session(url, user),
             Event::AlbumArt(map) => {
                 self.album_art = map;
@@ -127,6 +128,7 @@ impl<I> Model<I> {
     }
 
     fn start_session(&mut self, url: String, user: String) -> Vec<I> {
+        self.playlist_comments = true;
         self.unplayable.clear();
         self.playlist_issues.clear();
         self.logging_out = false;

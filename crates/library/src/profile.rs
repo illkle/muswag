@@ -22,7 +22,7 @@ impl Library {
         )?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 4, "This library requires a newer Muswag");
+        ensure!(version <= 5, "This library requires a newer Muswag");
         if version == 0 {
             tx.execute_batch(SCHEMA)?;
             if let Some(path) = legacy
@@ -52,6 +52,13 @@ impl Library {
         if version < 4 {
             upgrade_album_credits(&tx)?;
             tx.pragma_update(None, "user_version", 4)?;
+        }
+        if version < 5 {
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS album_artist_order ON albums(sort_artist,released DESC,id);
+                 CREATE INDEX IF NOT EXISTS album_added_order ON albums(added DESC,id);",
+            )?;
+            tx.pragma_update(None, "user_version", 5)?;
         }
         tx.commit()?;
         Ok(Self {
@@ -185,7 +192,7 @@ mod tests {
         assert_eq!(
             db.db
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))?,
-            4
+            5
         );
         assert!(
             db.db
@@ -203,6 +210,34 @@ mod tests {
         Library::open(dir.path(), None)?;
         Ok(())
     }
+    #[test]
+    fn version_four_adds_indexes_for_paged_album_sorts() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Library::open(dir.path(), None)?;
+        db.db.execute_batch(
+            "DROP INDEX album_artist_order; DROP INDEX album_added_order; PRAGMA user_version=4;",
+        )?;
+        drop(db);
+        let db = Library::open(dir.path(), None)?;
+        for (order, index) in [
+            (crate::AlbumOrder::Artist, "album_artist_order"),
+            (crate::AlbumOrder::Added, "album_added_order"),
+        ] {
+            let sql = format!("EXPLAIN QUERY PLAN {}", order.page_sql());
+            let plan = db
+                .db
+                .prepare(&sql)?
+                .query_map([100, 20000], |r| r.get::<_, String>(3))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .join(" ");
+            assert!(
+                plan.contains(index) && !plan.contains("TEMP B-TREE"),
+                "{plan}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn version_three_recovers_offline_album_links_and_requests_a_full_refresh() -> Result<()> {
         let dir = tempfile::tempdir()?;

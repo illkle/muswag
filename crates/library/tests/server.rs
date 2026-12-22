@@ -23,7 +23,10 @@ fn server() -> Result<()> {
             )?)?,
         )
     };
-    client.ping()?;
+    let features = client.server_features()?;
+    if let Ok(server) = env::var("MUSWAG_TEST_SERVER") {
+        assert_eq!(features.playlist_comments, server != "lms");
+    }
     // Mimic a first launch from a signed login, without accessing a user's profile.
     let old = tempfile::tempdir()?;
     let mut legacy = Library::open(old.path(), None)?;
@@ -95,12 +98,17 @@ fn server() -> Result<()> {
     let mut p = Playlist {
         id: "local-fixture".into(),
         name: format!("muswag-test-{}", rand::random::<u64>()),
-        comment: "test creation metadata".into(),
+        comment: if features.playlist_comments {
+            "test creation metadata".into()
+        } else {
+            String::new()
+        },
         songs: vec![song.clone(), song.clone()],
         ..Default::default()
     };
     let created = roundtrip(&mut db, &client, None, Some(p.clone()), true)?.unwrap();
     assert_eq!(created.songs, p.songs);
+    assert_eq!(created.comment, p.comment);
     assert!(!created.public);
     p = created.clone();
     p.songs[0] = data.songs[1].id.clone();

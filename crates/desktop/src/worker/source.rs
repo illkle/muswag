@@ -1,6 +1,6 @@
 //! Page song and playlist playback independently of the visible view. A
 //! shuffled source keeps a transient permutation of IDs, never full records.
-//! Only the seed and the local window need to be persisted.
+//! Keep the original draws so a changed catalog cannot reshuffle loaded songs into the tail.
 use super::*;
 use crate::QUEUE_LOW_WATER;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
@@ -43,8 +43,9 @@ impl State {
             {
                 ids.swap(0, i);
             }
+            let frozen = self.queue.reconcile_shuffle(seed, &mut ids);
             if let Some(from) = window.ordered_from
-                && let Some(tail) = ids.get_mut(from..)
+                && let Some(tail) = ids.get_mut(from.max(frozen)..)
             {
                 tail.sort_unstable_by_key(|(index, _)| *index);
             }
@@ -59,7 +60,8 @@ impl State {
         let range = window.start..end + 1;
         let mut ids = self.read_range(window, range)?;
         let limit = end - window.start;
-        window.has_more = ids.len() > limit;
+        window.next = ids.get(limit).cloned();
+        window.has_more = window.next.is_some();
         ids.truncate(limit);
         window.end = window.start + ids.len();
         window.last = ids.last().cloned();
@@ -111,6 +113,7 @@ impl State {
             start: 0,
             end: 0,
             last: None,
+            next: None,
             has_more: false,
             seed: shuffle.then(rand::random),
             first,
@@ -139,15 +142,6 @@ impl State {
         index: usize,
         id: &str,
     ) -> Result<Option<usize>> {
-        if let Some(seed) = window.seed {
-            return Ok(self
-                .shuffled_ids(window, seed)?
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, song))| song == id)
-                .map(|(i, _)| i)
-                .min_by_key(|i| i.abs_diff(index)));
-        }
         match &window.source {
             SourceRef::Songs(sort) => Ok(self.db.song_offset(*sort, id)?),
             SourceRef::Playlist(playlist) => {
@@ -182,7 +176,8 @@ impl State {
             return Ok(());
         };
         let mut ids = self.read_range(&w, w.end..w.end + AHEAD + 1)?;
-        w.has_more = ids.len() > AHEAD;
+        w.next = ids.get(AHEAD).cloned();
+        w.has_more = w.next.is_some();
         ids.truncate(AHEAD);
         w.end += ids.len();
         if let Some(last) = ids.last() {
@@ -194,6 +189,18 @@ impl State {
         Ok(())
     }
 
+    // On restart the permutation is lazy. Rebuild it against the old source
+    // before replacing a playlist or publishing a new catalog.
+    pub(super) fn prepare_source_change(&mut self) -> Result<()> {
+        if self.shuffled_source.is_none()
+            && let Some(w) = self.queue.window.clone()
+            && let Some(seed) = w.seed
+        {
+            self.shuffled_ids(&w, seed)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn refresh_source(&mut self, force: bool) -> Result<()> {
         let Some(mut w) = self.queue.window.clone() else {
             return Ok(());
@@ -201,17 +208,31 @@ impl State {
         // A refresh may move the continuation, but never regenerate the
         // live list: even the original last row may have been moved/deleted.
         if force {
-            self.shuffled_source = None;
+            if let Some(order) = self.shuffled_source.take() {
+                self.queue.freeze_shuffle(&order);
+            }
             if let SourceRef::Playlist(id) = &w.source
                 && let Some(p) = self.playlists.iter().find(|p| &p.id == id)
             {
                 self.queue.source_name = p.name.clone();
             }
-            if let Some(id) = &w.last
-                && let Some(i) = self.anchor_index(&w, w.end.saturating_sub(1), id)?
-            {
-                w.end = i + 1;
+            if w.seed.is_none() {
+                if let Some(id) = &w.last
+                    && let Some(i) = self.anchor_index(&w, w.end.saturating_sub(1), id)?
+                {
+                    w.end = i + 1;
+                } else if let Some(id) = &w.next
+                    && let Some(i) = self.anchor_index(&w, w.end, id)?
+                {
+                    w.end = i;
+                }
             }
+        }
+        // Even a previously exhausted source may have gained new songs.
+        // Old queue windows also need their first unseen ID on restore.
+        if force || (w.seed.is_none() && w.has_more && w.next.is_none()) {
+            w.next = self.read_range(&w, w.end..w.end + 1)?.pop();
+            w.has_more = w.next.is_some();
         }
         if self.queue.needs_history() {
             let start = w.start.saturating_sub(BEHIND);
@@ -488,6 +509,111 @@ mod tests {
         assert_eq!(s.queue.source_gap(), 1);
         s.shuffle_source(false)?;
         assert_eq!(s.queue.upcoming().first().unwrap().id, "c");
+        Ok(())
+    }
+
+    fn playlist_state(dir: &std::path::Path, n: usize) -> Result<State> {
+        let (mut s, _rx) = state(dir)?;
+        let songs: Vec<_> = (0..135)
+            .map(|i| Record {
+                id: format!("{i:03}"),
+                title: format!("song {i:03}"),
+                ..Default::default()
+            })
+            .collect();
+        let p = Playlist {
+            id: "p".into(),
+            songs: songs.iter().take(n).map(|r| r.id.clone()).collect(),
+            ..Default::default()
+        };
+        s.db.replace(&Snapshot {
+            songs,
+            playlists: vec![p],
+            ..Default::default()
+        })?;
+        s.library()?;
+        s.start_source(
+            View::Playlist {
+                id: "p".into(),
+                name: "mix".into(),
+            },
+            Some(0),
+        )?;
+        Ok(s)
+    }
+    #[test]
+    fn removed_page_boundary_keeps_the_first_unseen_song() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let mut s = playlist_state(d.path(), 100)?;
+        let mut p = s.playlists[0].clone();
+        p.songs.remove(50);
+        s.db.replace_playlists(&[p])?;
+        s.playlists()?;
+        s.extend_queue()?;
+        assert_eq!(s.queue.upcoming()[50].id, "051");
+        Ok(())
+    }
+    #[test]
+    fn exhausted_playlist_picks_up_new_songs() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let mut s = playlist_state(d.path(), 30)?;
+        let mut p = s.playlists[0].clone();
+        p.songs.push("099".into());
+        s.db.replace_playlists(&[p])?;
+        s.playlists()?;
+        s.extend_queue()?;
+        assert_eq!(s.queue.upcoming().last().unwrap().id, "099");
+        Ok(())
+    }
+    #[test]
+    fn shuffled_refresh_keeps_loaded_occurrences_out_of_the_tail() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let mut s = playlist_state(d.path(), 120)?;
+        s.shuffle_source(true)?;
+        let mut p = s.playlists[0].clone();
+        p.songs.push("120".into());
+        s.db.replace_playlists(&[p])?;
+        s.playlists()?;
+        drop(s);
+        let (mut s, _events) = state(d.path())?;
+        s.restore()?;
+        while s.queue.window.as_ref().unwrap().has_more {
+            s.extend_queue()?;
+        }
+        let all: Vec<_> = s
+            .queue
+            .current
+            .iter()
+            .chain(s.queue.upcoming())
+            .map(|r| &r.id)
+            .collect();
+        let unique = all.iter().collect::<std::collections::HashSet<_>>().len();
+        assert_eq!((all.len(), unique), (121, 121));
+        Ok(())
+    }
+
+    #[test]
+    fn refresh_after_restart_preserves_queue_deletions_and_source_duplicates() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let mut s = playlist_state(d.path(), 120)?;
+        s.shuffle_source(true)?;
+        let removed = s.queue.upcoming()[0].clone();
+        s.queue.remove_queued(&[removed.key]);
+        s.persist()?;
+        drop(s);
+        let (mut s, _events) = state(d.path())?;
+        s.restore()?;
+        let mut p = s.playlists[0].clone();
+        p.songs.push("000".into());
+        s.db.replace_playlists(&[p])?;
+        s.playlists()?;
+        while s.queue.window.as_ref().unwrap().has_more {
+            s.extend_queue()?;
+        }
+        let rows = s.queue.upcoming();
+        assert_eq!(rows.len(), 119);
+        assert_eq!(rows.iter().filter(|o| o.id == "000").count(), 1);
+        assert!(!rows.iter().any(|o| o.id == removed.id));
         Ok(())
     }
 }
