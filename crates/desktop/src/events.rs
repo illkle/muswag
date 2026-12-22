@@ -1,0 +1,181 @@
+//! Apply worker replies on the UI thread and return images released by the model.
+use super::*;
+
+impl<I> Model<I> {
+    pub fn update(&mut self, event: Event, make: impl FnOnce(RgbaImage) -> I) -> Vec<I> {
+        let mut removed = vec![];
+        match event {
+            Event::MeterAvailable(available) => self.meter_available = available,
+            Event::EnginePath(path) => self.prefs.mpv_path = path,
+            Event::Installers(options) => {
+                self.installers = options;
+                self.installer = 0;
+                self.copied_install = false;
+            }
+            Event::Engine(value) => {
+                self.engine = value.map(|r| r.map_err(|e| e.to_string()));
+                if matches!(self.engine, Some(Ok(_)))
+                    && !self.url.is_empty()
+                    && !self.prefs.setup_done
+                {
+                    self.prefs.setup_done = true;
+                }
+                if matches!(self.engine, Some(Err(_)))
+                    && !self.url.is_empty()
+                    && !self.prefs.setup_done
+                    && self.dialog.is_none()
+                {
+                    self.dialog = Some(Dialog::Setup);
+                }
+            }
+            Event::Volume(n, muted) => {
+                self.volume = n as f32 / 100.;
+                self.muted = muted;
+            }
+            Event::SyncedAt(time) => self.synced_at = time,
+            Event::Preferences(p) => {
+                self.prefs = p;
+                #[cfg(feature = "snap")]
+                if std::env::var("MUSWAG_QUEUE").as_deref() == Ok("1") {
+                    self.prefs.queue_open = true;
+                }
+            }
+            Event::PlaylistRenamed(old, new) => self.rename_playlist(old, new),
+            Event::PlaylistIssues(issues) => self.playlist_issues = issues,
+            Event::LoggingOut(active) => self.logging_out = active,
+            Event::Session(url, user) => return self.start_session(url, user),
+            Event::AlbumArt(map) => {
+                self.album_art = map;
+                self.failed.clear();
+            }
+            Event::Library(playlists, artists, edits) => {
+                self.artists = artists;
+                self.update_playlists(playlists, edits, true);
+                // Let Rune finish creating the window before the background
+                // reader competes with it for CPU and disk bandwidth.
+                if self.synced_at > 0 && !self.url.is_empty() {
+                    self.send(Request::PrepareSearch);
+                }
+            }
+            Event::Playlists(playlists, edits) => self.update_playlists(playlists, edits, false),
+            Event::InsertQueued(generation, gap, songs) if generation == self.generation => {
+                self.act(Action::InsertSongs(gap, songs))
+            }
+            Event::QueuePage(keys, start, rows) if Arc::ptr_eq(&keys, &self.queue_keys) => {
+                self.update_queue_page(start, rows);
+            }
+            Event::Transport(t) => self.update_transport(*t),
+            Event::Unplayable(id, failed) => {
+                if failed {
+                    self.unplayable.insert(id);
+                } else {
+                    self.unplayable.remove(&id);
+                }
+            }
+            Event::SeekHandled(key) if self.now.as_ref().is_some_and(|it| it.key == key) => {
+                self.seek_handled();
+            }
+            Event::Position(p, _) => self.pos = p,
+            Event::Player(u) => self.update_player(u),
+            Event::Status(s) => self.progress = s,
+            Event::Results(q, hits) => self.search.set(q, hits),
+            Event::Page(g, start, data) if self.generation == g => {
+                self.set_page(start, *data);
+            }
+            Event::Jump(g, i) if self.find_id == g && i < self.total => {
+                self.selected.select(i, false, false);
+                self.scroll = Some(i)
+            }
+            Event::Skipped(key) if key.session == self.session => {
+                self.waiting.get_mut().remove(&key.id);
+            }
+            Event::Image(key, img) if key.session == self.session => {
+                self.waiting.get_mut().remove(&key.id);
+                if let Some(img) = img {
+                    self.failed.remove(&key.id);
+                    if let Some(old) = self.art.insert(
+                        key,
+                        covers::Cached {
+                            image: make(img),
+                            last_seen: self.frame.into(),
+                        },
+                    ) {
+                        removed.push(old.image);
+                    }
+                } else {
+                    self.failed.insert(key.id, Instant::now());
+                }
+            }
+            Event::Error(e) => {
+                self.pending_placement = None;
+                self.loading = false;
+                self.error = e;
+                self.progress.clear();
+                self.pending.get_mut().clear();
+            }
+
+            // Ignore late replies from a previous view, session or playback order.
+            Event::InsertQueued(..)
+            | Event::QueuePage(..)
+            | Event::SeekHandled(_)
+            | Event::Page(..)
+            | Event::Jump(..)
+            | Event::Skipped(_)
+            | Event::Image(..) => (),
+        }
+        removed
+    }
+
+    fn start_session(&mut self, url: String, user: String) -> Vec<I> {
+        self.unplayable.clear();
+        self.playlist_issues.clear();
+        self.logging_out = false;
+        self.session += 1;
+        self.recent.clear();
+        self.pages.clear();
+        for (_, priority) in self.waiting.get_mut().drain() {
+            priority.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.online = true;
+        self.error.clear();
+        self.progress.clear();
+        self.server = url
+            .split_once("://")
+            .map_or(&*url, |(_, v)| v)
+            .split('/')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        if let Some((host, port)) = self.server.rsplit_once(':')
+            && port.parse::<u16>().is_ok()
+        {
+            self.server = host.to_string()
+        }
+        self.now = None;
+        self.pending_seek = None;
+        self.download = None;
+        self.cache_fill = None;
+        self.duration = 0.;
+        self.url = url;
+        self.username = user;
+        self.dialog = None;
+        self.form = Form::default();
+        if self.url.is_empty() {
+            self.act(Action::SignIn)
+        } else if !self.prefs.setup_done && matches!(self.engine, Some(Ok(_))) {
+            self.prefs.setup_done = true;
+        } else if !self.prefs.setup_done && matches!(self.engine, Some(Err(_))) {
+            self.dialog = Some(Dialog::Setup);
+        }
+        if self.url.is_empty() {
+            self.view = View::songs();
+        }
+        self.back.clear();
+        self.forward.clear();
+        self.search = Search::default();
+        self.album_art.clear();
+        self.failed.clear();
+
+        self.art.drain().map(|(_, i)| i.image).collect()
+    }
+}

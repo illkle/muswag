@@ -1,0 +1,507 @@
+use super::*;
+use muswag_library::player::Update;
+
+fn model() -> (Model<()>, async_channel::Receiver<Request>) {
+    let (worker, requests) = worker::test_worker();
+    let mut model = Model::with_worker(worker);
+    model.online = true;
+    model.view = View::songs();
+    (model, requests)
+}
+#[test]
+fn album_preferences_preserve_saved_names_and_default() {
+    for (name, order) in [
+        ("year", AlbumOrder::Year),
+        ("year-desc", AlbumOrder::YearDesc),
+        ("artist", AlbumOrder::Artist),
+        ("artist-desc", AlbumOrder::ArtistDesc),
+        ("added", AlbumOrder::Added),
+    ] {
+        let prefs: Preferences =
+            serde_json::from_value(serde_json::json!({"album_order":name})).unwrap();
+        assert_eq!(prefs.album_order, order);
+        assert_eq!(serde_json::to_value(prefs).unwrap()["album_order"], name);
+    }
+    let prefs: Preferences =
+        serde_json::from_str(r#"{"album_order":"unknown","zoom_steps":2}"#).unwrap();
+    assert_eq!(prefs.album_order, AlbumOrder::YearDesc);
+    assert_eq!(prefs.zoom_steps, 2);
+    assert_eq!(Preferences::default().album_order, AlbumOrder::YearDesc);
+}
+
+#[test]
+fn song_headers_toggle_direction_and_find_uses_the_visible_order() {
+    let (mut m, requests) = model();
+    for (field, descending) in [
+        (SongField::Title, true),
+        (SongField::Artist, false),
+        (SongField::Artist, true),
+        (SongField::Artist, false),
+    ] {
+        m.act(Action::Sort(field));
+        let expected = SongOrder { field, descending };
+        assert_eq!(m.view, View::Songs(expected));
+        assert_eq!(
+            m.sort_icon(field),
+            Some(if descending {
+                Icon::CaretDown
+            } else {
+                Icon::CaretUp
+            })
+        );
+        assert!(
+            matches!(requests.try_recv(), Ok(Request::Page(_, View::Songs(order), 0)) if order == expected)
+        );
+        assert!(m.key("x", false, false));
+        assert!(
+            matches!(requests.try_recv(), Ok(Request::Find(_, order, text)) if order == expected && text == "x")
+        );
+    }
+}
+
+#[test]
+fn approaching_queue_end_requests_only_one_page_per_order() {
+    let (mut m, requests) = model();
+    let transport = |len, has_more| {
+        Event::Transport(Box::new(worker::Transport {
+            queue_keys: (1..=len).collect(),
+            has_more,
+            ..Default::default()
+        }))
+    };
+    m.update(transport(50, true), |_| ());
+    m.queue_item(39);
+    assert!(requests.is_empty());
+    m.queue_item(40);
+    m.queue_item(49);
+    let Request::ExtendQueue(keys) = requests.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(keys.len(), 50);
+    assert!(requests.is_empty());
+    m.update(transport(100, true), |_| ());
+    m.queue_item(90);
+    assert!(matches!(requests.try_recv(), Ok(Request::ExtendQueue(_))));
+    m.update(transport(101, false), |_| ());
+    m.queue_item(100);
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::QueuePage(_, 100))
+    ));
+    assert!(requests.is_empty());
+}
+#[test]
+fn rapid_seeks_keep_the_latest_target_until_the_worker_catches_up() {
+    let (mut m, _requests) = model();
+    let track = |key| {
+        Event::Transport(Box::new(worker::Transport {
+            now: Some(Item {
+                key,
+                seconds: 100.,
+                ..Default::default()
+            }),
+            position: 4.,
+            ..Default::default()
+        }))
+    };
+    m.update(track(1), drop);
+    for fraction in [0.25, 0.75, 0.25] {
+        m.act(Action::Seek(fraction));
+    }
+    m.update(track(1), drop);
+    assert_eq!(m.playhead(), 25.);
+    for seconds in [25., 75., 25.] {
+        m.update(Event::Position(seconds, Default::default()), drop);
+        m.update(Event::SeekHandled(1), drop);
+        assert_eq!(m.playhead(), 25.);
+    }
+    m.update(Event::Position(26., Default::default()), drop);
+    assert_eq!(m.playhead(), 26.);
+    m.act(Action::Seek(0.5));
+    m.update(track(2), drop);
+    assert_eq!(m.playhead(), 4.);
+}
+
+#[test]
+fn audio_cache_defaults_to_one_gb_and_accepts_zero() {
+    let prefs: Preferences = serde_json::from_str("{}").unwrap();
+    assert_eq!(prefs.audio_cache_mb, 1000);
+    let (mut m, requests) = model();
+    m.act(Action::AudioCache);
+    assert_eq!(m.form.fields[0].1, "1000");
+    m.form.fields[0].1 = "-1".into();
+    m.act(Action::Submit);
+    assert_eq!(m.dialog, Some(Dialog::Cache));
+    assert!(!m.error.is_empty());
+    assert!(requests.try_recv().is_err());
+    m.form.fields[0].1 = "0".into();
+    m.act(Action::Submit);
+    assert_eq!(m.dialog, None);
+    assert!(matches!(requests.try_recv(),Ok(Request::Preferences(p)) if p.audio_cache_mb==0));
+}
+
+#[test]
+fn lengths_display_hours_and_drop_partial_seconds() {
+    assert_eq!(time(59.94), "0:59");
+    assert_eq!(time(3725.5), "1:02:05");
+    assert_eq!(time(94500.), "26:15:00");
+    assert_eq!(time(f64::NAN), "-");
+}
+fn playlist() -> Playlist {
+    Playlist {
+        id: "mix".into(),
+        name: "Before".into(),
+        ..Default::default()
+    }
+}
+#[test]
+fn initial_page_is_requested_once_and_history_does_not_restore_stale_rows() {
+    let (mut m, requests) = model();
+    m.load(0);
+    m.update(Event::Library(Arc::default(), vec![], vec![]), |_| ());
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::Page(0, View::Songs(_), 0))
+    ));
+    assert!(requests.is_empty());
+    let page = |id: &str| {
+        Box::new(Page {
+            rows: vec![Item {
+                id: id.into(),
+                ..Default::default()
+            }],
+            total: 1,
+            ..Default::default()
+        })
+    };
+    m.update(Event::Page(0, 0, page("track")), |_| ());
+    m.act(Action::Open(View::Albums));
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::Page(1, View::Albums, 0))
+    ));
+    m.update(Event::Page(1, 0, page("album")), |_| ());
+    m.act(Action::Back);
+    assert_eq!(m.item(0).unwrap().id, "track");
+    m.update(Event::Page(1, 0, page("stale")), |_| ());
+    assert_eq!(m.item(0).unwrap().id, "track");
+    m.act(Action::Forward);
+    assert_eq!(m.item(0).unwrap().id, "album");
+    assert!(requests.is_empty());
+    m.update(Event::Library(Arc::default(), vec![], vec![]), |_| ());
+    assert!(m.item(0).is_none());
+    assert!(m.recent.is_empty());
+    m.act(Action::Back);
+    assert!(m.loading && m.item(0).is_none());
+}
+
+#[test]
+fn playlist_selection_includes_unloaded_pages_and_edits_invalidate_history() {
+    let (mut m, requests) = model();
+    let p = playlist();
+    let v = View::Playlist {
+        id: p.id.clone(),
+        name: p.name.clone(),
+    };
+    m.view = v.clone();
+    m.set_page(
+        0,
+        Page {
+            total: 500,
+            rows: vec![Item::default(); PAGE],
+            ..Default::default()
+        },
+    );
+    assert!(m.item(405).is_none());
+    assert!(matches!(requests.try_recv(), Ok(Request::Page(_, _, 400))));
+    m.selected.select(0, false, false);
+    m.selected.select(499, true, false);
+    m.act(Action::Add);
+    let Request::Selection(view, ranges, _, None, QueueGap::Enqueue) = requests.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(view, v);
+    assert_eq!(ranges, std::iter::once(0..500).collect::<Vec<_>>());
+    m.act(Action::Open(View::songs()));
+    assert_eq!(m.recent.len(), 1);
+    m.update(Event::Playlists(vec![p].into(), vec![]), |_| ());
+    assert!(m.recent.is_empty());
+}
+#[test]
+fn playlist_drop_stages_one_edit_and_preserves_selection_on_acknowledgement() {
+    let (mut m, requests) = model();
+    let mut p = playlist();
+    p.songs = (0..250).map(|i| i.to_string()).collect();
+    m.view = View::Playlist {
+        id: p.id.clone(),
+        name: p.name.clone(),
+    };
+    m.entries = vec![p.clone()].into();
+    m.total = p.songs.len();
+    m.act(Action::Select(2, false, false));
+    m.act(Action::MoveSongs(3));
+    assert!(requests.is_empty());
+    m.act(Action::Select(120, false, true));
+    m.act(Action::MoveSongs(250));
+    let Request::Order(change, _) = requests.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(change.base.as_ref(), Some(&p));
+    let local = change.local.clone().unwrap();
+    assert_eq!(&local.songs[248..], ["2", "120"]);
+    assert!(requests.is_empty());
+    m.update(Event::Playlists(vec![local].into(), vec![change]), |_| ());
+    assert_eq!(m.selected.rows, [248, 249].into());
+    assert_eq!(m.scroll, None);
+    m.update(Event::Playlists(vec![p].into(), vec![]), |_| ());
+    assert!(m.selected.rows.is_empty());
+    assert_eq!(m.scroll, Some(0));
+}
+#[test]
+fn playlist_drop_rejects_missing_rows_and_invalid_gaps() {
+    let (mut m, requests) = model();
+    let mut p = playlist();
+    p.songs = vec!["a".into(), "b".into()];
+    m.view = View::Playlist {
+        id: p.id.clone(),
+        name: p.name.clone(),
+    };
+    m.entries = vec![p].into();
+    m.total = 1;
+    m.act(Action::Select(0, false, false));
+    m.act(Action::MoveSongs(1));
+    assert!(!m.error.is_empty());
+    m.total = 2;
+    m.act(Action::MoveSongs(3));
+    assert!(requests.is_empty());
+    m.act(Action::InsertSongs(1, vec!["b".into(), "c".into()]));
+    let Request::Order(change, _) = requests.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(change.local.unwrap().songs, ["a", "b", "c", "b"]);
+}
+#[test]
+fn playlist_creation_captures_the_selection_when_the_dialog_opens() {
+    let (mut model, requests) = model();
+    model.total = 500;
+    model.act(Action::Select(2, false, false));
+    model.act(Action::Select(300, false, true));
+    model.act(Action::CreateSelected);
+    model.form.fields[0].1 = "Long mix".into();
+    model.selected = Selection::default();
+    model.act(Action::Submit);
+    let Request::CreateSelected(p, _, ranges, _) = requests.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(p.name, "Long mix");
+    assert_eq!(ranges, [2..3, 300..301]);
+    assert!(model.dialog.is_none());
+}
+
+#[test]
+fn logout_requires_an_explicit_choice_for_pending_edits() {
+    let (mut model, requests) = model();
+    model.pending_changes = vec![Change {
+        base: None,
+        local: Some(playlist()),
+        attempted: false,
+    }];
+    model.act(Action::Logout);
+    model.act(Action::Submit);
+    assert!(requests.is_empty());
+    model.act(Action::SyncLogout);
+    assert!(matches!(requests.try_recv(), Ok(Request::SyncLogout)));
+    model.update(Event::LoggingOut(true), |_| ());
+    model.act(Action::DiscardLogout);
+    model.act(Action::Cancel);
+    assert!(model.dialog == Some(Dialog::Logout));
+    assert!(requests.is_empty());
+    model.update(Event::LoggingOut(false), |_| ());
+    model.act(Action::DiscardLogout);
+    assert!(
+        matches!(requests.try_recv(),Ok(Request::DiscardLogout(expected)) if expected == model.pending_changes)
+    );
+}
+
+#[test]
+fn readonly_playlists_reject_keyboard_and_menu_edits() {
+    let (mut model, requests) = model();
+    let mut p = playlist();
+    p.readonly = true;
+    p.songs = vec!["track".into()];
+    model.view = View::Playlist {
+        id: p.id.clone(),
+        name: p.name.clone(),
+    };
+    model.entries = vec![p].into();
+    model.total = 1;
+    model.act(Action::Select(0, false, false));
+    for action in [
+        Action::Edit("mix".into()),
+        Action::Delete("mix".into()),
+        Action::RemoveSongs,
+    ] {
+        model.act(action);
+        assert!(model.error.contains("read-only"));
+        assert!(model.dialog.is_none());
+    }
+    assert!(requests.is_empty());
+}
+
+#[test]
+fn stale_playlist_dialog_cannot_write_after_refresh() {
+    for action in [Action::Edit("mix".into()), Action::Delete("mix".into())] {
+        for deleted in [false, true] {
+            let (mut m, requests) = model();
+            let mut p = playlist();
+            m.view = View::Playlist {
+                id: p.id.clone(),
+                name: p.name.clone(),
+            };
+            m.entries = vec![p.clone()].into();
+            m.act(action.clone());
+            p.public = true;
+            let rows = if deleted { vec![] } else { vec![p] };
+            m.update(Event::Library(rows.into(), vec![], vec![]), |_| ());
+            m.act(Action::Submit);
+            assert!(m.error.contains("playlist changed"));
+            assert!(
+                !std::iter::from_fn(|| requests.try_recv().ok())
+                    .any(|r| matches!(r, Request::Change(_)))
+            );
+        }
+    }
+}
+#[test]
+fn unrelated_playlist_update_keeps_the_current_page() {
+    let (mut m, requests) = model();
+    m.total = 500;
+    m.scroll = Some(240);
+    m.selected.select(240, false, false);
+    m.update(Event::Playlists(vec![playlist()].into(), vec![]), |_| ());
+    assert_eq!(m.total, 500);
+    assert_eq!(m.scroll, Some(240));
+    assert!(m.selected.rows.contains(&240));
+    assert!(requests.is_empty());
+}
+#[test]
+fn measured_duration_follows_the_current_occurrence() {
+    let (mut m, _) = model();
+    let playing = |key| {
+        Event::Transport(Box::new(worker::Transport {
+            now: Some(Item {
+                key,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }))
+    };
+    m.update(playing(1), |_| ());
+    m.update(Event::Player(Update::Duration(42.)), |_| ());
+    m.update(playing(1), |_| ());
+    assert_eq!(m.duration, 42.);
+    m.update(playing(2), |_| ());
+    assert_eq!(m.duration, 0.);
+}
+#[test]
+fn a_large_visible_grid_does_not_evict_itself() {
+    let (mut m, requests) = model();
+    let rows = (0..220)
+        .map(|i| Item {
+            cover: i.to_string(),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    for row in &rows {
+        let key = Art {
+            session: m.session,
+            id: row.cover.clone(),
+            large: true,
+        };
+        m.update(Event::Image(key, Some(RgbaImage::new(1, 1))), |_| ());
+    }
+    for _ in 0..3 {
+        m.begin_frame(|_| panic!("evicted visible cover"));
+        for row in &rows {
+            assert!(m.artwork(row, true).is_some());
+        }
+    }
+    assert!(requests.is_empty());
+    m.begin_frame(|_| ());
+    m.artwork(&rows[0], true);
+    let mut evictions = 0;
+    m.begin_frame(|_| evictions += 1);
+    assert_eq!(evictions, 60);
+    assert!(m.artwork(&rows[0], true).is_some());
+}
+#[test]
+fn disjoint_selection_resolves_in_library_order() {
+    let mut s = Selection::default();
+    s.select(500, false, false);
+    s.select(98, true, false);
+    s.select(101, false, true);
+    s.select(4, false, true);
+    assert_eq!(s.ranges(), vec![4..5, 98..101, 102..501]);
+}
+#[test]
+fn replacing_range_preserves_anchor() {
+    let mut s = Selection::default();
+    s.select(200, false, false);
+    s.select(10, true, false);
+    s.select(210, true, false);
+    assert_eq!(s.ranges().as_slice(), std::slice::from_ref(&(200..211)));
+}
+
+#[test]
+fn album_order_invalidates_cached_rows_and_rejects_late_pages() {
+    let (mut m, requests) = model();
+    m.act(Action::Open(View::Albums));
+    let old = m.generation;
+    let page = || {
+        Box::new(Page {
+            total: 1,
+            rows: vec![Item::default()],
+            ..Default::default()
+        })
+    };
+    m.update(Event::Page(old, 0, page()), |_| ());
+    assert!(m.item(0).is_some());
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::Page(_, View::Albums, 0))
+    ));
+    m.act(Action::AlbumOrder(AlbumOrder::ArtistDesc));
+    assert!(
+        matches!(requests.try_recv(), Ok(Request::Preferences(p)) if p.album_order == AlbumOrder::ArtistDesc)
+    );
+    assert!(matches!(requests.try_recv(), Ok(Request::Page(g, View::Albums, 0)) if g != old));
+    m.update(Event::Page(old, 0, page()), |_| ());
+    assert!(m.loading && m.item(0).is_none());
+    m.update(Event::Page(m.generation, 0, page()), |_| ());
+    assert!(m.item(0).is_some());
+}
+
+#[test]
+fn new_session_releases_images_and_ignores_late_artwork() {
+    let (mut m, _) = model();
+    let key = Art {
+        session: m.session,
+        id: "art".into(),
+        large: false,
+    };
+    m.update(
+        Event::Image(key.clone(), Some(RgbaImage::default())),
+        |_| (),
+    );
+    let released = m.update(
+        Event::Session("https://example.test:1234/music".into(), "user".into()),
+        |_| (),
+    );
+    assert_eq!(released.len(), 1);
+    assert_eq!(m.server, "example.test");
+    m.update(Event::Image(key, Some(RgbaImage::default())), |_| {
+        panic!("stale image")
+    });
+    assert!(m.art.is_empty());
+}

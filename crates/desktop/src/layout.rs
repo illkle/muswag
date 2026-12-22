@@ -1,4 +1,6 @@
 //! Geometry shared with the desktop renderer, in logical pixels.
+use crate::{Model, View};
+
 pub const BG: u32 = 0x0b0b0b;
 pub const SIDE: u32 = 0x050505;
 pub const PANEL: u32 = 0x171717;
@@ -57,6 +59,34 @@ impl Layout {
         }
     }
 }
+
+impl<I> Model<I> {
+    pub fn layout(&self, width: f32) -> Layout {
+        let artist = matches!(self.view, View::Discography { .. });
+        let mut layout = Layout::new(
+            width,
+            self.prefs.queue_open,
+            artist || matches!(self.view, View::Album { .. }),
+        );
+        if matches!(self.view, View::Album { .. }) && !self.show_credits {
+            layout.title += layout.album + 12.;
+            layout.album = 0.;
+        }
+        if self.view.album_grid() {
+            let width = [130., 180., 240., 300.][self.prefs.tile_size.min(3)];
+            layout.cols = (((layout.main - 32.) / width) as usize).max(1);
+            layout.tile = (layout.main - 32.) / layout.cols as f32;
+        }
+        if artist && layout.main >= 600. {
+            let compact = Layout::new(width - NAV, self.prefs.queue_open, true);
+            layout.title = compact.title;
+            layout.album = compact.album;
+            layout.list = compact.list;
+        }
+        layout
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,235 @@
+//! Route pointer and keyboard actions through the same model operations.
+use super::*;
+
+#[derive(Clone)]
+pub enum Action {
+    Open(View),
+    FocusSearch,
+    ClearSearch,
+    Sort(SongField),
+    AlbumMenu,
+    AlbumOrder(AlbumOrder),
+    TileSize(usize),
+    Back,
+    Forward,
+    ShowQueue,
+    Shuffle,
+    ShuffleSource,
+    Mute,
+    Volume(f64),
+    ReloadPlaylists,
+    SyncLibrary,
+    Settings,
+    PlaybackSettings,
+    SyncSettings,
+    AudioDevice,
+    AudioCache,
+    Discover(Option<String>),
+    About,
+    Install,
+    InstallGuide,
+    Installer(usize),
+    CopyInstall,
+    CopyAndOpenTerminal,
+    PickEngine,
+    FinishSetup,
+
+    Appearance(Theme),
+    SignIn,
+    Logout,
+    SyncLogout,
+    DiscardLogout,
+    Submit,
+    Cancel,
+
+    Create,
+    CreateSelected,
+    CreateWithSongs(Vec<String>),
+    CreateQueued(Vec<u64>),
+    CopyPlaylist(String),
+    Edit(String),
+    Delete(String),
+    Append(String),
+    RemoveSongs,
+    MoveSongs(usize),
+    InsertSongs(usize, Vec<String>),
+    Discard(String),
+    Retry(String),
+    ClearQueue,
+    Select(usize, bool, bool),
+    Activate(usize),
+    Add,
+    Toggle,
+    Next,
+    Previous,
+    Queue(u64),
+    MoveQueued(Vec<u64>, QueueGap),
+    RemoveQueued(Vec<u64>),
+    Seek(f64),
+}
+
+impl<I> Model<I> {
+    pub fn act(&mut self, a: Action) {
+        if !self.online {
+            return;
+        }
+        self.error.clear();
+        if !matches!(a, Action::FocusSearch) {
+            self.search = Search::default();
+        }
+        match a {
+            Action::FocusSearch | Action::ClearSearch => self.search.focused = true,
+            Action::Open(v) => self.navigate(v),
+            Action::Back => self.go_back(),
+            Action::Forward => self.go_forward(),
+            Action::ShowQueue => {
+                self.prefs.queue_open = !self.prefs.queue_open;
+                self.save_preferences()
+            }
+            Action::Appearance(t) => {
+                self.prefs.theme = t;
+                self.save_preferences()
+            }
+            Action::Discover(p) => self.send(Request::Discover(p)),
+            Action::FinishSetup => {
+                self.prefs.setup_done = true;
+                self.save_preferences();
+                self.dialog = None;
+            }
+            Action::ReloadPlaylists => self.send(Request::RefreshPlaylists),
+            Action::SyncLibrary => self.send(Request::Sync),
+            Action::Shuffle => self.control(Control::Shuffle(!self.shuffle)),
+            Action::ShuffleSource => self.control(Control::Start(self.view.clone(), None)),
+            Action::Mute => self.control(Control::Volume(
+                (self.volume * 100.).round() as u8,
+                !self.muted,
+            )),
+            Action::Volume(f) => self.control(Control::Volume(
+                (f.clamp(0., 1.) * 100.).round() as u8,
+                false,
+            )),
+            Action::AlbumOrder(order) => self.sort_albums(order),
+            Action::TileSize(size) => {
+                self.prefs.tile_size = size;
+                self.dialog = None;
+                self.scroll = Some(0);
+                self.save_preferences();
+            }
+            Action::Sort(col) => self.sort_songs(col),
+            Action::Select(i, shift, toggle) => self.select_row(i, shift, toggle),
+            Action::Activate(i) => self.activate(i),
+            Action::Add => self.add(None, QueueGap::Enqueue),
+            Action::Append(id) => self.add(Some(id), QueueGap::Enqueue),
+            Action::Toggle => self.control(Control::Toggle),
+            Action::Next => self.control(Control::Next),
+            Action::Previous => self.control(Control::Previous),
+            Action::Queue(key) => self.control(Control::Select(key)),
+            Action::MoveQueued(keys, before) => self.control(Control::Move(keys, before)),
+            Action::RemoveQueued(keys) => self.control(Control::Remove(keys)),
+            Action::ClearQueue => self.control(Control::ClearManual),
+            Action::Seek(f) => self.seek(f),
+            other => self.dialog_action(other),
+        }
+    }
+    pub fn key(&mut self, key: &str, shift: bool, cmd: bool) -> bool {
+        self.key_in_view(key, shift, cmd, 0, 10)
+    }
+    pub fn key_in_view(
+        &mut self,
+        key: &str,
+        shift: bool,
+        cmd: bool,
+        first: usize,
+        page: usize,
+    ) -> bool {
+        if !self.online {
+            return false;
+        }
+        if self.dialog.is_some() {
+            return false;
+        }
+        if self.search.focused {
+            return self.search_key(key);
+        }
+        if cmd && !matches!(key, "up" | "down" | "home" | "end" | "pageup" | "pagedown") {
+            match key {
+                "f" => self.act(Action::FocusSearch),
+                "," => self.act(Action::Settings),
+                "r" => self.act(Action::SyncLibrary),
+                "n" => self.act(Action::Create),
+                "enter" if shift => self.act(Action::Add),
+                "enter" => {
+                    if let Some(i) = self.selected.cursor {
+                        self.selected.select(i, false, true);
+                    }
+                }
+                "a" if self.total > 0 => self.selected.select(0, false, false),
+                _ => return false,
+            }
+            if key == "a" {
+                self.selected.select(self.total - 1, true, false)
+            }
+            return true;
+        }
+        let typing = !self.prefix.is_empty() && self.last_key.elapsed() < Duration::from_secs(1);
+        match key {
+            "escape" if !self.selected.rows.is_empty() => self.selected = Selection::default(),
+            "escape" => match self.view {
+                View::Album { .. } | View::Artist { .. } => self.act(Action::Back),
+                _ => {
+                    self.selected = Selection::default();
+                    self.prefix.clear();
+                    self.find_id += 1;
+                    self.error.clear()
+                }
+            },
+            "enter" => {
+                if let Some(i) = self.selected.cursor.or((self.total > 0).then_some(0)) {
+                    self.act(Action::Activate(i))
+                }
+            }
+            "backspace" | "delete" if matches!(self.view, View::Playlist { .. }) => {
+                self.act(Action::RemoveSongs)
+            }
+            " " if !typing => self.act(Action::Toggle),
+            "up" | "down" | "home" | "end" | "pageup" | "pagedown"
+                if self.total > 0 && !self.view.album_grid() =>
+            {
+                let at = self.selected.cursor.unwrap_or(0);
+                let i = match key {
+                    "up" | "down" | "pageup" | "pagedown" if self.selected.cursor.is_none() => {
+                        first
+                    }
+                    "up" => at.saturating_sub(1),
+                    "down" => at + 1,
+                    "home" => 0,
+                    "end" => self.total - 1,
+                    "pageup" => at.saturating_sub(page),
+                    _ => at + page,
+                }
+                .min(self.total - 1);
+                self.find_id += 1;
+                if cmd {
+                    self.selected.cursor = Some(i);
+                } else {
+                    self.selected.select(i, shift, false);
+                }
+                self.scroll = Some(i);
+            }
+            _ if key.chars().count() == 1 || key == "backspace" => match &self.view {
+                View::Songs(sort) if key != "backspace" => {
+                    if !typing {
+                        self.prefix.clear()
+                    }
+                    self.prefix.push_str(key);
+                    self.last_key = Instant::now();
+                    self.find_id += 1;
+                    self.send(Request::Find(self.find_id, *sort, self.prefix.clone()));
+                }
+                _ => return false,
+            },
+            _ => return false,
+        }
+        true
+    }
+}

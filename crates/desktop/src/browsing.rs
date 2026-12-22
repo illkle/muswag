@@ -1,0 +1,264 @@
+//! View history, page loading and invalidation after catalog changes.
+use super::*;
+
+// Enough for the top-level views and a few recent details, at most 600 rows.
+const RECENT_VIEWS: usize = 6;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum View {
+    Songs(SongOrder),
+    Albums,
+    Artists,
+    Discography { id: String, name: String },
+    Artist { id: String, name: String },
+    Playlist { id: String, name: String },
+    Album { id: String, name: String },
+}
+impl View {
+    pub fn songs() -> Self {
+        Self::Songs(SongOrder::default())
+    }
+    pub fn album_grid(&self) -> bool {
+        matches!(self, Self::Albums | Self::Artist { .. })
+    }
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Songs(_) => "Songs",
+            Self::Albums => "Albums",
+            Self::Artists => "Artists",
+            Self::Artist { name, .. }
+            | Self::Discography { name, .. }
+            | Self::Playlist { name, .. } => name,
+            Self::Album { name, .. } => name,
+        }
+    }
+}
+
+impl<I> Model<I> {
+    pub(super) fn load(&self, start: usize) {
+        if self.pending.borrow_mut().insert(start) {
+            self.send(Request::Page(self.generation, self.view.clone(), start));
+        }
+    }
+    pub fn item(&self, i: usize) -> Option<&Item> {
+        if i >= self.total {
+            return None;
+        }
+        let start = match self.view {
+            View::Albums | View::Songs(_) | View::Playlist { .. } => i / PAGE * PAGE,
+            _ => 0,
+        };
+        if let Some(page) = self.pages.get(&start) {
+            return page.get(i - start);
+        }
+        self.load(start);
+        None
+    }
+    pub(super) fn go_back(&mut self) {
+        if let Some(view) = self.back.pop() {
+            self.forward.push(self.view.clone());
+            self.open(view)
+        }
+    }
+    pub(super) fn go_forward(&mut self) {
+        if let Some(view) = self.forward.pop() {
+            self.back.push(self.view.clone());
+            self.open(view)
+        }
+    }
+    pub(super) fn sort_albums(&mut self, order: AlbumOrder) {
+        self.dialog = None;
+        if self.prefs.album_order != order {
+            self.prefs.album_order = order;
+            self.save_preferences();
+            self.recent.retain(|(v, _)| *v != View::Albums);
+            self.show(View::Albums)
+        }
+    }
+    pub(super) fn sort_songs(&mut self, col: SongField) {
+        if let View::Songs(sort) = &self.view {
+            self.open(View::Songs(sort.select(col)))
+        }
+    }
+    pub(super) fn navigate(&mut self, view: View) {
+        if self.view == view {
+            return;
+        }
+        // Picking a different artist in the browser replaces its selection.
+        // Back leaves the browser instead of replaying every selection.
+        if matches!(self.view, View::Discography { .. }) {
+            if view == View::Artists {
+                return;
+            }
+            if matches!(view, View::Discography { .. }) {
+                self.open(view);
+                return;
+            }
+        }
+        self.back.push(self.view.clone());
+        self.forward.clear();
+        self.open(view);
+    }
+    fn open(&mut self, view: View) {
+        // Keep only small first pages. Move their rows instead of cloning tracks
+        // or retaining every page from a long scroll session.
+        if !self.loading
+            && let Some(rows) = self.pages.remove(&0)
+            && rows.len() <= PAGE
+        {
+            self.recent.push((
+                self.view.clone(),
+                Page {
+                    rows,
+                    total: self.total,
+                    releases: self.releases.drain().collect(),
+                    detail: self.detail.take(),
+                    metadata: std::mem::take(&mut self.metadata),
+                    playlist_art: std::mem::take(&mut self.playlist_art),
+                },
+            ));
+        }
+        self.show(view);
+        if self.recent.len() > RECENT_VIEWS {
+            self.recent.remove(0);
+        }
+    }
+    fn show(&mut self, view: View) {
+        self.releases.clear();
+        self.playlist_art.clear();
+        let view = if view == View::Artists {
+            self.artists.first().map(Item::discography).unwrap_or(view)
+        } else {
+            view
+        };
+        self.detail = None;
+        self.metadata.clear();
+        self.view = view;
+        self.generation += 1;
+        self.find_id += 1;
+        self.prefix.clear();
+        self.pending.get_mut().clear();
+        self.pages.clear();
+        self.selected = Selection::default();
+        self.pending_placement = None;
+        self.total = 0;
+        self.scroll = Some(0);
+        self.loading = true;
+        if let Some(i) = self.recent.iter().position(|(v, _)| v == &self.view) {
+            let (_, page) = self.recent.remove(i);
+            self.set_page(0, page);
+        } else {
+            self.load(0)
+        }
+    }
+    pub(super) fn rename_playlist(&mut self, old: String, new: String) {
+        for view in self
+            .back
+            .iter_mut()
+            .chain(&mut self.forward)
+            .chain([&mut self.view])
+        {
+            if let View::Playlist { id, .. } = view
+                && *id == old
+            {
+                id.clone_from(&new);
+            }
+        }
+    }
+    pub(super) fn update_playlists(
+        &mut self,
+        playlists: Arc<[Playlist]>,
+        edits: Vec<Change>,
+        catalog_changed: bool,
+    ) {
+        if catalog_changed {
+            self.recent.clear();
+        } else {
+            self.recent
+                .retain(|(v, _)| !matches!(v, View::Playlist { .. }));
+        }
+        // Renamed and removed playlists must also update browser-style history.
+        for history in [&mut self.back, &mut self.forward] {
+            history.retain_mut(|view| {
+                let View::Playlist { id, name } = view else {
+                    return true;
+                };
+                let Some(p) = playlists.iter().find(|p| p.id == *id) else {
+                    return false;
+                };
+                name.clone_from(&p.name);
+                true
+            });
+        }
+        let mut reload = catalog_changed;
+        let mut placement = None;
+        let mut view = self.view.clone();
+        if let View::Playlist { id, name } = &mut view {
+            let previous = self.entries.iter().find(|p| p.id == *id);
+            let current = playlists.iter().find(|p| p.id == *id);
+            reload |= previous != current;
+            if let Some(p) = current {
+                name.clone_from(&p.name);
+                if reload
+                    && !catalog_changed
+                    && let Some((expected, range)) = self.pending_placement.take()
+                    && p.songs == expected
+                {
+                    placement = Some((p.songs.len(), range));
+                }
+            } else {
+                view = View::songs();
+                reload = true;
+            }
+        }
+        self.entries = playlists;
+        if self.search.focused && !self.search.text.is_empty() {
+            self.send(Request::Search(self.search.text.clone()));
+        }
+        self.pending_changes = edits;
+        // The initial request is already in flight, with the restored sort order.
+        if reload && !(self.generation == 0 && self.pending.get_mut().contains(&0)) {
+            self.show(view);
+            if let Some((len, range)) = placement {
+                // Keep the viewport while the reordered pages arrive. A server
+                // refresh with a different order must invalidate this selection.
+                self.total = len;
+                self.scroll = None;
+                self.selected.select(range.start, false, false);
+                self.selected.select(range.end - 1, true, false);
+            }
+        }
+    }
+    pub(super) fn set_page(&mut self, start: usize, data: Page) {
+        self.pending.get_mut().remove(&start);
+        if start == 0 {
+            self.releases = data.releases.into_iter().collect();
+            self.playlist_art = data.playlist_art;
+            self.show_credits = !matches!(self.view, View::Album { .. })
+                || data
+                    .detail
+                    .as_ref()
+                    .is_none_or(|a| data.rows.iter().any(|song| song.artist != a.artist));
+            self.detail = data.detail;
+            self.metadata = data.metadata;
+            // Warm the first viewport even when the OS has suspended presentation.
+            for row in data.rows.iter().take(if self.view.album_grid() {
+                8
+            } else if matches!(self.view, View::Songs(_)) {
+                12
+            } else {
+                0
+            }) {
+                self.artwork(row, self.view.album_grid());
+            }
+        }
+        self.total = data.total;
+        self.loading = false;
+        self.pages.insert(start, data.rows);
+        if self.pages.len() > 30
+            && let Some(&far) = self.pages.keys().max_by_key(|i| i.abs_diff(start))
+        {
+            self.pages.remove(&far);
+        }
+    }
+}
