@@ -388,7 +388,7 @@ impl State {
         self.queue_keys = Arc::default();
         self.song_count = None;
         let artists = self.db.artists()?.into_iter().map(Item::portrait).collect();
-        self.refresh_playlists()?;
+        self.refresh_playlists(self.db.playlists()?.into())?;
         self.emit(Event::Library(
             self.playlists.clone(),
             artists,
@@ -396,18 +396,25 @@ impl State {
         ));
         Ok(())
     }
-    fn refresh_playlists(&mut self) -> Result<()> {
-        self.playlists = self.db.playlists()?.into();
+    fn refresh_playlists(&mut self, playlists: Arc<[Playlist]>) -> Result<()> {
+        self.playlists = playlists;
         self.layouts.clear();
         self.schedule_edits()
     }
     fn playlists(&mut self) -> Result<()> {
-        let previous = self.playlists.clone();
-        self.refresh_playlists()?;
-        if let Some(window) = &self.queue.window
-            && let SourceRef::Playlist(id) = &window.source
-            && previous.iter().find(|p| &p.id == id) != self.playlists.iter().find(|p| &p.id == id)
-        {
+        let playlists = self.db.playlists()?;
+        let changed = match self.queue.window.as_ref().map(|w| &w.source) {
+            Some(SourceRef::Playlist(id)) => {
+                self.playlists.iter().find(|p| &p.id == id)
+                    != playlists.iter().find(|p| &p.id == id)
+            }
+            _ => false,
+        };
+        if changed {
+            self.prepare_source_change()?;
+        }
+        self.refresh_playlists(playlists.into())?;
+        if changed {
             self.refresh_source(true)?;
             self.persist()?;
             self.transport()?;
@@ -427,6 +434,7 @@ impl State {
             return Ok(());
         }
         let client = self.client()?;
+        self.prepare_source_change()?;
         let mut writer = self.db.sync_connection()?;
         self.busy = true;
         self.sync_playlists()?;

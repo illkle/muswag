@@ -33,6 +33,12 @@ pub struct Queue {
     // past the current song, or to the front before playback starts.
     #[serde(skip)]
     items: Vec<Occurrence>,
+    // Before the first source change the seed is sufficient. After that,
+    // persist the original draws only up to the most recent refresh.
+    #[serde(skip)]
+    shuffle_prefix: Vec<String>,
+    #[serde(skip)]
+    prefix_changed: bool,
     cursor: usize,
     #[serde(skip)]
     dirty: bool,
@@ -56,6 +62,8 @@ pub struct SourceWindow {
     pub end: usize,
     #[serde(default)]
     pub last: Option<String>,
+    #[serde(default)]
+    pub next: Option<String>,
     pub has_more: bool,
     pub seed: Option<u64>,
     /// When shuffle was disabled after edits, keep the same set of unseen
@@ -87,6 +95,9 @@ impl crate::Library {
     pub fn load_queue(&self) -> anyhow::Result<Queue> {
         if let Some(mut queue) = self.load::<Option<Queue>>("queue_live")? {
             queue.items = self.load("queue_items")?;
+            if queue.window.as_ref().is_some_and(|w| w.seed.is_some()) {
+                queue.shuffle_prefix = self.load("queue_shuffle_prefix")?;
+            }
             anyhow::ensure!(queue.cursor <= queue.items.len(), "Invalid queue cursor");
             return Ok(queue);
         }
@@ -130,6 +141,8 @@ impl crate::Library {
             serial: old.serial,
             current: old.current,
             items,
+            shuffle_prefix: vec![],
+            prefix_changed: false,
             cursor: old.cursor,
             dirty: true,
             custom_order: false,
@@ -155,11 +168,15 @@ impl crate::Library {
                 [],
             )?;
         }
+        if queue.prefix_changed {
+            self.save("queue_shuffle_prefix", &queue.shuffle_prefix)?;
+        }
         self.save("queue_live", queue)?;
         self.save("position", &position)?;
         self.save("volume", &volume)?;
         tx.commit()?;
         queue.dirty = false;
+        queue.prefix_changed = false;
         Ok(())
     }
 }
@@ -287,6 +304,53 @@ impl Queue {
     pub fn needs_history(&self) -> bool {
         self.cursor <= 2 && self.window.as_ref().is_some_and(|w| w.start > 0)
     }
+    fn reset_shuffle_prefix(&mut self) {
+        self.prefix_changed |= !self.shuffle_prefix.is_empty();
+        self.shuffle_prefix.clear();
+    }
+    pub fn freeze_shuffle(&mut self, order: &[(usize, String)]) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        if window.seed.is_some() && self.shuffle_prefix.len() < window.end {
+            self.shuffle_prefix = order
+                .iter()
+                .take(window.end)
+                .map(|(_, id)| id.clone())
+                .collect();
+            self.prefix_changed = true;
+        }
+    }
+
+    /// Keep each loaded occurrence in its original position, even if the
+    /// queue was edited or history was trimmed. Duplicates consume one match.
+    pub fn reconcile_shuffle(&self, seed: u64, ids: &mut Vec<(usize, String)>) -> usize {
+        if self.window.as_ref().and_then(|w| w.seed) != Some(seed) || self.shuffle_prefix.is_empty()
+        {
+            return 0;
+        }
+        let mut prefix = self
+            .shuffle_prefix
+            .iter()
+            .cloned()
+            .map(|id| (usize::MAX, id))
+            .collect::<Vec<_>>();
+        let mut positions = std::collections::HashMap::<&str, Vec<usize>>::new();
+        for (i, id) in self.shuffle_prefix.iter().enumerate().rev() {
+            positions.entry(id).or_default().push(i);
+        }
+        ids.retain(|(rank, id)| {
+            if let Some(i) = positions.get_mut(id.as_str()).and_then(Vec::pop) {
+                prefix[i].0 = *rank;
+                false
+            } else {
+                true
+            }
+        });
+        prefix.append(ids);
+        *ids = prefix;
+        self.shuffle_prefix.len()
+    }
     pub fn extend(&mut self, ids: Vec<String>) {
         let start = self.items.len();
         self.append_page(ids);
@@ -347,6 +411,7 @@ impl Queue {
             .collect::<Vec<_>>();
         self.items.clear();
         self.window = None;
+        self.reset_shuffle_prefix();
         self.source_name.clear();
         self.custom_order = false;
         self.append_page(ids);
@@ -368,6 +433,7 @@ impl Queue {
     /// Rebuild an unedited source on shuffle, retaining the playing key
     /// and explicit inserts at their distances from the playhead.
     pub fn replace_order(&mut self, window: SourceWindow, ids: Vec<String>, gap: usize) {
+        self.reset_shuffle_prefix();
         let anchor = self.anchor().cloned();
         let added = self
             .items
@@ -432,6 +498,7 @@ impl Queue {
         *self = Self {
             serial: self.serial,
             dirty: true,
+            prefix_changed: true,
             ..Self::default()
         };
     }
