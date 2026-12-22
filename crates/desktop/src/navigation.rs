@@ -12,18 +12,18 @@ pub(super) struct History {
 #[derive(PartialEq)]
 struct PageKey {
     view: View,
-    order: Option<String>,
+    order: Option<AlbumOrder>,
 }
 enum Position {
     List(f32),
     Grid { first: usize, fraction: f32 },
 }
 impl History {
-    fn switch(&mut self, view: &View, order: &str, position: impl FnOnce(&View) -> Position) {
+    fn switch(&mut self, view: &View, order: AlbumOrder, position: impl FnOnce(&View) -> Position) {
         if self
             .active
             .as_ref()
-            .is_some_and(|p| &p.view == view && p.order.as_deref().is_none_or(|v| v == order))
+            .is_some_and(|p| &p.view == view && p.order.is_none_or(|v| v == order))
         {
             return;
         }
@@ -33,7 +33,7 @@ impl History {
         }
         let next = PageKey {
             view: view.clone(),
-            order: (*view == View::Albums).then(|| order.into()),
+            order: (*view == View::Albums).then_some(order),
         };
         if matches!(view, View::Songs(_)) {
             self.songs = Some(view.clone())
@@ -54,7 +54,7 @@ impl Music {
         let (cols, height) = self.grid.get();
         let y = self.offset.get().offset[1];
         self.history
-            .switch(&self.m.view, &self.m.prefs.album_order, |old| {
+            .switch(&self.m.view, self.m.prefs.album_order, |old| {
                 if old == &View::Albums {
                     let at = y / height;
                     Position::Grid {

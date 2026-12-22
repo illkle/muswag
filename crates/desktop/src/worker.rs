@@ -99,7 +99,7 @@ pub enum Request {
     AppendQueued(Vec<u64>, String),
     DuplicateQueued(Vec<u64>, QueueGap),
     InsertQueued(u64, Vec<u64>, usize),
-    AlbumSelection(String, Vec<Range<u32>>, Option<String>, QueueGap),
+    AlbumSelection(AlbumOrder, Vec<Range<u32>>, Option<String>, QueueGap),
     Preferences(Preferences),
     AutoSync,
     LoginChecked(Result<Client>),
@@ -107,7 +107,7 @@ pub enum Request {
     PrepareSearch,
     Searched(u64, String, Arc<[Playlist]>, Result<Vec<Hit>>),
     Search(String),
-    Find(u64, String, String),
+    Find(u64, SongOrder, String),
     Selection(View, Vec<Range<u32>>, Option<String>, QueueGap),
     Control(Control),
     Login(Credentials),
@@ -115,7 +115,7 @@ pub enum Request {
     Sync,
     Change(Change),
     CreateQueued(Playlist, Vec<u64>),
-    CreateSelected(Playlist, View, Vec<Range<u32>>, String),
+    CreateSelected(Playlist, View, Vec<Range<u32>>, AlbumOrder),
     Order(Change, playlists::Operation),
     SyncLogout,
     DiscardLogout(Vec<Change>),
@@ -544,7 +544,7 @@ impl State {
             Request::AlbumSelection(order, ranges, playlist, before) => {
                 let mut ids = Vec::new();
                 for range in ranges {
-                    let albums = self.db.albums(&order, range.start as usize, range.len())?.0;
+                    let albums = self.db.albums(order, range.start as usize, range.len())?.0;
                     for album in albums {
                         ids.extend(self.db.album_song_ids(&album.id)?);
                     }
@@ -669,7 +669,7 @@ impl State {
                         for range in ranges {
                             for album in self
                                 .db
-                                .albums(&album_order, range.start as usize, range.len())?
+                                .albums(album_order, range.start as usize, range.len())?
                                 .0
                             {
                                 songs.extend(self.db.album_song_ids(&album.id)?);
@@ -677,7 +677,7 @@ impl State {
                         }
                         songs
                     }
-                    View::Songs(sort) => self.db.song_ids(SongOrder::parse(&sort), ranges)?,
+                    View::Songs(sort) => self.db.song_ids(sort, ranges)?,
                     View::Playlist { id, .. } => self.playlist_ids(&id, ranges)?,
                     View::Artist { id, .. } => self.artist_selection(&id, ranges)?,
                     _ => {
@@ -719,10 +719,9 @@ impl State {
                     self.emit(Event::Results(q, result?))
                 }
             }
-            Request::Find(g, sort, text) => self.emit(Event::Jump(
-                g,
-                self.db.song_position(SongOrder::parse(&sort), &text)? as usize,
-            )),
+            Request::Find(g, sort, text) => {
+                self.emit(Event::Jump(g, self.db.song_position(sort, &text)? as usize))
+            }
             Request::Page(g, v, start) => {
                 let page = self.page(&v, start)?;
                 self.emit(Event::Page(g, start, Box::new(page)));
@@ -769,7 +768,7 @@ impl State {
             }
             Request::Selection(view, ranges, playlist, before) => {
                 let ids = match view {
-                    View::Songs(sort) => self.db.song_ids(SongOrder::parse(&sort), ranges)?,
+                    View::Songs(sort) => self.db.song_ids(sort, ranges)?,
                     View::Playlist { id, .. } => self.playlist_ids(&id, ranges)?,
                     View::Artist { id, .. } => self.artist_selection(&id, ranges)?,
                     _ => bail!("Unsupported selection"),
@@ -856,7 +855,7 @@ impl State {
                 let songs = self
                     .db
                     .song_page(
-                        SongOrder::parse(sort),
+                        *sort,
                         FromSong::Offset(start as u32),
                         PAGE as u32,
                         self.song_count.is_none(),
@@ -867,7 +866,7 @@ impl State {
                 songs.songs
             }
             View::Albums => {
-                let (albums, total) = self.db.albums(&self.prefs.album_order, start, PAGE)?;
+                let (albums, total) = self.db.albums(self.prefs.album_order, start, PAGE)?;
                 page.total = total;
                 albums
             }

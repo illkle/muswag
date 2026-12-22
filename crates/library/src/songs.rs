@@ -11,20 +11,49 @@ pub(super) fn song(row: &Row<'_>) -> Result<Record> {
         .map_err(|e| Error::FromSqlConversionFailure(1, Type::Text, Box::new(e)))
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SongField {
+    #[default]
     Title,
     Artist,
     Album,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "String", into = "&'static str")]
 pub struct SongOrder {
     pub field: SongField,
     pub descending: bool,
 }
 
+// Source windows in saved queues use a single string for field and direction.
+impl From<String> for SongOrder {
+    fn from(value: String) -> Self {
+        Self::parse(&value)
+    }
+}
+
+impl From<SongOrder> for &'static str {
+    fn from(order: SongOrder) -> Self {
+        match (order.field, order.descending) {
+            (SongField::Title, false) => "title",
+            (SongField::Title, true) => "title-desc",
+            (SongField::Artist, false) => "artist",
+            (SongField::Artist, true) => "artist-desc",
+            (SongField::Album, false) => "album",
+            (SongField::Album, true) => "album-desc",
+        }
+    }
+}
+
 impl SongOrder {
+    pub fn select(self, field: SongField) -> Self {
+        Self {
+            field,
+            descending: self.field == field && !self.descending,
+        }
+    }
+
     pub fn parse(sort: &str) -> Self {
         let field = match sort.trim_end_matches("-desc") {
             "artist" => SongField::Artist,
@@ -236,6 +265,26 @@ mod tests {
 
     fn ids(page: SongPage) -> Vec<String> {
         page.songs.into_iter().map(|s| s.id).collect()
+    }
+
+    #[test]
+    fn saved_song_sources_round_trip_without_changing_queue_format() {
+        use crate::SourceRef;
+        for (name, field, descending) in [
+            ("title", SongField::Title, false),
+            ("title-desc", SongField::Title, true),
+            ("artist", SongField::Artist, false),
+            ("artist-desc", SongField::Artist, true),
+            ("album", SongField::Album, false),
+            ("album-desc", SongField::Album, true),
+        ] {
+            let saved = serde_json::json!({"Songs":name});
+            let source: SourceRef = serde_json::from_value(saved.clone()).unwrap();
+            assert!(
+                matches!(source, SourceRef::Songs(order) if order == SongOrder { field, descending })
+            );
+            assert_eq!(serde_json::to_value(source).unwrap(), saved);
+        }
     }
 
     #[test]

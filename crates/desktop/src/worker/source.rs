@@ -12,7 +12,7 @@ impl State {
     fn source_ids(&mut self, source: &SourceRef, range: Range<usize>) -> Result<Vec<String>> {
         match source {
             SourceRef::Songs(sort) => Ok(self.db.song_ids(
-                SongOrder::parse(sort),
+                *sort,
                 std::iter::once(range.start as u32..range.end as u32).collect(),
             )?),
             SourceRef::Playlist(id) => {
@@ -68,7 +68,7 @@ impl State {
 
     pub(super) fn start_source(&mut self, view: View, index: Option<usize>) -> Result<()> {
         let (source, index) = match &view {
-            View::Songs(sort) => (SourceRef::Songs(sort.clone()), index),
+            View::Songs(sort) => (SourceRef::Songs(*sort), index),
             View::Playlist { id, .. } => (
                 SourceRef::Playlist(id.clone()),
                 self.playlist_start(id, index)?,
@@ -149,7 +149,7 @@ impl State {
                 .min_by_key(|i| i.abs_diff(index)));
         }
         match &window.source {
-            SourceRef::Songs(sort) => Ok(self.db.song_offset(SongOrder::parse(sort), id)?),
+            SourceRef::Songs(sort) => Ok(self.db.song_offset(*sort, id)?),
             SourceRef::Playlist(playlist) => {
                 Ok(self.playlist_layout(playlist)?.and_then(|(p, layout)| {
                     layout

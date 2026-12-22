@@ -6,7 +6,7 @@ mod search;
 mod worker;
 
 pub use image::RgbaImage;
-pub use muswag_library::QueueGap;
+pub use muswag_library::{AlbumOrder, QueueGap, SongField, SongOrder};
 pub use search::Search;
 pub use worker::Event;
 use worker::{Page, Request, Worker};
@@ -43,7 +43,7 @@ pub struct Preferences {
     pub audio_cache_mb: u32,
     pub interval: u64,
     pub queue_open: bool,
-    pub album_order: String,
+    pub album_order: AlbumOrder,
     pub tile_size: usize,
     pub setup_done: bool,
 }
@@ -58,7 +58,7 @@ impl Default for Preferences {
             interval: 10080,
             tile_size: 1,
             queue_open: false,
-            album_order: "year-desc".into(),
+            album_order: AlbumOrder::default(),
             setup_done: false,
         }
     }
@@ -69,7 +69,7 @@ pub use layout::*;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
-    Songs(String),
+    Songs(SongOrder),
     Albums,
     Artists,
     Discography { id: String, name: String },
@@ -79,7 +79,7 @@ pub enum View {
 }
 impl View {
     pub fn songs() -> Self {
-        Self::Songs("title".into())
+        Self::Songs(SongOrder::default())
     }
     pub fn album_grid(&self) -> bool {
         matches!(self, Self::Albums | Self::Artist { .. })
@@ -202,9 +202,9 @@ pub enum Action {
     Open(View),
     FocusSearch,
     ClearSearch,
-    Sort(&'static str),
+    Sort(SongField),
     AlbumMenu,
-    AlbumOrder(&'static str),
+    AlbumOrder(AlbumOrder),
     TileSize(usize),
     Back,
     Forward,
@@ -1118,7 +1118,7 @@ impl<I> Model<I> {
             Action::AlbumOrder(order) => {
                 self.dialog = None;
                 if self.prefs.album_order != order {
-                    self.prefs.album_order = order.into();
+                    self.prefs.album_order = order;
                     self.save_preferences();
                     self.recent.retain(|(v, _)| *v != View::Albums);
                     self.show(View::Albums)
@@ -1132,11 +1132,7 @@ impl<I> Model<I> {
             }
             Action::Sort(col) => {
                 if let View::Songs(sort) = &self.view {
-                    self.open(View::Songs(if sort == col {
-                        format!("{col}-desc")
-                    } else {
-                        col.into()
-                    }))
+                    self.open(View::Songs(sort.select(col)))
                 }
             }
             Action::Select(i, shift, toggle) => {
@@ -1248,7 +1244,7 @@ impl<I> Model<I> {
         }
         if self.view == View::Albums {
             self.send(Request::AlbumSelection(
-                self.prefs.album_order.clone(),
+                self.prefs.album_order,
                 self.selected.ranges(),
                 playlist,
                 before,
@@ -1372,7 +1368,7 @@ impl<I> Model<I> {
                     self.find_id += 1;
                     let _ = self.worker.requests.try_send(Request::Find(
                         self.find_id,
-                        sort.clone(),
+                        *sort,
                         self.prefix.clone(),
                     ));
                 }
@@ -1394,6 +1390,57 @@ mod tests {
         model.view = View::songs();
         (model, requests)
     }
+    #[test]
+    fn album_preferences_preserve_saved_names_and_default() {
+        for (name, order) in [
+            ("year", AlbumOrder::Year),
+            ("year-desc", AlbumOrder::YearDesc),
+            ("artist", AlbumOrder::Artist),
+            ("artist-desc", AlbumOrder::ArtistDesc),
+            ("added", AlbumOrder::Added),
+        ] {
+            let prefs: Preferences =
+                serde_json::from_value(serde_json::json!({"album_order":name})).unwrap();
+            assert_eq!(prefs.album_order, order);
+            assert_eq!(serde_json::to_value(prefs).unwrap()["album_order"], name);
+        }
+        let prefs: Preferences =
+            serde_json::from_str(r#"{"album_order":"unknown","zoom_steps":2}"#).unwrap();
+        assert_eq!(prefs.album_order, AlbumOrder::YearDesc);
+        assert_eq!(prefs.zoom_steps, 2);
+        assert_eq!(Preferences::default().album_order, AlbumOrder::YearDesc);
+    }
+
+    #[test]
+    fn song_headers_toggle_direction_and_find_uses_the_visible_order() {
+        let (mut m, requests) = model();
+        for (field, descending) in [
+            (SongField::Title, true),
+            (SongField::Artist, false),
+            (SongField::Artist, true),
+            (SongField::Artist, false),
+        ] {
+            m.act(Action::Sort(field));
+            let expected = SongOrder { field, descending };
+            assert_eq!(m.view, View::Songs(expected));
+            assert_eq!(
+                m.sort_icon(field),
+                Some(if descending {
+                    Icon::CaretDown
+                } else {
+                    Icon::CaretUp
+                })
+            );
+            assert!(
+                matches!(requests.try_recv(), Ok(Request::Page(_, View::Songs(order), 0)) if order == expected)
+            );
+            assert!(m.key("x", false, false));
+            assert!(
+                matches!(requests.try_recv(), Ok(Request::Find(_, order, text)) if order == expected && text == "x")
+            );
+        }
+    }
+
     #[test]
     fn approaching_queue_end_requests_only_one_page_per_order() {
         let (mut m, requests) = model();

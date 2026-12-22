@@ -30,22 +30,26 @@ impl<I> Model<I> {
             ),
         ]
     }
-    pub fn sort_icon(&self, field: &str) -> Option<Icon> {
+    pub fn sort_icon(&self, field: SongField) -> Option<Icon> {
         match &self.view {
-            View::Songs(sort) if sort == field => Some(CaretUp),
-            View::Songs(sort) if sort.strip_suffix("-desc") == Some(field) => Some(CaretDown),
+            View::Songs(sort) if sort.field == field => {
+                Some(if sort.descending { CaretDown } else { CaretUp })
+            }
             _ => None,
         }
     }
     pub fn album_control(&self) -> (&'static str, Icon) {
-        let order = self.prefs.album_order.as_str();
+        let order = self.prefs.album_order;
         (
             match order {
-                "added" => "Recently added",
-                "artist" | "artist-desc" => "Artist",
-                _ => "Year",
+                AlbumOrder::Added => "Recently added",
+                AlbumOrder::Artist | AlbumOrder::ArtistDesc => "Artist",
+                AlbumOrder::Year | AlbumOrder::YearDesc => "Year",
             },
-            if order.ends_with("-desc") || order == "added" {
+            if matches!(
+                order,
+                AlbumOrder::YearDesc | AlbumOrder::ArtistDesc | AlbumOrder::Added
+            ) {
                 ArrowDown
             } else {
                 ArrowUp

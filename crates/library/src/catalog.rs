@@ -204,6 +204,47 @@ const OWN_ALBUMS: &str = "own(id) AS (
     WHERE instr(a.data,json_quote(?1)) > 0 AND c.value=?1
 )";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", from = "String")]
+pub enum AlbumOrder {
+    Year,
+    #[default]
+    YearDesc,
+    Artist,
+    ArtistDesc,
+    Added,
+}
+
+impl From<&str> for AlbumOrder {
+    fn from(value: &str) -> Self {
+        match value {
+            "year" => Self::Year,
+            "artist" => Self::Artist,
+            "artist-desc" => Self::ArtistDesc,
+            "added" => Self::Added,
+            _ => Self::YearDesc,
+        }
+    }
+}
+
+impl From<String> for AlbumOrder {
+    fn from(value: String) -> Self {
+        Self::from(value.as_str())
+    }
+}
+
+impl AlbumOrder {
+    pub fn reversed(self) -> Self {
+        match self {
+            Self::Year => Self::YearDesc,
+            Self::YearDesc => Self::Year,
+            Self::Artist => Self::ArtistDesc,
+            Self::ArtistDesc => Self::Artist,
+            Self::Added => Self::Added,
+        }
+    }
+}
+
 impl Library {
     pub fn replace_playlists(&mut self, remote: &[Playlist]) -> Result<()> {
         let tx = self.db.transaction()?;
@@ -211,13 +252,18 @@ impl Library {
         tx.commit()?;
         Ok(())
     }
-    pub fn albums(&self, order: &str, offset: usize, limit: usize) -> Result<(Vec<Record>, usize)> {
-        let sort = match order {
-            "year" => "released='',released",
-            "artist" => "sort_artist,released DESC",
-            "artist-desc" => "sort_artist DESC,released DESC",
-            "added" => "added DESC",
-            _ => "released DESC",
+    pub fn albums(
+        &self,
+        order: impl Into<AlbumOrder>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<Record>, usize)> {
+        let sort = match order.into() {
+            AlbumOrder::Year => "released='',released",
+            AlbumOrder::Artist => "sort_artist,released DESC",
+            AlbumOrder::ArtistDesc => "sort_artist DESC,released DESC",
+            AlbumOrder::Added => "added DESC",
+            AlbumOrder::YearDesc => "released DESC",
         };
         let items = read(
             &self.db,
@@ -368,6 +414,43 @@ mod tests {
     use super::*;
     use crate::Snapshot;
     use serde_json::json;
+
+    #[test]
+    fn album_orders_keep_release_ties_and_missing_dates() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut db = Library::open(root.path(), None)?;
+        let albums = [
+            ("a", "Z", "2020", "3"),
+            ("b", "A", "2023", "1"),
+            ("c", "Z", "2022", "2"),
+            ("d", "B", "", "4"),
+        ]
+        .map(|(id, artist, release, added)| Record {
+            id: id.into(),
+            artist: artist.into(),
+            release: release.into(),
+            added: added.into(),
+            ..Default::default()
+        })
+        .to_vec();
+        db.replace(&Snapshot {
+            albums,
+            ..Default::default()
+        })?;
+        for (order, expected) in [
+            (AlbumOrder::Year, "acbd"),
+            (AlbumOrder::YearDesc, "bcad"),
+            (AlbumOrder::Artist, "bdca"),
+            (AlbumOrder::ArtistDesc, "cadb"),
+            (AlbumOrder::Added, "dacb"),
+        ] {
+            let (rows, total) = db.albums(order, 0, 4)?;
+            assert_eq!(total, 4);
+            assert_eq!(rows.into_iter().map(|r| r.id).collect::<String>(), expected);
+            assert_eq!(order.reversed().reversed(), order);
+        }
+        Ok(())
+    }
 
     #[test]
     fn album_links_follow_exact_display_names_while_songs_keep_guests() -> Result<()> {

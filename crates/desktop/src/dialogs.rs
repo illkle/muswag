@@ -268,7 +268,7 @@ impl<I> Model<I> {
                                 p,
                                 self.view.clone(),
                                 ranges.clone(),
-                                self.prefs.album_order.clone(),
+                                self.prefs.album_order,
                             ));
                         }
                         Some(Seed::Queued(keys)) => {

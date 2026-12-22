@@ -32,20 +32,16 @@ impl Music {
         let mut menu = popup("panel-AlbumMenu", 228.)
             .absolute(NAV + 8., TOP)
             .child(weight("Sort by", 12., DIM, 500.).px(8.).py(4.));
-        for (key, name) in [
-            ("year", "Year"),
-            ("artist", "Artist"),
-            ("added", "Recently added"),
+        for (key, name, base) in [
+            ("year", "Year", AlbumOrder::Year),
+            ("artist", "Artist", AlbumOrder::Artist),
+            ("added", "Recently added", AlbumOrder::Added),
         ] {
-            let on = prefs.album_order.trim_end_matches("-desc") == key;
-            let order = if on && key != "added" && prefs.album_order == key {
-                if key == "year" {
-                    "year-desc"
-                } else {
-                    "artist-desc"
-                }
+            let on = prefs.album_order == base || prefs.album_order == base.reversed();
+            let order = if prefs.album_order == base {
+                base.reversed()
             } else {
-                key
+                base
             };
             menu = menu.child(
                 click(key, A::AlbumOrder(order))

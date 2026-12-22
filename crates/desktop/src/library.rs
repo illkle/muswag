@@ -402,9 +402,14 @@ impl Music {
             }
             bar = bar.child(buttons)
         }
-        let sort = |field: &'static str, t: &'static str| {
+        let sort = |field: SongField| {
+            let (key, t) = match field {
+                SongField::Title => ("title", "Title"),
+                SongField::Artist => ("artist", "Artist"),
+                SongField::Album => ("album", "Album"),
+            };
             let active = m.sort_icon(field).is_some();
-            click(field, A::Sort(field)).child(label(t, 12., if active { INK } else { DIM }))
+            click(key, A::Sort(field)).child(label(t, 12., if active { INK } else { DIM }))
         };
         let mut headers = line()
             .gap(12.)
@@ -419,16 +424,19 @@ impl Music {
         } else {
             let mut title = line()
                 .w(l.title)
-                .child(sort("title", "Title"))
+                .child(sort(SongField::Title))
                 .child(el().w(8.));
             if matches!(m.view, View::Songs(_)) {
-                title = title.child(sort("artist", "Artist"))
+                title = title.child(sort(SongField::Artist))
             }
-            let mut album = line().w(l.album).child(sort("album", "Album"));
-            if let Some(i) = m.sort_icon("title").or(m.sort_icon("artist")) {
+            let mut album = line().w(l.album).child(sort(SongField::Album));
+            if let Some(i) = m
+                .sort_icon(SongField::Title)
+                .or(m.sort_icon(SongField::Artist))
+            {
                 title = title.child(self.icon(i, INK))
             }
-            if let Some(i) = m.sort_icon("album") {
+            if let Some(i) = m.sort_icon(SongField::Album) {
                 album = album.child(self.icon(i, INK))
             }
             headers = headers.child(el().w(40.)).child(title).child(album);

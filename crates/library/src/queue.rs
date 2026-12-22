@@ -44,7 +44,7 @@ pub struct Queue {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum SourceRef {
-    Songs(String),
+    Songs(crate::SongOrder),
     Playlist(String),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]

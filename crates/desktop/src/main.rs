@@ -425,7 +425,7 @@ impl Music {
         if m.view == View::Albums {
             let (order, icon) = m.album_control();
             let compact = (l.main - l.search) / 2. < 176.;
-            let split = !compact && m.prefs.album_order != "added";
+            let split = !compact && m.prefs.album_order != AlbumOrder::Added;
             let mut button = click("order", A::AlbumMenu)
                 .corners(if split { [10., 0., 0., 10.] } else { [10.; 4] })
                 .h(32.)
@@ -445,12 +445,7 @@ impl Music {
                 .border(1., rgb(BORDER))
                 .child(button);
             if split {
-                let reverse = match m.prefs.album_order.as_str() {
-                    "year-desc" => "year",
-                    "artist" => "artist-desc",
-                    "artist-desc" => "artist",
-                    _ => "year-desc",
-                };
+                let reverse = m.prefs.album_order.reversed();
                 controls = controls.child(el().size(1., 32.).fill(rgb(TRACK))).child(
                     click("reverse", A::AlbumOrder(reverse))
                         .label("Reverse sort order")
