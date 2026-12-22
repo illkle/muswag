@@ -19,6 +19,7 @@ pub enum Action {
     Volume(f64),
     ReloadPlaylists,
     SyncLibrary,
+    ClearCovers,
     Settings,
     PlaybackSettings,
     SyncSettings,
@@ -97,6 +98,7 @@ impl<I> Model<I> {
                 self.dialog = None;
             }
             Action::ReloadPlaylists => self.send(Request::RefreshPlaylists),
+            Action::ClearCovers => self.send(Request::ClearCovers(self.session)),
             Action::SyncLibrary => self.send(Request::Sync),
             Action::Shuffle => self.control(Control::Shuffle(!self.shuffle)),
             Action::ShuffleSource => self.control(Control::Start(self.view.clone(), None)),

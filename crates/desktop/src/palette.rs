@@ -7,7 +7,7 @@ use material_colors::{
     quantize::{Quantizer, QuantizerCelebi},
     score::Score,
 };
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 
 /// Ranked sRGB colours, packed as 0xRRGGBB. Keep the Material result
 /// available separately from the brighter accents used on UI surfaces.
@@ -82,13 +82,23 @@ fn extract(width: u32, height: u32, bytes: &[u8]) -> Palette {
 #[derive(Default)]
 pub(super) struct Palettes {
     ready: VecDeque<(Art, Palette)>,
-    pending: HashSet<Art>,
+    pending: HashMap<Art, bool>,
     jobs: Option<async_channel::Sender<(Art, Pixels)>>,
 }
 
 impl Palettes {
+    pub(super) fn invalidate(&mut self, key: &Art) {
+        let key = key.thumbnail();
+        self.ready.retain(|(k, _)| *k != key);
+        if let Some(valid) = self.pending.get_mut(&key) {
+            *valid = false;
+        }
+    }
+
     fn insert(&mut self, key: Art, colors: Palette) {
-        self.pending.remove(&key);
+        if self.pending.remove(&key) != Some(true) {
+            return;
+        }
         self.ready.push_front((key, colors));
         self.ready.truncate(64);
     }
@@ -120,14 +130,14 @@ impl Music {
         if let Some((_, colors)) = palettes.ready.iter().find(|(k, _)| *k == key) {
             return *colors;
         }
-        if !palettes.pending.contains(&key)
+        if !palettes.pending.contains_key(&key)
             && let Some(image) = self.m.artwork(item, false)
         {
             let jobs = palettes
                 .jobs
                 .get_or_insert_with(|| Palettes::worker(self.handle.clone()));
             if jobs.try_send((key.clone(), image.clone())).is_ok() {
-                palettes.pending.insert(key);
+                palettes.pending.insert(key, true);
             }
         }
         NEUTRAL

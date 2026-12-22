@@ -53,6 +53,15 @@ impl Music {
                 )
                 .child(label("Enter 0 to turn off automatic sync.", 12., DIM)),
         );
+        panel = panel.child(divider()).child(setting(
+            "Cover cache",
+            if m.covers_cleared {
+                "Cache cleared"
+            } else {
+                "512 MB · Refresh after 7 days"
+            },
+            button("clear-covers", "Clear cache", A::ClearCovers, false),
+        ));
         if !m.pending_changes.is_empty() {
             let mut pending = col()
                 .key("pending-list")

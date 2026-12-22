@@ -553,3 +553,36 @@ fn new_session_releases_images_and_ignores_late_artwork() {
     });
     assert!(m.art.is_empty());
 }
+
+#[test]
+fn expired_art_survives_refresh_failure_and_clear_rejects_late_downloads() {
+    let (mut m, requests) = model();
+    let item = Item {
+        cover: "image".into(),
+        ..Default::default()
+    };
+    m.begin_frame(drop);
+    let key = m.art_key(&item, false).unwrap();
+    assert!(m.artwork(&item, false).is_none());
+    assert!(matches!(requests.try_recv(), Ok(Request::Art(..))));
+    m.update(
+        Event::CachedImage(key.clone(), RgbaImage::default(), Duration::ZERO),
+        |_| (),
+    );
+    assert!(m.artwork(&item, false).is_some());
+    assert!(requests.is_empty());
+    m.update(Event::Image(key.clone(), None), |_| ());
+    assert!(m.artwork(&item, false).is_some());
+    assert!(requests.is_empty());
+    m.act(Action::ClearCovers);
+    assert!(matches!(requests.try_recv(),Ok(Request::ClearCovers(s)) if s==key.session));
+    assert_eq!(
+        m.update(Event::CoversCleared(key.session, true), |_| ())
+            .len(),
+        1
+    );
+    m.update(Event::Image(key, Some(RgbaImage::default())), |_| {
+        panic!("late image")
+    });
+    assert!(m.art.is_empty());
+}

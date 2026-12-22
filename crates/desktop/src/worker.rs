@@ -131,7 +131,7 @@ struct State {
     db: Library,
     events: Sender<Event>,
     tx: Sender<Request>,
-    images: Sender<covers::Job>,
+    images: Sender<covers::Command>,
     client: Option<Client>,
     queue: Queue,
     shuffled_source: Option<Vec<(usize, String)>>,
@@ -169,7 +169,7 @@ impl State {
         db: Library,
         events: Sender<Event>,
         tx: Sender<Request>,
-        images: Sender<covers::Job>,
+        images: Sender<covers::Command>,
     ) -> Self {
         Self {
             search: Default::default(),
@@ -261,14 +261,19 @@ impl State {
                 self.create_selected(playlist, view, ranges, order)?
             }
 
+            Request::ClearCovers(session) => {
+                self.images
+                    .try_send(covers::Command::Clear(session))
+                    .map_err(|_| anyhow::anyhow!("Artwork cache is unavailable"))?;
+            }
             Request::Art(a, priority) => {
                 if self.client.as_ref().is_none_or(|client| {
                     self.images
-                        .try_send(covers::Job {
+                        .try_send(covers::Command::Load(covers::Job {
                             client: client.clone(),
                             art: a.clone(),
                             priority,
-                        })
+                        }))
                         .is_err()
                 }) {
                     self.emit(Event::Image(a, None))

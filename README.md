@@ -46,6 +46,8 @@ The playing row shows a soft gradient with three slowly orbiting areas of colour
 
 During buffering, a highlight circles the dots and the gradient moves without reacting to audio. The brighter part fills from left to right with the fraction downloaded when the length is known. When playback stalls, mpv reports the buffer fill needed to resume. If neither source has a measurement, only the dim background moves until the audio starts. The full sweep takes at least 300 ms, even on cache hits, without delaying playback.
 
+The artwork cache stores full covers and thumbnails together under a 512 MB limit per profile. It removes the least recently used covers first. When you view a cover after seven days, muswag shows the cached copy while it checks for a replacement. If the server is offline, the cached copy stays available. To remove all cached covers in this profile, open **Library sync → Cover cache → Clear cache**. Visible artwork downloads again on demand.
+
 The shared artwork cache supplies cover pixels for Material Color Utilities’ Celebi quantizer and Score ranking. A background worker keeps the ranked colours and tonal accents in memory by server session and cover ID. Missing, loading and monochrome covers use neutral greys.
 
 An mpv audio filter measures twelve frequency bands during playback, including Opus and cached recordings. The filter also works with disk caching disabled. The visualizer keeps running when another window has focus. Muswag removes the filter when Rune reports the window as hidden or fully covered, the playing row scrolls away, playback pauses or stalls, or reduced motion is enabled. Builds of mpv without the required filters retain the idle animation. Reduced motion uses a static ring of dots. No analysis data is saved.

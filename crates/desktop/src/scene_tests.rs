@@ -936,7 +936,23 @@ fn cover_palette_follows_artwork_across_tracks_and_sessions() {
         id: "three".into(),
         ..track.clone()
     };
-    assert_eq!(rt.state.palette(&shared), rt.state.palette(&track));
+    let previous = rt.state.palette(&track);
+    assert_eq!(rt.state.palette(&shared), previous);
+    // Refreshing the same cover ID must invalidate the old palette.
+    let key = rt.state.m.art_key(&shared, false).unwrap();
+    let image = RgbaImage::from_pixel(32, 32, image::Rgba([22, 90, 225, 255]));
+    rt.update(|s, tx| s.events(vec![Event::Image(key, Some(image))], tx));
+    assert_eq!(rt.state.palette(&track), palette::NEUTRAL);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while rt.state.palette(&track) == palette::NEUTRAL {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "refreshed palette timed out"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        draw(&mut rt);
+    }
+    assert_ne!(rt.state.palette(&shared), previous);
     rt.update(|s, tx| s.events(vec![Event::Session("server".into(), "user".into())], tx));
     assert_eq!(rt.state.palette(&track), palette::NEUTRAL);
 }

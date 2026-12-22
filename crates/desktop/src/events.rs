@@ -90,19 +90,31 @@ impl<I> Model<I> {
             Event::Skipped(key) if key.session == self.session => {
                 self.waiting.get_mut().remove(&key.id);
             }
+            Event::CoversCleared(session, success) if session == self.session => {
+                self.covers_cleared = success;
+                if !success {
+                    self.error = "Some cached covers could not be removed.".into();
+                }
+                return self.reset_art();
+            }
+            Event::CachedImage(key, img, remaining) if key.session == self.session => {
+                if !remaining.is_zero() {
+                    self.waiting.get_mut().remove(&key.id);
+                }
+                removed.extend(self.cache_image(key, make(img), remaining));
+            }
             Event::Image(key, img) if key.session == self.session => {
                 self.waiting.get_mut().remove(&key.id);
                 if let Some(img) = img {
-                    self.failed.remove(&key.id);
-                    if let Some(old) = self.art.insert(
-                        key,
-                        covers::Cached {
-                            image: make(img),
-                            last_seen: self.frame.into(),
-                        },
-                    ) {
+                    // A fresh download replaces both sizes, even if the
+                    // server reused the cover ID.
+                    if let Some(old) = self.art.remove(&Art {
+                        large: !key.large,
+                        ..key.clone()
+                    }) {
                         removed.push(old.image);
                     }
+                    removed.extend(self.cache_image(key, make(img), covers::LIFETIME));
                 } else {
                     self.failed.insert(key.id, Instant::now());
                 }
@@ -122,9 +134,34 @@ impl<I> Model<I> {
             | Event::Page(..)
             | Event::Jump(..)
             | Event::Skipped(_)
+            | Event::CachedImage(..)
+            | Event::CoversCleared(..)
             | Event::Image(..) => (),
         }
         removed
+    }
+
+    fn cache_image(&mut self, key: Art, image: I, remaining: Duration) -> Option<I> {
+        self.failed.remove(&key.id);
+        self.art
+            .insert(
+                key,
+                covers::Cached {
+                    image,
+                    expires: Instant::now() + remaining,
+                    last_seen: self.frame.into(),
+                },
+            )
+            .map(|old| old.image)
+    }
+
+    fn reset_art(&mut self) -> Vec<I> {
+        self.session += 1;
+        self.failed.clear();
+        for (_, priority) in self.waiting.get_mut().drain() {
+            priority.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.art.drain().map(|(_, i)| i.image).collect()
     }
 
     fn start_session(&mut self, url: String, user: String) -> Vec<I> {
@@ -132,12 +169,9 @@ impl<I> Model<I> {
         self.unplayable.clear();
         self.playlist_issues.clear();
         self.logging_out = false;
-        self.session += 1;
+        self.covers_cleared = false;
         self.recent.clear();
         self.pages.clear();
-        for (_, priority) in self.waiting.get_mut().drain() {
-            priority.store(0, std::sync::atomic::Ordering::Relaxed);
-        }
         self.online = true;
         self.error.clear();
         self.progress.clear();
@@ -176,8 +210,6 @@ impl<I> Model<I> {
         self.forward.clear();
         self.search = Search::default();
         self.album_art.clear();
-        self.failed.clear();
-
-        self.art.drain().map(|(_, i)| i.image).collect()
+        self.reset_art()
     }
 }

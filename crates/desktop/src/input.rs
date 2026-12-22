@@ -33,6 +33,9 @@ impl Music {
             {
                 tx.scroll_to_instant("matches", 0., 0.);
             }
+            if let Event::Image(key, Some(_)) = &event {
+                self.palettes.get_mut().invalidate(key);
+            }
             let waiting = self.m.buffering || self.m.recovering;
             self.m.update(event, make);
             started_buffering |= !waiting && (self.m.buffering || self.m.recovering);

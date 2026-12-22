@@ -87,6 +87,7 @@ impl<I> Model<I> {
                 self.form = Form::default();
                 self.dialog = Some(match a {
                     A::SyncSettings => {
+                        self.covers_cleared = false;
                         let minutes = self.prefs.interval;
                         let unit = SYNC_UNITS
                             .iter()

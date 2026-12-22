@@ -84,7 +84,17 @@ pub struct Art {
     large: bool,
 }
 
+impl Art {
+    pub fn thumbnail(&self) -> Self {
+        Self {
+            large: false,
+            ..self.clone()
+        }
+    }
+}
+
 pub struct Model<I> {
+    pub covers_cleared: bool,
     worker: Worker,
     pub view: View,
     pub search: Search,
@@ -256,6 +266,7 @@ impl<I> Model<I> {
             frame: 1,
             album_art: HashMap::new(),
             waiting: RefCell::default(),
+            covers_cleared: false,
             scroll: None,
             prefix: String::new(),
             last_key: Instant::now(),
@@ -326,7 +337,7 @@ impl<I> Model<I> {
         });
         if let Some((cached_key, hit)) = found {
             hit.last_seen.set(self.frame);
-            if !large || cached_key.large {
+            if (!large || cached_key.large) && Instant::now() < hit.expires {
                 return Some(&hit.image);
             }
         }
