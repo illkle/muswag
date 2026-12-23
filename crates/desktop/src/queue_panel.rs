@@ -107,10 +107,10 @@ impl Music {
                     q.select(order, order[i], shift, false);
                 }
                 let index = self.queue_row_index(i);
-                tx.scroll_center_unless_visible_in_instant(
-                    "queue-scroll",
-                    format!("queue-row-{index}"),
-                );
+                if matches!(key, "up" | "down") {
+                    tx.animated();
+                }
+                tx.scroll_center_unless_visible_in("queue-scroll", format!("queue-row-{index}"));
             }
             _ => return false,
         }

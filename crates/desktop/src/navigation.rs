@@ -59,9 +59,9 @@ impl Music {
         }
         if let Some(i) = self.m.scroll.take() {
             if i == 0 {
-                tx.scroll_to_instant("viewport", 0., 0.)
+                tx.scroll_to("viewport", 0., 0.)
             } else {
-                tx.scroll_center_unless_visible_in_instant(
+                tx.scroll_center_unless_visible_in(
                     "viewport",
                     if matches!(self.m.view, View::Discography { .. }) {
                         format!("release-row-{i}")

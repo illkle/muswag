@@ -93,8 +93,8 @@ impl Music {
         self.scroll(tx)
     }
     pub(super) fn key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
-        // Keep keyboard navigation as immediate as pointer navigation. Animating
-        // a replaced virtual list can leave Rune with stale layout nodes.
+        // Only animate steps within a track list. Animating a replaced
+        // virtual list can leave Rune with stale layout nodes.
         tx.instant();
         let cmd = e.mods.cmd || matches!(e.key, Key::Command(_));
         if matches!(e.key, Key::Command('q')) {
@@ -182,6 +182,14 @@ impl Music {
         }
         if let Some(i) = self.m.search.cursor {
             tx.scroll_into_view(format!("hit-{i}"))
+        }
+        if handled
+            && !was_searching
+            && matches!(key, "up" | "down")
+            && !self.m.view.album_grid()
+            && self.m.view != View::Artists
+        {
+            tx.animated();
         }
         self.scroll(tx);
         handled

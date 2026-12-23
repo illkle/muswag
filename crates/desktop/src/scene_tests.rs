@@ -69,6 +69,44 @@ fn playback_ticks_reuse_the_library() {
     assert!(rt.state.m.rendered_frames() > initial);
 }
 #[test]
+fn track_arrows_glide_at_the_viewport_edge() {
+    let mut rt = scene();
+    let first_y = rt.presented("row-0").unwrap().0[1];
+    let edge = ((HEIGHT - PLAYER - first_y) / ROW) as usize;
+    for _ in 0..edge {
+        key(&mut rt, Key::Down, false, false);
+    }
+    let offset = |rt: &Runtime<Music>| rt.scroll_offset_f64("viewport").unwrap().1;
+    assert_eq!(offset(&rt), 0.);
+    key(&mut rt, Key::Down, true, false);
+    assert_eq!(rt.state.m.selected.cursor, Some(edge));
+    let moving = offset(&rt);
+    assert!(moving > 0.);
+    rt.update(|s, tx| s.events(vec![Event::Player(Update::Position(1.))], tx));
+    draw(&mut rt);
+    assert!(offset(&rt) > moving);
+
+    for _ in 0..12 {
+        key(&mut rt, Key::Down, false, false);
+    }
+    for _ in 0..30 {
+        rt.frame(0.016);
+    }
+    let y = rt.presented(&format!("row-{}", edge + 12)).unwrap().0[1];
+    assert!(y >= TOP && y + ROW <= HEIGHT - PLAYER);
+    key(&mut rt, Key::Home, false, false);
+    assert_eq!(offset(&rt), 0.);
+
+    rt.set_system_reduced_motion(true);
+    rt.click(&format!("row-{}", edge - 1));
+    key(&mut rt, Key::Down, false, false);
+    let landed = offset(&rt);
+    assert!(landed > 0.);
+    draw(&mut rt);
+    assert_eq!(offset(&rt), landed);
+}
+
+#[test]
 fn releasing_seek_keeps_the_thumb_at_the_drop_point() {
     let mut rt = scene();
     rt.update(|s, _| {
@@ -614,8 +652,7 @@ fn queue_drop_line_tracks_both_halves_and_space_after_the_last_song() {
     assert!(rt.state.marker.is_none());
 }
 
-#[test]
-fn dragging_to_queue_edge_scrolls_until_release() {
+fn scene_with_long_queue() -> Runtime<Music> {
     let mut rt = scene();
     rt.update(|s, _| {
         s.m.prefs.queue_open = true;
@@ -632,6 +669,27 @@ fn dragging_to_queue_edge_scrolls_until_release() {
                 .collect();
     });
     draw(&mut rt);
+    rt
+}
+
+#[test]
+fn queue_up_glides_past_the_header() {
+    let mut rt = scene_with_long_queue();
+    rt.update(|_, tx| tx.scroll_to_instant("queue-scroll", 0., 10. * ROW));
+    draw(&mut rt);
+    rt.click("q-10");
+    key(&mut rt, Key::Up, false, false);
+    assert_eq!(rt.state.queue_selection.cursor, Some(9));
+    let moving = rt.state.queue_offset.get().offset[1];
+    assert!(moving < 10. * ROW);
+    draw(&mut rt);
+    assert!(rt.state.queue_offset.get().offset[1] < moving);
+    assert_eq!(rt.state.offset.get().offset[1], 0.);
+}
+
+#[test]
+fn dragging_to_queue_edge_scrolls_until_release() {
+    let mut rt = scene_with_long_queue();
     let (x, y) = rt.find("row-0").unwrap();
     let (qx, _) = rt.find("queue-scroll").unwrap();
     rt.pointer_move(qx, 180.);
