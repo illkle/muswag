@@ -1,4 +1,9 @@
 use super::*;
+
+fn sidebar_button(key: impl Into<String>, action: A) -> El {
+    click(key, action).focusable(false)
+}
+
 impl Music {
     pub(super) fn sidebar(&self) -> El {
         let m = &self.m;
@@ -12,7 +17,7 @@ impl Music {
             (CaretRightFill, m.forward.is_empty(), A::Forward),
         ] {
             history = history.child(
-                click(format!("history-{i:?}"), a)
+                sidebar_button(format!("history-{i:?}"), a)
                     .disabled(disabled)
                     .size(32., 32.)
                     .center()
@@ -22,7 +27,7 @@ impl Music {
         let mut links = col().gap(4.).pt(8.);
         let link = |key: String, i, name: &str, on, a| {
             let c = if on { INK } else { NAV_INK };
-            let d = click(key, a)
+            let d = sidebar_button(key, a)
                 .px(8.)
                 .h(32.)
                 .gap(8.)
@@ -44,13 +49,13 @@ impl Music {
             .gap(2.)
             .child(weight("Playlists", 12., QUIET, 500.).grow(1.))
             .child(
-                click("refresh", A::ReloadPlaylists)
+                sidebar_button("refresh", A::ReloadPlaylists)
                     .size(32., 32.)
                     .center()
                     .child(self.icon(ArrowsClockwise, INK)),
             )
             .child(
-                click("create", A::Create)
+                sidebar_button("create", A::Create)
                     .size(32., 32.)
                     .center()
                     .child(self.icon(Plus, INK)),
@@ -85,7 +90,7 @@ impl Music {
                 ),
             )
         }
-        let footer = click("server", A::Settings)
+        let footer = sidebar_button("server", A::Settings)
             .label(if m.server.is_empty() {
                 "Server settings".to_owned()
             } else {
@@ -112,7 +117,7 @@ impl Music {
         }
         if !m.pending_changes.is_empty() {
             sidebar = sidebar.child(
-                click("pending", A::SyncSettings)
+                sidebar_button("pending", A::SyncSettings)
                     .label("Changes pending")
                     .child(label("Review playlist edits", 13., ACCENT)),
             )

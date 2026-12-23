@@ -138,6 +138,32 @@ fn context_menu_carries_selection_into_create() {
     assert_eq!(rt.state.m.selected.rows.len(), 2);
 }
 #[test]
+fn sidebar_opens_playlists_without_taking_keyboard_focus() {
+    let mut rt = scene();
+    rt.update(|s, _| {
+        s.m.entries = vec![muswag_library::Playlist {
+            id: "a".into(),
+            name: "Mix".into(),
+            ..Default::default()
+        }]
+        .into();
+    });
+    draw(&mut rt);
+    rt.click("playlist-0");
+    draw(&mut rt);
+    assert!(matches!(&rt.state.m.view, View::Playlist { id, .. } if id == "a"));
+    let page = Page {
+        total: 1,
+        rows: vec![Item::default()],
+        ..Default::default()
+    };
+    rt.update(|s, tx| s.events(vec![Event::Page(s.m.generation, 0, Box::new(page))], tx));
+    draw(&mut rt);
+    key(&mut rt, Key::Down, false, false);
+    assert_eq!(rt.state.m.selected.cursor, Some(0));
+    assert_eq!(rt.presented_focus_key(), None);
+}
+#[test]
 fn back_restores_exact_position_after_empty_loading_frame() {
     let mut rt = scene();
     rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., 875.));
