@@ -45,13 +45,17 @@ impl Music {
 
     fn hero_art(&self, it: &Item, n: f32) -> El {
         if matches!(self.m.view, View::Playlist { .. }) && self.m.playlist_art.len() >= 4 {
+            let side = n / 2.;
             let mut grid = col().size(n, n);
             for i in [0, 2] {
                 let mut pair = row();
                 for j in i..i + 2 {
-                    if let Some(song) = self.m.item(self.m.playlist_art[j]) {
-                        pair = pair.child(self.art(song, n / 2.))
-                    }
+                    // The four albums can come from different pages of tracks.
+                    let tile = match self.m.item(self.m.playlist_art[j]) {
+                        Some(song) => self.art(song, side),
+                        None => el().size(side, side).radius(4.).fill(rgb(SELECT)),
+                    };
+                    pair = pair.child(tile.key(format!("playlist-cover-{j}")));
                 }
                 grid = grid.child(pair)
             }
@@ -359,12 +363,10 @@ impl Music {
                             .min_w(0.)
                             .h(200.)
                             .justify_end()
-                            .child(weight(
-                                &it.title,
-                                if compact { 24. } else { 36. },
-                                INK,
-                                700.,
-                            ))
+                            .child(
+                                weight(&it.title, if compact { 24. } else { 36. }, INK, 700.)
+                                    .key("hero-title"),
+                            )
                             .child(el().h(6.))
                             .child(if matches!(m.view, View::Playlist { .. }) {
                                 label(&it.artist, 14., DIM)

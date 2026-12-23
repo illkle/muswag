@@ -186,6 +186,73 @@ fn queue_keyboard_selection_tracks_duplicate_occurrences() {
     assert_eq!(rt.state.queue_keys(5), [5]);
 }
 #[test]
+fn playlist_layout_stays_put_as_tracks_and_covers_arrive() {
+    for width in [WIDTH, 700.] {
+        let mut rt = scene_size((width, HEIGHT));
+        rt.update(|s, _| {
+            s.m.entries = vec![muswag_library::Playlist {
+                id: "mix".into(),
+                name: "Mix".into(),
+                comment: "A test playlist".into(),
+                songs: (0..101).map(|i| i.to_string()).collect(),
+                ..Default::default()
+            }]
+            .into();
+        });
+        draw(&mut rt);
+        rt.click("playlist-0");
+        draw(&mut rt);
+        let header = |rt: &Runtime<Music>| {
+            ["song-columns", "shuffle", "hero-title"].map(|key| rt.presented(key).unwrap().0)
+        };
+        let loading = header(&rt);
+        let song = |i: usize| Item {
+            id: i.to_string(),
+            title: format!("Song {i}"),
+            cover: format!("cover-{i}"),
+            ..Default::default()
+        };
+        let page = Page {
+            total: 101,
+            rows: (0..100).map(song).collect(),
+            detail: Some(Item {
+                title: "Mix".into(),
+                artist: "101 songs • 5:03:00".into(),
+                ..Default::default()
+            }),
+            metadata: "A test playlist".into(),
+            playlist_art: vec![0, 1, 2, 100],
+            ..Default::default()
+        };
+        let generation = rt.state.m.generation;
+        rt.update(|s, tx| s.events(vec![Event::Page(generation, 0, Box::new(page))], tx));
+        draw(&mut rt);
+        assert_eq!(header(&rt), loading);
+        let tracks = |rt: &Runtime<Music>| {
+            ["row-0", "playlist-cover-3"].map(|key| rt.presented(key).unwrap().0)
+        };
+        let initial = tracks(&rt);
+        let last = Page {
+            total: 101,
+            rows: vec![song(100)],
+            ..Default::default()
+        };
+        rt.update(|s, tx| s.events(vec![Event::Page(generation, 100, Box::new(last))], tx));
+        draw(&mut rt);
+        assert_eq!(tracks(&rt), initial);
+        for i in [0, 1, 2, 100] {
+            rt.update(|s, tx| {
+                let key = s.m.art_key(s.m.item(i).unwrap(), true).unwrap();
+                s.events(vec![Event::Image(key, Some(RgbaImage::new(400, 300)))], tx);
+            });
+            draw(&mut rt);
+            assert_eq!(header(&rt), loading);
+            assert_eq!(tracks(&rt), initial);
+        }
+    }
+}
+
+#[test]
 fn sidebar_edit_does_not_change_the_open_view() {
     let mut rt = scene();
     rt.update(|s, _| {

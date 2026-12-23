@@ -148,6 +148,15 @@ impl<I> Model<I> {
             let (_, page) = self.recent.remove(i);
             self.set_page(0, page);
         } else {
+            // Reserve the full playlist header while the worker computes the
+            // duration and chooses covers from the first distinct albums.
+            if let Some(playlist) = self.current_playlist() {
+                self.metadata = playlist.comment.clone();
+                self.detail = Some(Item {
+                    title: self.view.name().into(),
+                    ..Default::default()
+                });
+            }
             self.load(0)
         }
     }

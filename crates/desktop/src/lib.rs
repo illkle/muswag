@@ -24,7 +24,7 @@ pub use layout::*;
 pub use muswag_library::{AlbumOrder, QueueGap, SongField, SongOrder};
 pub use search::Search;
 pub use selection::Selection;
-pub use worker::Event;
+pub use worker::{Event, Page};
 
 use muswag_library::{Change, Playlist};
 use std::{
@@ -34,7 +34,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use worker::{Control, Page, Request, Worker};
+use worker::{Control, Request, Worker};
 
 const PAGE: usize = 100;
 const QUEUE_LOW_WATER: usize = 10;
