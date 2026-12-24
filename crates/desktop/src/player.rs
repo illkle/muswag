@@ -154,6 +154,10 @@ impl Music {
         });
         col()
             .key("player")
+            // Catch hover and clicks in the gaps while keeping the library scrollable.
+            .on_press(|_: &mut Self| {})
+            .role("group")
+            .wheel_passes_below()
             .absolute(l.player_inset, h - 83.)
             .size(width, 78.)
             .radius(11.)

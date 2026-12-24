@@ -108,6 +108,38 @@ fn track_arrows_glide_at_the_viewport_edge() {
 }
 
 #[test]
+fn player_background_blocks_track_hover_and_selection() {
+    let mut rt = scene();
+    rt.update(|s, _| s.m.now = s.m.item(0).cloned());
+    draw(&mut rt);
+
+    // The gap between the cover and the title sits over a library row.
+    let [left, top, _, h] = rt.presented("now-playing").unwrap().0;
+    let (x, y) = (left + 45., top + h / 2.);
+    let first = rt.presented("row-0").unwrap().0[1];
+    let i = ((y - first) / ROW) as usize;
+    let play = format!("play-row-{i}");
+    rt.pointer_move(x, y);
+    draw(&mut rt);
+    assert_eq!(rt.presented(&play).unwrap().1, 0.);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    draw(&mut rt);
+    assert!(rt.state.m.selected.rows.is_empty());
+
+    // The exposed part of the same row still responds to the pointer.
+    let edge = rt.presented("player").unwrap().0[0];
+    rt.pointer_move(edge - 3., y);
+    draw(&mut rt);
+    assert!(rt.presented(&play).unwrap().1 > 0.);
+
+    rt.pointer_move(x, y);
+    rt.wheel(x, y, -ROW);
+    draw(&mut rt);
+    assert!(rt.scroll_offset_f64("viewport").unwrap().1 > 0.);
+}
+
+#[test]
 fn releasing_seek_keeps_the_thumb_at_the_drop_point() {
     let mut rt = scene();
     rt.update(|s, _| {
