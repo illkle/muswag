@@ -95,7 +95,7 @@ pub struct Snapshot {
     pub playlists: Vec<Playlist>,
 }
 
-fn list<'a>(v: &'a Value, k: &str) -> Result<&'a [Value]> {
+pub(crate) fn list<'a>(v: &'a Value, k: &str) -> Result<&'a [Value]> {
     match &v[k] {
         Value::Null => Ok(&[]),
         Value::Array(a) => Ok(a),
@@ -109,6 +109,24 @@ pub(crate) fn text(v: &Value, key: &str) -> String {
         _ => String::new(),
     }
 }
+/// A partial track list must never authorize deletion of local songs.
+pub(crate) fn album_tracks<'a>(row: &'a Value, id: &str) -> Result<&'a [Value]> {
+    ensure!(!id.is_empty() && text(row, "id") == id, "Unexpected album");
+    let songs = list(row, "song")?;
+    ensure!(
+        row["songCount"].as_u64() == Some(songs.len() as u64),
+        "Incomplete album response"
+    );
+    ensure!(
+        songs.iter().all(|s| {
+            let owner = text(s, "albumId");
+            owner.is_empty() || owner == id
+        }),
+        "Invalid album tracks"
+    );
+    Ok(songs)
+}
+
 fn playlist(v: &Value, username: &str) -> Result<Playlist> {
     let id = text(v, "id");
     ensure!(!id.is_empty(), "Playlist ID missing");
@@ -189,7 +207,7 @@ impl Client {
             ("s", &self.auth.salt),
         ]
     }
-    fn post(&self, method: &str, params: &[(&str, &str)]) -> Result<ureq::Body> {
+    pub(crate) fn post(&self, method: &str, params: &[(&str, &str)]) -> Result<ureq::Body> {
         let r = self
             .http
             .post(self.url(method))
@@ -203,7 +221,7 @@ impl Client {
         );
         Ok(r.into_body())
     }
-    fn json(&self, method: &str, params: &[(&str, &str)]) -> Result<Value> {
+    pub(crate) fn json(&self, method: &str, params: &[(&str, &str)]) -> Result<Value> {
         let mut args = params.to_vec();
         args.push(("f", "json"));
         let mut v: Value = self
@@ -227,6 +245,23 @@ impl Client {
                         .as_str()
                         .unwrap_or("Check your permissions")
                 ))
+                .into());
+            }
+            if matches!(method, "star" | "unstar")
+                && body["status"] == "failed"
+                && body["error"]["code"].as_i64().is_some_and(|code| code != 0)
+            {
+                return Err(crate::personal::StarRefused.into());
+            }
+            if method == "scrobble"
+                && body["status"] == "failed"
+                && let Some(code) = body["error"]["code"].as_i64()
+            {
+                use crate::personal::ListenRefused;
+                return Err(match code {
+                    40..=44 | 50 => ListenRefused::Access,
+                    _ => ListenRefused::Rejected,
+                }
                 .into());
             }
             if body["error"]["code"] == 40 {
@@ -498,8 +533,7 @@ impl Client {
 
     fn album_tracks(&self, album: &Record) -> Result<Vec<Record>> {
         let body = self.json("getAlbum", &[("id", &album.id)])?;
-        ensure!(body["album"].is_object(), "Missing album during sync");
-        let rows = list(&body["album"], "song")?
+        let rows = album_tracks(&body["album"], &album.id)?
             .iter()
             .map(|s| Record::parse(s, Kind::Song))
             .collect::<Result<Vec<_>>>()?;
@@ -649,7 +683,10 @@ fn album_fallback_is_bounded_and_merges_in_listing_order() -> Result<()> {
     let mut pending = (0..4).map(|_| album_request()).collect::<Vec<_>>();
     assert!(server.recv_timeout(Duration::from_millis(100))?.is_none());
     let respond = |(id, req): (String, Request)| {
-        reply(req, json!({"album":{"song":[{"id":format!("s{id}")}]}}))
+        reply(
+            req,
+            json!({"album":{"id":id,"songCount":1,"song":[{"id":format!("s{id}")}]}}),
+        )
     };
     respond(pending.pop().unwrap());
     respond(album_request());

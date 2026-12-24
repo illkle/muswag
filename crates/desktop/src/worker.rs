@@ -1,6 +1,7 @@
 mod discovery;
 mod messages;
 mod pages;
+mod personal;
 mod playback;
 mod playlist;
 mod selection;
@@ -14,11 +15,13 @@ use crate::covers;
 use crate::{Art, Item, PAGE, Preferences, View, time};
 use anyhow::{Context, Result, bail, ensure};
 use async_channel::{Receiver, Sender, unbounded};
-pub use messages::{Control, Event, Page, Request, Transport};
+pub use messages::{Control, Event, Page, PlayFrom, Request, Transport};
 use muswag_library::{
+    personal::{Counts, Media, Resource, Stars},
     player::{Player, Spectrum, Update},
     *,
 };
+use selection::Destination;
 use std::{
     collections::HashMap,
     fs,
@@ -127,6 +130,7 @@ fn run(events: Sender<Event>, tx: Sender<Request>, work: Receiver<Request>) -> R
 }
 
 struct State {
+    personal: personal::Personal,
     search: crate::search::SearchWorker,
     db: Library,
     events: Sender<Event>,
@@ -172,6 +176,7 @@ impl State {
         images: Sender<covers::Command>,
     ) -> Self {
         Self {
+            personal: Default::default(),
             search: Default::default(),
             db,
             events,
@@ -219,14 +224,23 @@ impl State {
             Request::Discovered(id, choice, result) => self.discovered(id, choice, result)?,
             Request::Preferences(p) => self.save_preferences(p)?,
 
+            Request::OpenPersonal(v, force) => self.open_personal(v, force)?,
+            Request::SetStar(kind, id, wanted) => self.set_star(kind, id, wanted)?,
+            Request::Personal(epoch, msg) => {
+                if self.personal.epoch == epoch {
+                    self.handle_personal(msg)?
+                }
+            }
             Request::Login(auth) => self.login(auth)?,
             Request::LoginChecked(result) => self.login_checked(result)?,
             Request::Features(url, features) => self.save_features(url, features)?,
             Request::Logout => self.logout(vec![])?,
             Request::SyncLogout => self.sync_logout()?,
-            Request::DiscardLogout(expected) => self.logout(expected)?,
+            Request::DiscardLogout(expected, pending) => self.logout_all(expected, pending)?,
+            Request::ResolvePersonal(issue, retry) => self.resolve_personal(issue, retry)?,
 
             Request::AutoSync => {
+                self.retry_personal()?;
                 if self.client.is_some() && self.sync_due()? {
                     self.sync()?
                 }
@@ -234,7 +248,10 @@ impl State {
             Request::Sync | Request::RefreshPlaylists if self.writes.running.is_some() => {
                 anyhow::bail!("Please wait for playlist changes to finish saving");
             }
-            Request::Sync => self.sync()?,
+            Request::Sync => {
+                self.retry_personal()?;
+                self.sync()?;
+            }
             Request::RefreshPlaylists if self.busy => (),
             Request::RefreshPlaylists => self.sync_playlists()?,
             Request::PlaylistsRefreshed(remote) => self.playlists_refreshed(remote)?,
@@ -249,16 +266,16 @@ impl State {
             Request::Retry(id) => self.retry_edit(id)?,
             Request::FlushEdits => self.schedule_edits()?,
 
-            Request::AddAlbum(album, playlist, before) => {
-                let ids = self.db.album_song_ids(&album)?;
-                self.add_ids(ids, playlist, before)?;
+            Request::AddAlbum(album, playlist, before) => self.select_groups(
+                Media::Album,
+                vec![album],
+                Destination::Add(playlist, before),
+            )?,
+            Request::Selection(rows, playlist, before) => {
+                self.select_rows(rows, Destination::Add(playlist, before))?
             }
-            Request::Selection(view, ranges, order, playlist, before) => {
-                let ids = self.selected_ids(view, ranges, order)?;
-                self.add_ids(ids, playlist, before)?;
-            }
-            Request::CreateSelected(playlist, view, ranges, order) => {
-                self.create_selected(playlist, view, ranges, order)?
+            Request::CreateSelected(playlist, rows) => {
+                self.select_rows(rows, Destination::Create(playlist))?
             }
 
             Request::ClearCovers(session) => {

@@ -1,7 +1,9 @@
 use super::*;
+use crate::selection::SelectedRows;
 
 #[derive(Default)]
 pub struct Page {
+    pub revision: i64,
     pub rows: Vec<Item>,
     pub total: usize,
     pub detail: Option<Item>,
@@ -27,6 +29,20 @@ pub struct Transport {
     pub position: f64,
 }
 pub enum Event {
+    Stars(Stars),
+    StarBatch(Vec<(Media, String, bool)>),
+    PersonalPending(muswag_library::personal::Pending),
+    StarChanged(Media, String, bool),
+    Stats(Counts, [Vec<Item>; 2]),
+    PersonalError(Resource),
+    PersonalReady(Resource),
+    ArtistUpdated(String),
+    TrackAvailability,
+    AlbumUpdated {
+        id: String,
+        cover: String,
+        moved_from: Vec<String>,
+    },
     Engine(Option<Result<engine::Engine>>),
     EnginePath(String),
     MeterAvailable(bool),
@@ -59,8 +75,14 @@ pub enum Event {
     Unplayable(String, bool),
     Error(String),
 }
+pub enum PlayFrom {
+    First,
+    Shuffle,
+    Row { index: usize, id: String },
+}
+
 pub enum Control {
-    Start(View, Option<usize>),
+    Start(View, PlayFrom),
     Enqueue(Vec<String>, QueueGap),
     Toggle,
     Next,
@@ -74,6 +96,9 @@ pub enum Control {
     ClearManual,
 }
 pub enum Request {
+    OpenPersonal(View, bool),
+    SetStar(Media, String, bool),
+    Personal(u64, personal::Message),
     Discover(Option<String>),
     Discovered(u64, Option<String>, Result<engine::Engine>),
     AddAlbum(String, Option<String>, QueueGap),
@@ -92,17 +117,18 @@ pub enum Request {
     Searched(u64, String, Arc<[Playlist]>, Result<Vec<Hit>>),
     Search(String),
     Find(u64, SongOrder, String),
-    Selection(View, Vec<Range<u32>>, AlbumOrder, Option<String>, QueueGap),
+    Selection(SelectedRows, Option<String>, QueueGap),
     Control(Control),
     Login(Credentials),
     Logout,
     Sync,
     Change(Change),
     CreateQueued(Playlist, Vec<u64>),
-    CreateSelected(Playlist, View, Vec<Range<u32>>, AlbumOrder),
+    CreateSelected(Playlist, SelectedRows),
     Order(Change, playlists::Operation),
     SyncLogout,
-    DiscardLogout(Vec<Change>),
+    DiscardLogout(Vec<Change>, muswag_library::personal::Pending),
+    ResolvePersonal(muswag_library::personal::Issue, bool),
     Resolve(Change, bool),
     Retry(String),
     Append(String, Vec<String>),

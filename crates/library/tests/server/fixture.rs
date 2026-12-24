@@ -68,12 +68,14 @@ impl Container {
                 "PRAGMA journal_mode=DELETE;
                  INSERT INTO media_library(version,path,name) VALUES(0,'/music','Music');",
             )?;
+            // The final two backend masks must be empty. Local feedback
+            // and listen storage work without any external service configured.
             db.execute("INSERT INTO user(version,type,login_name,bcrypt_round_count,password_salt,password_hash,
                     subsonic_enable_transcoding_by_default,subsonic_default_transcode_format,subsonic_default_transcode_bitrate,
                     subsonic_artist_list_mode,ui_theme,ui_artist_release_sort_method,ui_enable_inline_artist_relationships,
                     ui_inline_artist_relationships,feedback_backends,scrobbling_backends,listenbrainz_token,lastfm_api_key,
                     lastfm_api_secret,lastfm_session_key)
-                    VALUES(0,1,?,12,'','',0,2,128000,0,1,8,0,0,1,1,'','','','')",[account])?;
+                    VALUES(0,1,?,12,'','',0,2,128000,0,1,8,0,0,0,0,'','','','')",[account])?;
             db.execute("INSERT INTO auth_token(version,domain,value,use_count,user_id) VALUES(0,'subsonic',?,0,?)", rusqlite::params![key,db.last_insert_rowid()])?;
         }
         #[cfg(unix)]
@@ -118,7 +120,12 @@ fn generate(dir: &Path) -> Result<()> {
     ])?;
     for index in 1..=4 {
         ffmpeg(&[
-            "sine=frequency=440:duration=14",
+            // The final track crosses the minimum scrobble duration.
+            if index == 4 {
+                "sine=frequency=440:duration=32"
+            } else {
+                "sine=frequency=440:duration=14"
+            },
             "-metadata",
             "album=Fixture",
             "-metadata",

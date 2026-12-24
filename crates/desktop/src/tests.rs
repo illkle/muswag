@@ -265,11 +265,15 @@ fn playlist_selection_includes_unloaded_pages_and_edits_invalidate_history() {
     m.selected.select(0, false, false);
     m.selected.select(499, true, false);
     m.act(Action::Add);
-    let Request::Selection(view, ranges, _, None, QueueGap::Enqueue) = requests.try_recv().unwrap()
+    let Request::Selection(
+        selection::SelectedRows::Playlist { id, ranges, .. },
+        None,
+        QueueGap::Enqueue,
+    ) = requests.try_recv().unwrap()
     else {
         panic!()
     };
-    assert_eq!(view, v);
+    assert_eq!(id, p.id);
     assert_eq!(ranges, std::iter::once(0..500).collect::<Vec<_>>());
     m.act(Action::Open(View::songs()));
     assert_eq!(m.recent.len(), 1);
@@ -339,7 +343,9 @@ fn playlist_creation_captures_the_selection_when_the_dialog_opens() {
     model.form.fields[0].1 = "Long mix".into();
     model.selected = Selection::default();
     model.act(Action::Submit);
-    let Request::CreateSelected(p, _, ranges, _) = requests.try_recv().unwrap() else {
+    let Request::CreateSelected(p, selection::SelectedRows::Ranges { ranges, .. }) =
+        requests.try_recv().unwrap()
+    else {
         panic!()
     };
     assert_eq!(p.name, "Long mix");
@@ -368,7 +374,7 @@ fn logout_requires_an_explicit_choice_for_pending_edits() {
     model.update(Event::LoggingOut(false), |_| ());
     model.act(Action::DiscardLogout);
     assert!(
-        matches!(requests.try_recv(),Ok(Request::DiscardLogout(expected)) if expected == model.pending_changes)
+        matches!(requests.try_recv(),Ok(Request::DiscardLogout(expected, _)) if expected == model.pending_changes)
     );
 }
 
@@ -585,4 +591,151 @@ fn expired_art_survives_refresh_failure_and_clear_rejects_late_downloads() {
         panic!("late image")
     });
     assert!(m.art.is_empty());
+}
+#[test]
+fn sync_form_validates_all_timeouts_before_saving() {
+    let (mut m, requests) = model();
+    m.act(Action::SyncSettings);
+    for (i, s) in ["2", "3", "4", "-1"].iter().enumerate() {
+        m.form.fields[i + 1].1 = s.to_string();
+    }
+    m.act(Action::Submit);
+    assert_eq!(m.dialog, Some(Dialog::Sync));
+    assert!(requests.is_empty());
+    assert_eq!(m.prefs.album_minutes, 0);
+    m.form.fields[4].1 = "0".into();
+    m.act(Action::Submit);
+    let Request::Preferences(saved) = requests.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        [
+            saved.album_minutes,
+            saved.artist_minutes,
+            saved.home_minutes,
+            saved.favorites_minutes
+        ],
+        [2, 3, 4, 0]
+    );
+}
+
+#[test]
+fn heart_sends_the_rendered_intent_and_preserves_a_second_click() {
+    let (mut m, requests) = model();
+    let kind = Media::Song;
+    let click = || Action::SetStar(kind, "a".into(), true);
+    m.update(Event::StarBatch(vec![(kind, "a".into(), true)]), drop);
+    m.act(click());
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::SetStar(Media::Song, _, true))
+    ));
+    m.act(click());
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::SetStar(Media::Song, _, false))
+    ));
+    m.update(Event::StarChanged(kind, "a".into(), true), drop);
+    assert!(!m.starred(kind, "a"));
+    m.update(Event::StarChanged(kind, "a".into(), false), drop);
+    assert!(!m.starred(kind, "a"));
+}
+
+#[test]
+fn favorite_date_change_invalidates_pages_and_play_carries_id() {
+    let (mut m, requests) = model();
+    m.act(Action::Open(View::Favorites(Media::Song)));
+    while requests.try_recv().is_ok() {}
+    m.update(
+        Event::Page(
+            m.generation,
+            0,
+            Box::new(Page {
+                rows: vec![Item {
+                    id: "a".into(),
+                    ..Default::default()
+                }],
+                total: 1,
+                ..Default::default()
+            }),
+        ),
+        |_| (),
+    );
+    m.stars.entry(Media::Song).or_default().insert("a".into());
+    m.act(Action::Activate(0));
+    assert!(
+        matches!(requests.try_recv(),Ok(Request::Control(Control::Start(View::Favorites(Media::Song), PlayFrom::Row {index:0,id}))) if id=="a")
+    );
+    let previous = m.generation;
+    m.update(
+        Event::StarBatch(vec![(Media::Song, "a".into(), true)]),
+        |_| (),
+    );
+    assert!(m.generation > previous);
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::Page(_, View::Favorites(Media::Song), 0))
+    ));
+}
+
+#[test]
+fn album_update_reads_local_rows_once_without_reopening_the_server_page() {
+    let (mut m, requests) = model();
+    let album = View::Album {
+        id: "a".into(),
+        name: "Album".into(),
+    };
+    m.act(Action::Open(album.clone()));
+    while requests.try_recv().is_ok() {}
+    m.update(
+        Event::AlbumUpdated {
+            id: "other".into(),
+            cover: "art".into(),
+            moved_from: vec![],
+        },
+        drop,
+    );
+    assert!(requests.is_empty());
+    m.update(
+        Event::AlbumUpdated {
+            id: "a".into(),
+            cover: "new".into(),
+            moved_from: vec![],
+        },
+        drop,
+    );
+    assert!(matches!(requests.try_recv(),Ok(Request::Page(_,v,0)) if v==album));
+    assert!(requests.is_empty());
+    assert_eq!(m.album_art["a"], "new");
+    m.update(
+        Event::AlbumUpdated {
+            id: "b".into(),
+            cover: "art".into(),
+            moved_from: vec!["a".into()],
+        },
+        drop,
+    );
+    assert!(matches!(requests.try_recv(),Ok(Request::Page(_,v,0)) if v==album));
+    assert!(requests.is_empty());
+}
+
+#[test]
+fn history_cache_does_not_skip_refresh_on_open() {
+    let (mut m, requests) = model();
+    let album = View::Album {
+        id: "a".into(),
+        name: "Example".into(),
+    };
+    m.act(Action::Open(album.clone()));
+    assert!(matches!(requests.try_recv(), Ok(Request::Page(_, _, 0))));
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::OpenPersonal(_, false))
+    ));
+    m.update(Event::Page(m.generation, 0, Box::default()), |_| ());
+    m.act(Action::Open(View::Home));
+    while requests.try_recv().is_ok() {}
+    m.act(Action::Back);
+    assert!(matches!(requests.try_recv(),Ok(Request::OpenPersonal(v,false)) if v==album));
+    assert!(requests.is_empty());
 }

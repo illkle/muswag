@@ -1,6 +1,6 @@
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Occurrence {
@@ -25,6 +25,44 @@ pub enum QueueGap {
     After(u64),
 }
 
+// A playlist can contain the same ID several times. Store its occurrence
+// number within the unshuffled playlist so insertions before it are harmless.
+// Older saved queues stored only the ID and consume the first free match.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Draw {
+    Occurrence(String, usize),
+    Legacy(String),
+}
+impl Draw {
+    fn id(&self) -> &str {
+        match self {
+            Self::Occurrence(id, _) | Self::Legacy(id) => id,
+        }
+    }
+}
+
+fn source_positions<'a>(
+    order: &[(usize, String)],
+    needed: impl Iterator<Item = &'a str>,
+) -> HashMap<&'a str, Vec<usize>> {
+    let mut positions = HashMap::new();
+    for id in needed {
+        positions.entry(id).or_insert_with(Vec::new);
+    }
+    for (rank, id) in order {
+        if *rank != usize::MAX
+            && let Some(matches) = positions.get_mut(id.as_str())
+        {
+            matches.push(*rank);
+        }
+    }
+    for matches in positions.values_mut() {
+        matches.sort_unstable();
+    }
+    positions
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct Queue {
     serial: u64,
@@ -36,7 +74,7 @@ pub struct Queue {
     // Before the first source change the seed is sufficient. After that,
     // persist the original draws only up to the most recent refresh.
     #[serde(skip)]
-    shuffle_prefix: Vec<String>,
+    shuffle_prefix: Vec<Draw>,
     #[serde(skip)]
     prefix_changed: bool,
     cursor: usize,
@@ -50,12 +88,16 @@ pub struct Queue {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum SourceRef {
+    Favorites,
     Songs(crate::SongOrder),
     Playlist(String),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SourceWindow {
     pub source: SourceRef,
+    /// The saved source order in SQLite. Older queues acquire it on restore.
+    #[serde(default)]
+    pub snapshot: i64,
     pub start: usize,
     /// Absolute source offset, independent of edits to the live list.
     #[serde(default)]
@@ -92,6 +134,101 @@ struct LegacyQueue {
 }
 
 impl crate::Library {
+    /// Keep a paged, immutable source alongside the saved queue. A new start
+    /// must not overwrite the previous source until its cursor is committed.
+    pub fn snapshot_favorites(&self) -> anyhow::Result<i64> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        if let Some(key) = self.load::<Option<i64>>("favorite_snapshot")? {
+            return Ok(key);
+        }
+        let key = self.next_snapshot()?;
+        let n = tx.execute(
+            "INSERT INTO queue_source
+             SELECT ?,row_number() OVER (ORDER BY starred DESC,id)-1,id
+             FROM favorite_order WHERE kind='song'",
+            [key],
+        )?;
+        anyhow::ensure!(n > 0, "No favorite songs");
+        self.save("favorite_snapshot", &key)?;
+        tx.commit()?;
+        Ok(key)
+    }
+
+    pub fn snapshot_songs(&self, sort: crate::SongOrder) -> anyhow::Result<i64> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        if let Some((key, order)) =
+            self.load::<Option<(i64, crate::SongOrder)>>("songs_snapshot")?
+            && order == sort
+        {
+            return Ok(key);
+        }
+        let key = self.next_snapshot()?;
+        let order = sort.order_by(false);
+        let n = tx.execute(
+            &format!("INSERT INTO queue_source SELECT ?,row_number() OVER (ORDER BY {order})-1,id FROM songs"),
+            [key],
+        )?;
+        if n > 0 {
+            self.save("songs_snapshot", &(key, sort))?;
+        }
+        tx.commit()?;
+        Ok(key)
+    }
+    pub fn snapshot_playlist(&self, ids: &[String]) -> anyhow::Result<i64> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let key = self.next_snapshot()?;
+        tx.execute(
+            "INSERT INTO queue_source SELECT ?,key,value FROM json_each(?)",
+            rusqlite::params![key, serde_json::to_string(ids)?],
+        )?;
+        tx.commit()?;
+        Ok(key)
+    }
+    fn next_snapshot(&self) -> anyhow::Result<i64> {
+        Ok(self.db.query_row(
+            "SELECT max(coalesce((SELECT max(snapshot) FROM queue_source),0),
+                        coalesce((SELECT json_extract(value,'$.window.snapshot') FROM state WHERE key='queue_live'),0))+1",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn queued_source(
+        &self,
+        key: i64,
+        range: std::ops::Range<usize>,
+    ) -> anyhow::Result<Vec<String>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT id FROM queue_source WHERE snapshot=? AND position>=? AND position<?
+             ORDER BY position",
+        )?;
+        let args = rusqlite::params![key, range.start as i64, range.end as i64];
+        Ok(query
+            .query_map(args, |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn queued_offset(&self, key: i64, id: &str, index: usize) -> anyhow::Result<Option<usize>> {
+        use rusqlite::OptionalExtension;
+        Ok(self
+            .db
+            .query_row(
+                "SELECT position FROM queue_source WHERE snapshot=? AND id=? ORDER BY abs(position-?) LIMIT 1",
+                rusqlite::params![key, id,index as i64],
+                |r| r.get::<_, i64>(0).map(|pos| pos as usize),
+            )
+            .optional()?)
+    }
+
     pub fn load_queue(&self) -> anyhow::Result<Queue> {
         if let Some(mut queue) = self.load::<Option<Queue>>("queue_live")? {
             queue.items = self.load("queue_items")?;
@@ -160,8 +297,40 @@ impl crate::Library {
         position: f64,
         volume: (u8, bool),
     ) -> anyhow::Result<()> {
+        self.save_playback(queue, position, volume, None::<&()>)
+    }
+
+    /// The listen timer belongs to one queue occurrence. Commit both before
+    /// exposing either to the next launch, including after a failed write.
+    pub fn save_playback(
+        &self,
+        queue: &mut Queue,
+        position: f64,
+        volume: (u8, bool),
+        clock: Option<&impl Serialize>,
+    ) -> anyhow::Result<()> {
         let tx = self.db.unchecked_transaction()?;
         if queue.dirty {
+            if let Some(key) = queue.window.as_ref().map(|w| w.snapshot) {
+                tx.execute(
+                    "DELETE FROM queue_source WHERE snapshot<?1 OR snapshot>?1",
+                    [key],
+                )?;
+                tx.execute(
+                    "DELETE FROM state WHERE key='favorite_snapshot' AND value<>?",
+                    [key.to_string()],
+                )?;
+                tx.execute(
+                    "DELETE FROM state WHERE key='songs_snapshot' AND json_extract(value,'$[0]')<>?",
+                    [key],
+                )?;
+            } else {
+                tx.execute("DELETE FROM queue_source", [])?;
+                tx.execute(
+                    "DELETE FROM state WHERE key IN ('favorite_snapshot','songs_snapshot')",
+                    [],
+                )?;
+            }
             self.save("queue_items", &queue.items)?;
             tx.execute(
                 "DELETE FROM state WHERE key IN ('queue','queue_manual')",
@@ -173,10 +342,22 @@ impl crate::Library {
         }
         self.save("queue_live", queue)?;
         self.save("position", &position)?;
+        if let Some(clock) = clock {
+            self.save("listen_clock", clock)?;
+        }
         self.save("volume", &volume)?;
         tx.commit()?;
         queue.dirty = false;
         queue.prefix_changed = false;
+        Ok(())
+    }
+
+    /// Periodic playhead checkpoints do not rewrite the queue or its source.
+    pub fn save_progress(&self, position: f64, clock: &impl Serialize) -> anyhow::Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        self.save("position", &position)?;
+        self.save("listen_clock", clock)?;
+        tx.commit()?;
         Ok(())
     }
 }
@@ -301,6 +482,10 @@ impl Queue {
                 .filter(|o| !o.added)
                 .count()
     }
+    pub fn set_window(&mut self, window: SourceWindow) {
+        self.window = Some(window);
+        self.dirty = true;
+    }
     pub fn needs_history(&self) -> bool {
         self.cursor <= 2 && self.window.as_ref().is_some_and(|w| w.start > 0)
     }
@@ -313,39 +498,52 @@ impl Queue {
             return;
         };
         if window.seed.is_some() && self.shuffle_prefix.len() < window.end {
-            self.shuffle_prefix = order
+            let loaded = &order[..window.end.min(order.len())];
+            let positions = source_positions(order, loaded.iter().map(|(_, id)| id.as_str()));
+            self.shuffle_prefix = loaded
                 .iter()
-                .take(window.end)
-                .map(|(_, id)| id.clone())
+                .map(|(rank, id)| {
+                    let matches = &positions[id.as_str()];
+                    let index = matches.binary_search(rank).unwrap_or(usize::MAX);
+                    Draw::Occurrence(id.clone(), index)
+                })
                 .collect();
             self.prefix_changed = true;
         }
     }
 
-    /// Keep each loaded occurrence in its original position, even if the
-    /// queue was edited or history was trimmed. Duplicates consume one match.
+    /// Keep the loaded prefix in draw order, including deleted queue items.
+    /// Reserve exact duplicate occurrences before matching legacy entries.
     pub fn reconcile_shuffle(&self, seed: u64, ids: &mut Vec<(usize, String)>) -> usize {
         if self.window.as_ref().and_then(|w| w.seed) != Some(seed) || self.shuffle_prefix.is_empty()
         {
             return 0;
         }
-        let mut prefix = self
-            .shuffle_prefix
-            .iter()
-            .cloned()
-            .map(|id| (usize::MAX, id))
-            .collect::<Vec<_>>();
-        let mut positions = std::collections::HashMap::<&str, Vec<usize>>::new();
-        for (i, id) in self.shuffle_prefix.iter().enumerate().rev() {
-            positions.entry(id).or_default().push(i);
+        let positions = source_positions(ids, self.shuffle_prefix.iter().map(Draw::id));
+        let mut used = HashSet::new();
+        let mut unmatched = HashMap::<&str, VecDeque<usize>>::new();
+        let mut prefix = Vec::with_capacity(self.shuffle_prefix.len());
+        for draw in &self.shuffle_prefix {
+            let id = draw.id();
+            let rank = match draw {
+                Draw::Occurrence(_, n) => positions[id].get(*n).copied(),
+                Draw::Legacy(_) => None,
+            };
+            let rank = rank.filter(|&rank| used.insert(rank));
+            if rank.is_none() {
+                unmatched.entry(id).or_default().push_back(prefix.len());
+            }
+            prefix.push((rank.unwrap_or(usize::MAX), id.to_owned()));
         }
         ids.retain(|(rank, id)| {
-            if let Some(i) = positions.get_mut(id.as_str()).and_then(Vec::pop) {
-                prefix[i].0 = *rank;
-                false
-            } else {
-                true
+            if used.contains(rank) {
+                return false;
             }
+            if let Some(i) = unmatched.get_mut(id.as_str()).and_then(VecDeque::pop_front) {
+                prefix[i].0 = *rank;
+                return false;
+            }
+            true
         });
         prefix.append(ids);
         *ids = prefix;
@@ -353,7 +551,14 @@ impl Queue {
     }
     pub fn extend(&mut self, ids: Vec<String>) {
         let start = self.items.len();
-        self.append_page(ids);
+        // Preserve the absolute draw number even after trimming history, deleting
+        // tracks or inserting manual items. A song ID can occur more than once.
+        let first = self
+            .window
+            .as_ref()
+            .filter(|w| w.seed.is_some() && w.ordered_from.is_none())
+            .map_or(start, |w| w.end.saturating_sub(ids.len()));
+        self.append_page(ids, first);
         if self.custom_order
             && self.shuffled
             && self
@@ -365,17 +570,18 @@ impl Queue {
         }
     }
     pub fn restore_ranks(&mut self, loaded: &[(usize, String)]) {
-        let ranks: std::collections::HashMap<_, _> =
-            loaded.iter().map(|(i, id)| (id, *i)).collect();
         for o in &mut self.items[self.cursor..] {
-            if let Some(i) = ranks.get(&o.id) {
-                o.rank = *i;
+            if !o.added
+                && let Some((rank, id)) = loaded.get(o.rank)
+                && *id == o.id
+            {
+                o.rank = *rank;
             }
         }
     }
-    fn append_page(&mut self, ids: Vec<String>) {
-        for id in ids {
-            let o = self.occurrence(id, false, self.items.len());
+    fn append_page(&mut self, ids: Vec<String>, first: usize) {
+        for (i, id) in ids.into_iter().enumerate() {
+            let o = self.occurrence(id, false, first + i);
             self.items.push(o);
         }
         self.dirty = true;
@@ -395,9 +601,14 @@ impl Queue {
         }
     }
     pub fn prepend_history(&mut self, ids: Vec<String>) {
+        let first = self
+            .window
+            .as_ref()
+            .map_or(0, |w| w.start.saturating_sub(ids.len()));
         let page: Vec<_> = ids
             .into_iter()
-            .map(|id| self.occurrence(id, false, 0))
+            .enumerate()
+            .map(|(i, id)| self.occurrence(id, false, first + i))
             .collect();
         self.cursor += page.len();
         self.items.splice(..0, page);
@@ -414,7 +625,7 @@ impl Queue {
         self.reset_shuffle_prefix();
         self.source_name.clear();
         self.custom_order = false;
-        self.append_page(ids);
+        self.append_page(ids, 0);
         self.shuffled |= at.is_none();
         if self.shuffled {
             self.items.shuffle(&mut rand::rng());
@@ -442,7 +653,7 @@ impl Queue {
             .filter(|(_, o)| o.added)
             .collect::<Vec<_>>();
         self.items.clear();
-        self.append_page(ids);
+        self.append_page(ids, window.start);
         self.cursor = gap.saturating_sub(window.start).min(self.items.len());
         if let Some(o) = anchor
             && self.cursor > 0
@@ -588,6 +799,84 @@ mod tests {
         q.insert(vec!["z".into()], Enqueue);
         assert_eq!(keys(&q), [7]);
         assert!(q.current.is_none());
+    }
+
+    #[test]
+    fn legacy_shuffle_consumes_duplicates_in_the_saved_draw_order() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = crate::Library::open(dir.path(), None)?;
+        db.save(
+            "queue_live",
+            &serde_json::json!({
+                "serial": 0, "cursor": 0, "custom_order": false,
+                "shuffled": true, "source_name": "Mix",
+                "window": {"source": {"Playlist": "mix"}, "start": 0, "end": 3,
+                    "has_more": true, "seed": 42}
+            }),
+        )?;
+        // Versions before occurrence numbers consumed the first free draw
+        // in shuffled order, regardless of its original playlist position.
+        db.save("queue_shuffle_prefix", &["a", "b", "a"])?;
+        let queue = db.load_queue()?;
+        let mut draws = [(3, "a"), (0, "a"), (1, "c"), (2, "b"), (4, "a")]
+            .map(|(i, id)| (i, id.to_owned()))
+            .to_vec();
+        assert_eq!(queue.reconcile_shuffle(42, &mut draws), 3);
+        assert_eq!(
+            draws.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            [3, 2, 0, 1, 4]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn favorites_reuse_only_the_same_song_order_and_keep_the_saved_queue_until_commit()
+    -> anyhow::Result<()> {
+        use crate::personal::Media;
+        let dir = tempfile::tempdir()?;
+        let db = crate::Library::open(dir.path(), None)?;
+        db.want_star(Media::Song, "a", true)?;
+        let capture = |db: &crate::Library| db.snapshot_favorites();
+        let first = capture(&db)?;
+        db.want_star(Media::Artist, "artist", true)?;
+        db.want_star(Media::Album, "album", true)?;
+        assert_eq!(capture(&db)?, first);
+        db.want_star(Media::Song, "b", true)?;
+        let second = capture(&db)?;
+        assert_ne!(first, second);
+        assert_eq!(db.queued_source(first, 0..10)?, ["a"]);
+        assert_eq!(db.queued_source(second, 0..10)?.len(), 2);
+        let mut q = Queue::default();
+        q.clear();
+        db.save_queue(&mut q, 0., (50, false))?;
+        assert!(db.queued_source(first, 0..10)?.is_empty());
+        assert!(db.queued_source(second, 0..10)?.is_empty());
+        assert!(db.load::<Option<i64>>("favorite_snapshot")?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn queue_and_listen_progress_roll_back_together_on_failed_writes() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = crate::Library::open(dir.path(), None)?;
+        let mut q = Queue::default();
+        q.start(vec!["first".into(), "second".into()], Some(0));
+        db.save_playback(&mut q, 10., (50, false), Some(&10))?;
+        db.db.execute_batch(
+            "CREATE TRIGGER reject_clock BEFORE INSERT ON state WHEN NEW.key='listen_clock'
+             BEGIN SELECT RAISE(FAIL,'disk error'); END;",
+        )?;
+        assert!(db.save_progress(20., &20).is_err());
+        assert_eq!(db.load::<f64>("position")?, 10.);
+        q.advance();
+        assert!(db.save_playback(&mut q, 0., (50, false), Some(&0)).is_err());
+        assert_eq!(db.load_queue()?.current.unwrap().id, "first");
+        assert_eq!(db.load::<i64>("listen_clock")?, 10);
+        db.db.execute_batch("DROP TRIGGER reject_clock")?;
+        db.save_playback(&mut q, 0., (50, false), Some(&0))?;
+        assert_eq!(db.load_queue()?.current.unwrap().id, "second");
+        assert_eq!(db.load::<i64>("listen_clock")?, 0);
+        Ok(())
     }
 
     #[test]

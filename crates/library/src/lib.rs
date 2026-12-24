@@ -3,6 +3,7 @@ mod api;
 pub mod audio;
 mod catalog;
 pub mod engine;
+pub mod personal;
 pub mod player;
 pub mod playlists;
 mod profile;

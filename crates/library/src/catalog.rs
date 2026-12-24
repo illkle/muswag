@@ -4,7 +4,7 @@ use crate::{
     songs::{song, sort_key},
 };
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, Params, params};
+use rusqlite::{Connection, OptionalExtension, Params, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -30,6 +30,12 @@ pub struct Record {
     pub track: Option<usize>,
     pub disc: Option<usize>,
     pub count: usize,
+    // These are written to play_stats only. They must never change the
+    // serialized album baseline used to skip unchanged track lists.
+    #[serde(skip)]
+    pub plays: Option<i64>,
+    #[serde(skip)]
+    pub played: Option<String>,
 }
 // Keep the sortable date at the precision the server actually supplied.
 // An original date can refine the release, but must never override a reissue.
@@ -137,6 +143,8 @@ impl Record {
             release,
             added: text(v, "created"),
             count: number("songCount").unwrap_or_default(),
+            plays: v["playCount"].as_i64(),
+            played: v["played"].as_str().map(str::to_owned),
         };
         record.resolve_credits(kind, v["displayArtist"].as_str().unwrap_or_default());
         Ok(record)
@@ -294,7 +302,26 @@ impl Library {
         read(&self.db, "SELECT id,data FROM artists ORDER BY name,id", [])
     }
     pub fn artist_info(&self, id: &str) -> Result<Option<Record>> {
-        Ok(read(&self.db, "SELECT id,data FROM artists WHERE id=?", [id])?.pop())
+        Ok(read(
+            &self.db,
+            "SELECT id,data FROM artists WHERE id=?1
+             UNION ALL SELECT id,data FROM favorite_info WHERE kind='artist' AND id=?1 LIMIT 1",
+            [id],
+        )?
+        .pop())
+    }
+    /// Releases discovered by getArtist since the last catalog scan.
+    pub fn artist_extras(&self, id: &str) -> Result<Vec<Record>> {
+        let data: Option<String> = self
+            .db
+            .query_row("SELECT extras FROM artist_pages WHERE id=?", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(data
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?
+            .unwrap_or_default())
     }
     /// Keep direct releases first, then unique albums with credited tracks.
     /// Both sections use the same release order as the artist playback source.
@@ -316,10 +343,23 @@ impl Library {
             albums.push(song(row)?);
             own += usize::from(row.get::<_, bool>(2)?);
         }
+        let mut extra = self.artist_extras(id)?;
+        if !extra.is_empty() {
+            let known: std::collections::HashSet<_> = albums.iter().map(|a| &a.id).collect();
+            extra.retain(|a| !known.contains(&a.id));
+            own += extra.len();
+            albums.splice(0..0, extra);
+        }
         Ok((albums, own))
     }
     pub fn album_info(&self, id: &str) -> Result<Option<Record>> {
-        Ok(read(&self.db, "SELECT id,data FROM albums WHERE id=?", [id])?.pop())
+        Ok(read(
+            &self.db,
+            "SELECT id,data FROM albums WHERE id=?1
+             UNION ALL SELECT id,data FROM favorite_info WHERE kind='album' AND id=?1 LIMIT 1",
+            [id],
+        )?
+        .pop())
     }
     pub fn album_song_ids(&self, id: &str) -> Result<Vec<String>> {
         let mut query = self
@@ -357,9 +397,10 @@ impl Library {
     }
     pub fn tracks(&self, ids: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Vec<Record>> {
         let mut out = vec![];
-        let mut stmt = self
-            .db
-            .prepare_cached("SELECT id,data FROM songs WHERE id=?")?;
+        let mut stmt = self.db.prepare_cached(
+            "SELECT id,data FROM songs WHERE id=?1
+                 UNION ALL SELECT id,data FROM favorite_info WHERE kind='song' AND id=?1 LIMIT 1",
+        )?;
         for id in ids {
             if let Some(item) = stmt.query_map([id.as_ref()], song)?.next() {
                 out.push(item?);
@@ -373,8 +414,11 @@ impl Library {
         // The primary key is also unique but would read and parse the full
         // JSON track for every entry. This covering index includes duration.
         let mut query = self.db.prepare_cached(
-            "SELECT j.key, s.album, json_extract(s.data,'$.duration')
-             FROM json_each(?) j JOIN songs s INDEXED BY playlist_info ON s.id=j.value ORDER BY j.key",
+            "SELECT j.key,coalesce(s.album,json_extract(f.data,'$.album_id'),''),
+                    coalesce(json_extract(s.data,'$.duration'),json_extract(f.data,'$.duration'),0)
+             FROM json_each(?) j LEFT JOIN songs s INDEXED BY playlist_info ON s.id=j.value
+             LEFT JOIN favorite_info f ON s.id IS NULL AND f.kind='song' AND f.id=j.value
+             WHERE s.id IS NOT NULL OR f.id IS NOT NULL ORDER BY j.key",
         )?;
         let mut rows = query.query([serde_json::to_string(&playlist.songs)?])?;
         while let Some(row) = rows.next()? {

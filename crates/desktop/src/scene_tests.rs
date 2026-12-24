@@ -819,11 +819,23 @@ fn artist_links_and_sidebar_have_separate_history() {
     draw(&mut rt);
     assert!(matches!(&rt.state.m.view, View::Artist { id, .. } if id == "artist"));
     assert!(rt.presented("artist-list").is_none());
-    assert!(!rt.state.m.nav_items()[1].2);
+    assert!(
+        !rt.state
+            .m
+            .nav_items()
+            .iter()
+            .any(|entry| entry.1 == "Artists" && entry.2)
+    );
     rt.click("Artists");
     draw(&mut rt);
     assert!(rt.presented("artist-list").is_some());
-    assert!(rt.state.m.nav_items()[1].2);
+    assert!(
+        rt.state
+            .m
+            .nav_items()
+            .iter()
+            .any(|entry| entry.1 == "Artists" && entry.2)
+    );
     rt.click("artist-1");
     draw(&mut rt);
     assert!(matches!(&rt.state.m.view, View::Discography { id, .. } if id == "Two"));
@@ -1379,4 +1391,63 @@ fn playing_row_transitions_on_gpu() {
     let reduced = capture(&mut rt, 2);
     assert_eq!(burst(&reduced).0, 0xfff);
     assert_eq!(dots(&reduced), dots(&capture(&mut rt, 30)));
+}
+
+#[test]
+fn home_paging_favorites_and_cache_settings_are_accessible() {
+    let mut rt = scene();
+    rt.update(|s, _| {
+        s.m.home[0] = (0..20)
+            .map(|i| Item {
+                id: i.to_string(),
+                title: format!("Album {i}"),
+                artist: "Artist".into(),
+                ..Default::default()
+            })
+            .collect();
+        s.m.home[1] = s.m.home[0].clone();
+    });
+    rt.click("Home");
+    draw(&mut rt);
+    assert_eq!(rt.state.m.view, View::Home);
+    assert!(rt.presented("home-1-0").is_some());
+    rt.click("home-0-next");
+    draw(&mut rt);
+    assert_eq!(rt.state.m.home_page, [1, 0]);
+    rt.click("home-0-0");
+    draw(&mut rt);
+    assert!(matches!(rt.state.m.view, View::Album { .. }));
+    rt.click("Favorites");
+    draw(&mut rt);
+    for (name, kind) in [
+        ("Albums", Media::Album),
+        ("Artists", Media::Artist),
+        ("Songs", Media::Song),
+    ] {
+        rt.click(&format!("favorites-{name}"));
+        draw(&mut rt);
+        assert_eq!(rt.state.m.view, View::Favorites(kind));
+    }
+    rt.update(|s, tx| s.act(A::SyncSettings, tx));
+    draw(&mut rt);
+    for (i, want) in ["0", "0", "0", "1"].iter().enumerate() {
+        assert_eq!(rt.state.m.form.fields[i + 1].1, *want);
+        assert!(rt.presented(&format!("field-{}", i + 1)).is_some());
+    }
+}
+
+#[test]
+fn hearts_do_not_trigger_the_underlying_row_or_tile() {
+    let mut rt = scene();
+    rt.click("track-star-0");
+    draw(&mut rt);
+    assert!(rt.state.m.selected.rows.is_empty());
+    rt.update(|s, _| {
+        s.m.view = View::Albums;
+        s.refresh_library()
+    });
+    draw(&mut rt);
+    rt.click("tile-star-0");
+    draw(&mut rt);
+    assert_eq!(rt.state.m.view, View::Albums);
 }

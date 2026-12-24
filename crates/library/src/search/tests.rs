@@ -494,6 +494,54 @@ fn disk_index_reopens_recovers_and_tracks_publication_across_readers() -> Result
 }
 
 #[test]
+fn album_refresh_retires_the_search_index_only_after_a_catalog_change() -> Result<()> {
+    use crate::personal::{Media, Resource, Update};
+
+    let root = tempfile::tempdir()?;
+    let mut db = Library::open(root.path(), None)?;
+    // The first write after signing back in can be getAlbum, before the scan.
+    db.logout()?;
+    let page = Resource::Album("a".into());
+    let update = |title: &str, plays: i64| -> Result<Update> {
+        let mut data = Update::default();
+        data.album(
+            "a",
+            &serde_json::json!({
+                "id": "a", "name": "Collection", "songCount": 1,
+                "song": [{"id": "s", "title": title, "playCount": plays}]
+            }),
+        )?;
+        Ok(data)
+    };
+    db.apply_personal(&page, update("Horizon", 1)?, 1)?;
+    let mut reader = db.search_reader()?;
+    assert_eq!(search_ids(&mut reader, "horizon")?, ["s"]);
+    let original = cache_path(&db.db)?.unwrap();
+    let meta = original.join("meta.json");
+    assert!(meta.is_file());
+
+    let stats = db.apply_personal(&page, update("Horizon", 2)?, 2)?;
+    assert!(!stats.catalog_changed);
+    assert_eq!(stats.counts[&Media::Song]["s"], 2);
+    assert_eq!(cache_path(&db.db)?.as_ref(), Some(&original));
+    assert!(meta.is_file());
+
+    let mut stale = update("Stale", 2)?;
+    stale.expected_version = Some(db.favorite_version()?);
+    db.want_star(Media::Song, "s", true)?;
+    db.confirm_star(&db.next_star()?.unwrap())?;
+    assert!(db.apply_personal(&page, stale, 3)?.superseded);
+    assert_eq!(cache_path(&db.db)?.as_ref(), Some(&original));
+    assert!(meta.is_file());
+
+    db.apply_personal(&page, update("Orchard", 2)?, 4)?;
+    assert!(!meta.exists());
+    assert!(reader.search("horizon")?.is_empty());
+    assert_eq!(search_ids(&mut reader, "orchard")?, ["s"]);
+    Ok(())
+}
+
+#[test]
 fn metadata_cannot_crowd_out_titles_or_leave_the_page_half_empty() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut db = Library::open(root.path(), None)?;

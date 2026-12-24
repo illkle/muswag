@@ -73,7 +73,7 @@ impl SongOrder {
         }
     }
 
-    fn order_by(self, reverse: bool) -> String {
+    pub(crate) fn order_by(self, reverse: bool) -> String {
         let direction = if self.descending ^ reverse {
             "DESC"
         } else {

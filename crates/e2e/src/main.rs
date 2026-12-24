@@ -34,6 +34,7 @@ fn main() -> Result<()> {
         &client.credentials().username,
         &password,
     )?;
+    favorites(&mut app, &network.faults, &client, profile.path())?;
     album(&mut app)?;
     picture(&mut app, profile.path(), "dark")?;
     playback(&mut app, &network.faults).context("playback after a failed stream")?;
@@ -164,6 +165,7 @@ fn playlists(mut app: App, profile: &Path, faults: &Faults, client: &Client) -> 
     app.wait("id:delete")?;
     app.wait("id:row-1 label:'Song 2 by Local Artist'")?;
     album(&mut app)?;
+    app.wait("id:saved-page")?;
     picture(&mut app, profile, "light")?;
     ensure!(
         covers == faults.covers.load(SeqCst),
@@ -192,6 +194,10 @@ fn playlists(mut app: App, profile: &Path, faults: &Faults, client: &Client) -> 
     until("offline edit reconciled", || {
         Ok(app.find(pending)?.is_none() && order(&[3, 2])?)
     })?;
+    app.click("refresh-page")?;
+    until("fresh album after manual retry", || {
+        Ok(app.find("id:saved-page")?.is_none())
+    })?;
     app.click("server")?;
     app.click("playback-settings")?;
     app.click("audio-cache")?;
@@ -205,6 +211,30 @@ fn playlists(mut app: App, profile: &Path, faults: &Faults, client: &Client) -> 
     println!(
         "Passed offline restart, cached audio and artwork, queue, reconciliation and cache clearing"
     );
+    app.click("play-row-3")?;
+    app.wait("id:play-status-3 label:Playing")?;
+    // Check the music server independently of the optimistic local counter.
+    use muswag_library::personal::{Media, Resource};
+    let temp = tempfile::tempdir()?;
+    let mut observer = muswag_library::Library::open(temp.path(), None)?;
+    let album = Resource::Album(songs[3].album_id.clone());
+    std::thread::sleep(std::time::Duration::from_secs(15));
+    until("one scrobble on the server", || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        observer.apply_personal(&album, client.personal(&album)?, 0)?;
+        let plays = observer
+            .counts()?
+            .get(&Media::Song)
+            .and_then(|values| values.get(&songs[3].id))
+            .copied()
+            .unwrap_or_default();
+        ensure!(plays <= 1, "duplicate scrobble");
+        Ok(plays == 1)
+    })?;
+    app.click("Home")?;
+    app.wait("id:home-0-0 label:Fixture")?;
+    app.wait("id:home-1-0 label:Fixture")?;
+    println!("Passed playback scrobble and both Home lists");
     app.quit()
 }
 
@@ -228,6 +258,98 @@ fn import_and_logout(profile: &Path) -> Result<()> {
     app.quit()?;
     println!("Passed credential import, resync and logout");
 
+    Ok(())
+}
+
+fn favorites(app: &mut App, faults: &Faults, client: &Client, profile: &Path) -> Result<()> {
+    use muswag_library::personal::{Media, Resource};
+    let db = muswag_library::Library::open(profile, None)?;
+    let fresh = |r: &Resource| -> Result<bool> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+        db.fresh(r, 1, now.as_secs() as i64)
+    };
+    until("initial favorites", || fresh(&Resource::Favorites))?;
+    let scans = faults.catalog_reads.load(SeqCst);
+    let lists = faults.album_lists.load(SeqCst);
+    let favorites = faults.favorite_reads.load(SeqCst);
+    let albums = faults.album_reads.load(SeqCst);
+    let artists = faults.artist_reads.load(SeqCst);
+    ensure!(scans > 0 && favorites > 0, "missing initial reads");
+
+    app.click("track-star-0")?;
+    app.wait("id:track-star-0 label:'Remove Song 1 from favorites'")?;
+    until("song favorite saved", || {
+        Ok(db.favorite_page(Media::Song, 0, 1)?.1 == 1 && db.personal_pending(None)?.is_empty())
+    })?;
+    app.click("Home")?;
+    app.wait("id:refresh-page")?;
+    until("Home refreshed", || {
+        Ok(fresh(&Resource::Recent)? && fresh(&Resource::Frequent)?)
+    })?;
+    ensure!(
+        faults.album_lists.load(SeqCst) == lists + 2,
+        "unexpected Home requests"
+    );
+    app.click("Favorites")?;
+    app.wait("id:row-0 label:'Song 1 by Local Artist'")?;
+    app.click("track-star-0")?;
+    until("song favorite removed", || {
+        Ok(app.find("id:row-0")?.is_none() && db.personal_pending(None)?.is_empty())
+    })?;
+
+    // Changes from another client only appear after an explicit refresh while
+    // the one-minute cache is valid. All three tabs share a single response.
+    let album = &db.albums("year", 0, 1)?.0[0].id;
+    let artist = &db.artists()?[0].id;
+    client.set_star(Media::Album, album, true)?;
+    client.set_star(Media::Artist, artist, true)?;
+    app.click("favorites-Albums")?;
+    app.wait("id:favorites-Artists")?;
+    ensure!(
+        faults.favorite_reads.load(SeqCst) == favorites,
+        "cache miss changing tabs"
+    );
+    app.click("refresh-page")?;
+    app.wait("id:tile-star-0 label:'Remove Fixture from favorites'")?;
+    app.click("tile-0")?;
+    app.wait("id:album-star label:'Remove Fixture from favorites'")?;
+    until("album detail", || fresh(&Resource::Album(album.clone())))?;
+    app.click("album-star")?;
+    until("album favorite removed", || {
+        Ok(!db.is_starred(Media::Album, album)? && db.personal_pending(None)?.is_empty())
+    })?;
+    app.click("Favorites")?;
+    app.click("favorites-Artists")?;
+    app.wait("id:artist-star-0 label:'Remove Local Artist from favorites'")?;
+    app.click("artist-open-0")?;
+    app.wait("id:artist-star label:'Remove Local Artist from favorites'")?;
+    until("artist detail", || fresh(&Resource::Artist(artist.clone())))?;
+    app.click("artist-star")?;
+    until("artist favorite removed", || {
+        Ok(!db.is_starred(Media::Artist, artist)? && db.personal_pending(None)?.is_empty())
+    })?;
+    ensure!(
+        faults.favorite_reads.load(SeqCst) == favorites + 1,
+        "duplicate favorites reads"
+    );
+    ensure!(
+        faults.album_reads.load(SeqCst) == albums + 1
+            && faults.artist_reads.load(SeqCst) == artists + 1,
+        "duplicate detail reads"
+    );
+    app.click("Home")?;
+    until("Home refreshed on reopen", || {
+        Ok(faults.album_lists.load(SeqCst) >= lists + 4)
+    })?;
+    ensure!(
+        faults.catalog_reads.load(SeqCst) == scans,
+        "page refresh triggered a catalog scan"
+    );
+    app.click("Songs")?;
+    app.wait("id:track-star-0 label:'Add Song 1 to favorites'")?;
+    println!(
+        "Passed Home, shared favorites cache, remote edits and detail refreshes without a scan"
+    );
     Ok(())
 }
 

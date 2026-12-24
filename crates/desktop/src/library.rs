@@ -112,13 +112,18 @@ impl Music {
                             ))
                             .child(label(&m.metadata, 14., DIM))
                             .child(
-                                secondary(click("shuffle", A::ShuffleSource))
-                                    .size(126., 40.)
-                                    .center()
-                                    .gap(6.)
-                                    .disabled(m.total == 0)
-                                    .child(self.icon(Shuffle, INK))
-                                    .child(weight("Shuffle", 16., INK, 500.)),
+                                line()
+                                    .gap(8.)
+                                    .child(
+                                        secondary(click("shuffle", A::ShuffleSource))
+                                            .size(126., 40.)
+                                            .center()
+                                            .gap(6.)
+                                            .disabled(m.total == 0)
+                                            .child(self.icon(Shuffle, INK))
+                                            .child(weight("Shuffle", 16., INK, 500.)),
+                                    )
+                                    .child(self.heart("artist-star", Media::Artist, artist)),
                             ),
                     ),
             );
@@ -286,8 +291,16 @@ impl Music {
                             .justify_end()
                             .gap(8.)
                             .child(weight(&album.title, 20., INK, 650.))
-                            .child(label(&album.release_info, 14., DIM))
-                            .child(play),
+                            .child(label(
+                                self.album_caption(album, album.release_info.clone()),
+                                14.,
+                                DIM,
+                            ))
+                            .child(line().gap(8.).child(play).child(self.heart(
+                                format!("release-star-{i}"),
+                                Media::Album,
+                                album,
+                            ))),
                     ),
             );
         }
@@ -323,7 +336,7 @@ impl Music {
             let mut buttons = line()
                 .h(40.)
                 .gap(5.)
-                .child(action("play-album", A::Activate(0), PlayFill, "Play", true))
+                .child(action("play-album", A::PlaySource, PlayFill, "Play", true))
                 .child(action(
                     "shuffle",
                     A::ShuffleSource,
@@ -331,6 +344,12 @@ impl Music {
                     "Shuffle",
                     false,
                 ));
+            if matches!(m.view, View::Album { .. }) {
+                buttons = buttons.child(self.heart("album-star", Media::Album, it));
+                if let Some(count) = m.plays(Media::Album, &it.id) {
+                    buttons = buttons.child(label(play_label(count), 12., DIM));
+                }
+            }
             if let Some(p) = m.current_playlist().filter(|p| !p.readonly) {
                 buttons = buttons
                     .child(
@@ -380,7 +399,10 @@ impl Music {
             );
         } else if matches!(
             m.view,
-            View::Songs(_) | View::Playlist { .. } | View::Discography { .. }
+            View::Songs(_)
+                | View::Favorites(Media::Song)
+                | View::Playlist { .. }
+                | View::Discography { .. }
         ) {
             let mut buttons = line()
                 .key("track-actions")
@@ -396,10 +418,21 @@ impl Music {
                         .child(self.icon(Shuffle, INK))
                         .child(weight("Shuffle", 14., INK, 500.)),
                 );
-            if matches!(m.view, View::Discography { .. }) {
+            if let View::Discography { id, name } = &m.view {
+                buttons = buttons
+                    .child(weight(name, 16., INK, 600.).shrink())
+                    .child(self.heart(
+                        "artist-star",
+                        Media::Artist,
+                        &Item {
+                            id: id.clone(),
+                            title: name.clone(),
+                            ..Default::default()
+                        },
+                    ));
                 return bar.child(buttons);
             }
-            if !matches!(m.view, View::Songs(_)) {
+            if matches!(m.view, View::Playlist { .. }) {
                 buttons = buttons.child(weight(m.view.name(), 16., INK, 600.))
             }
             bar = bar.child(buttons)
@@ -410,6 +443,9 @@ impl Music {
                 SongField::Artist => ("artist", "Artist"),
                 SongField::Album => ("album", "Album"),
             };
+            if !matches!(m.view, View::Songs(_)) {
+                return label(t, 12., DIM);
+            }
             let active = m.sort_icon(field).is_some();
             click(key, A::Sort(field)).child(label(t, 12., if active { INK } else { DIM }))
         };
@@ -443,6 +479,10 @@ impl Music {
             }
             headers = headers.child(el().w(40.)).child(title).child(album);
         }
+        if l.list >= 470. {
+            headers = headers.child(right("Plays", 44.));
+        }
+        headers = headers.child(el().w(28.));
         bar.child(
             headers
                 .key(if matches!(m.view, View::Album { .. }) {
@@ -460,6 +500,21 @@ impl Music {
         let Some(it) = self.m.item(i) else {
             return outer;
         };
+        if self.m.view == View::Favorites(Media::Artist) {
+            return outer.child(
+                line()
+                    .gap(12.)
+                    .child(
+                        click(format!("artist-open-{i}"), A::Activate(i))
+                            .h(44.)
+                            .gap(12.)
+                            .grow(1.)
+                            .child(self.art(it, 40.))
+                            .child(weight(&it.title, 14., INK, 500.).shrink()),
+                    )
+                    .child(self.heart(format!("artist-star-{i}"), Media::Artist, it)),
+            );
+        }
         let selected = self.m.selected.rows.contains(&i);
         let playing = self.m.now.as_ref().is_some_and(|n| n.id == it.id);
 
@@ -537,7 +592,24 @@ impl Music {
                 .child(line().key("track-album").w(l.album).child(album))
         }
         if self.m.view != View::Artists {
-            song = song.child(row_time(&it.time, playing).key("track-time"))
+            if l.list >= 470. {
+                song = song.child(
+                    right(
+                        self.m
+                            .plays(Media::Song, &it.id)
+                            .map_or_else(|| "–".into(), |n| n.to_string()),
+                        44.,
+                    )
+                    .key("play-count"),
+                );
+            }
+            song = song
+                .child(if it.unavailable {
+                    el().w(28.)
+                } else {
+                    self.heart(format!("track-star-{i}"), Media::Song, it)
+                })
+                .child(row_time(&it.time, playing).key("track-time"))
         }
         let outer = outer
             .label(format!("{} by {}", it.title, it.artist))
@@ -582,10 +654,180 @@ impl Music {
                     .cursor(Cursor::Pointer)
                     .child(self.art(it, n - 16.))
                     .child(el().h(8.))
-                    .child(weight(&it.title, 14., INK, 500.).w_full())
-                    .child(label(caption, 12., DIM).w_full()),
+                    .child(
+                        line()
+                            .w_full()
+                            .child(weight(&it.title, 14., INK, 500.).grow(1.).shrink())
+                            .child(
+                                self.heart(format!("tile-star-{i}"), Media::Album, it)
+                                    .h(20.),
+                            ),
+                    )
+                    .child(label(self.album_caption(it, caption), 12., DIM).w_full()),
             ),
             Source::Album(it.id.clone(), Some(i)),
         )
+    }
+}
+
+fn play_label(n: i64) -> String {
+    format!("{n} {}", if n == 1 { "play" } else { "plays" })
+}
+impl Music {
+    pub(super) fn heart(&self, key: impl Into<String>, kind: Media, it: &Item) -> El {
+        let on = self.m.starred(kind, &it.id);
+        let hint = if on {
+            format!("Remove {} from favorites", it.title)
+        } else {
+            format!("Add {} to favorites", it.title)
+        };
+        click(key, A::SetStar(kind, it.id.clone(), !on))
+            .size(28., 28.)
+            .center()
+            .label(&hint)
+            .help(&hint)
+            .disabled(it.id.is_empty())
+            .child(self.icon(
+                if on { HeartFill } else { Heart },
+                if on { ACCENT } else { DIM },
+            ))
+    }
+    fn album_caption(&self, it: &Item, caption: String) -> String {
+        match self.m.plays(Media::Album, &it.id) {
+            Some(n) if n > 0 => [caption, play_label(n)]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" • "),
+            _ => caption,
+        }
+    }
+    pub(super) fn refresh_page(&self) -> El {
+        let mut r = line().gap(6.).justify_end();
+        let stale = self.m.stale();
+        if stale {
+            r = r.child(label("Saved data", 12., DIM).key("saved-page").shrink());
+        }
+        r.child(
+            click("refresh-page", A::RefreshPersonal)
+                .help(if stale {
+                    "Could not update. Retry"
+                } else {
+                    "Refresh page"
+                })
+                .label("Refresh page")
+                .size(32., 32.)
+                .center()
+                .child(self.icon(ArrowsClockwise, if stale { ACCENT } else { INK })),
+        )
+    }
+    pub(super) fn favorite_tabs(&self, kind: Media) -> El {
+        let mut tabs = line().gap(4.);
+        for (k, name) in [
+            (Media::Song, "Songs"),
+            (Media::Album, "Albums"),
+            (Media::Artist, "Artists"),
+        ] {
+            let tab = click(format!("favorites-{name}"), A::Open(View::Favorites(k)))
+                .h(32.)
+                .px(12.)
+                .child(weight(name, 14., if k == kind { INK } else { DIM }, 500.));
+            tabs = tabs.child(if k == kind {
+                tab.fill(rgb(SELECT))
+            } else {
+                tab
+            });
+        }
+        col()
+            .gap(10.)
+            .padding(8.)
+            .child(
+                line()
+                    .child(weight("Favorites", 26., INK, 650.).grow(1.))
+                    .child(self.refresh_page()),
+            )
+            .child(tabs)
+    }
+    pub(super) fn home(&self, l: Layout) -> El {
+        let mut page = col()
+            .key("viewport")
+            .grow(1.)
+            .min_h(0.)
+            .scroll(ScrollSpec::default())
+            .on_scroll_offset({
+                let offset = self.offset.clone();
+                move |p| offset.set(p)
+            })
+            .px(16.)
+            .pt(TOP + 12.)
+            .pb(PLAYER + 20.)
+            .gap(16.)
+            .child(
+                line()
+                    .child(weight("Home", 28., INK, 700.).grow(1.))
+                    .child(self.refresh_page()),
+            );
+        let cols = (((l.main - 20.) / 172.) as usize).max(2);
+        let w = (l.main - 32. - 12. * (cols - 1) as f32) / cols as f32;
+        for (i, title) in ["Recently played", "Frequently played"]
+            .into_iter()
+            .enumerate()
+        {
+            let albums = &self.m.home[i];
+            let last = albums.len().saturating_sub(1) / cols;
+            let at = self.m.home_page[i].min(last);
+            let mut heading = line().h(32.).child(weight(title, 19., INK, 600.).grow(1.));
+            if last > 0 {
+                for (dir, icon, target, disabled) in [
+                    ("previous", CaretLeftFill, at.saturating_sub(1), at == 0),
+                    ("next", CaretRightFill, at + 1, at == last),
+                ] {
+                    heading = heading.child(
+                        click(format!("home-{i}-{dir}"), A::HomePage(i, target))
+                            .label(format!("{title} {dir}"))
+                            .size(32., 32.)
+                            .center()
+                            .disabled(disabled)
+                            .child(self.icon(icon, if disabled { QUIET } else { INK })),
+                    );
+                }
+            }
+            let mut cards = row().gap(12.);
+            for (j, a) in albums.iter().skip(at * cols).take(cols).enumerate() {
+                let open = A::Open(View::Album {
+                    id: a.id.clone(),
+                    name: a.title.clone(),
+                });
+                cards = cards.child(
+                    col()
+                        .w(w)
+                        .child(
+                            click(format!("home-{i}-{j}"), open.clone())
+                                .label(&a.title)
+                                .child(self.art(a, w)),
+                        )
+                        .child(
+                            line()
+                                .pt(4.)
+                                .child(
+                                    click(format!("home-title-{i}-{j}"), open)
+                                        .grow(1.)
+                                        .min_w(0.)
+                                        .child(weight(&a.title, 14., INK, 500.).shrink()),
+                                )
+                                .child(self.heart(format!("home-star-{i}-{j}"), Media::Album, a)),
+                        )
+                        .child(label(self.album_caption(a, a.artist.clone()), 12., DIM)),
+                );
+            }
+            if albums.is_empty() {
+                cards = cards.child(label("No albums yet", 14., DIM).py(16.));
+            }
+            page = page.child(col().gap(8.).child(heading).child(cards));
+        }
+        col()
+            .grow(1.)
+            .min_h(0.)
+            .child(page.scroll_bar_styled(library_bar()))
     }
 }

@@ -43,6 +43,88 @@ impl<I> Model<I> {
             Event::PlaylistRenamed(old, new) => self.rename_playlist(old, new),
             Event::PlaylistIssues(issues) => self.playlist_issues = issues,
             Event::LoggingOut(active) => self.logging_out = active,
+            Event::Stats(counts, home) => {
+                for (kind, values) in counts {
+                    self.counts.entry(kind).or_default().extend(values);
+                }
+                self.home = home;
+            }
+            Event::StarChanged(kind, id, wanted) => {
+                if let Some(map) = self.star_intents.get_mut(&kind)
+                    && let Some((_, count)) = map.get_mut(&id)
+                {
+                    *count -= 1;
+                    if *count == 0 {
+                        map.remove(&id);
+                    }
+                }
+                let ids = self.stars.entry(kind).or_default();
+                if wanted {
+                    ids.insert(id);
+                } else {
+                    ids.remove(&id);
+                }
+                self.invalidate_favorites();
+            }
+            Event::Stars(stars) => {
+                self.stars = stars;
+                self.invalidate_favorites();
+            }
+            Event::StarBatch(changes) => {
+                for (kind, id, wanted) in changes {
+                    let ids = self.stars.entry(kind).or_default();
+                    if wanted {
+                        ids.insert(id);
+                    } else {
+                        ids.remove(&id);
+                    }
+                }
+                // A changed star timestamp also changes the position of a row.
+                self.invalidate_favorites();
+            }
+            Event::PersonalPending(pending) => self.personal_pending = pending,
+            Event::PersonalError(r) => {
+                self.failures.insert(r);
+            }
+            Event::AlbumUpdated {
+                id,
+                cover,
+                moved_from,
+            } => {
+                self.failed.remove(&cover);
+                self.album_art.insert(id.clone(), cover);
+                let affected = |view: &View| match view {
+                    View::Album { id: other, .. } => other == &id || moved_from.contains(other),
+                    View::Home | View::Artists | View::Favorites(Media::Artist) => false,
+                    _ => true,
+                };
+                self.recent.retain(|(v, _)| !affected(v));
+                if affected(&self.view) {
+                    self.show(self.view.clone());
+                    self.scroll = None;
+                }
+                if self.search.focused && !self.search.text.is_empty() {
+                    self.send(Request::Search(self.search.text.clone()));
+                }
+            }
+            Event::TrackAvailability => {
+                self.recent
+                    .retain(|(v, _)| !matches!(v, View::Playlist { .. }));
+                if matches!(self.view, View::Playlist { .. }) {
+                    self.show(self.view.clone());
+                    self.scroll = None;
+                }
+            }
+            Event::ArtistUpdated(id) => {
+                let matches_artist = |v: &View| matches!(v,View::Artist{id:key,..} if key==&id);
+                self.recent.retain(|(v, _)| !matches_artist(v));
+                if matches_artist(&self.view) {
+                    self.show(self.view.clone());
+                }
+            }
+            Event::PersonalReady(r) => {
+                self.failures.remove(&r);
+            }
             Event::Features(features) => self.playlist_comments = features.playlist_comments,
             Event::Session(url, user) => return self.start_session(url, user),
             Event::AlbumArt(map) => {
@@ -165,6 +247,13 @@ impl<I> Model<I> {
     }
 
     fn start_session(&mut self, url: String, user: String) -> Vec<I> {
+        self.personal_pending = Default::default();
+        self.stars.clear();
+        self.star_intents.clear();
+        self.counts.clear();
+        self.home = Default::default();
+        self.home_page = [0, 0];
+        self.failures.clear();
         self.playlist_comments = true;
         self.unplayable.clear();
         self.playlist_issues.clear();

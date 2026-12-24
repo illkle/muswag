@@ -81,11 +81,22 @@ fn artist_profile_lists_albums_but_shuffles_tracks() -> Result<()> {
     assert_eq!(detail.title, "Credited name");
     assert_eq!(detail.own_albums, 1);
     assert_eq!(page.rows[1].id, "b");
+    state.select_groups(
+        Media::Album,
+        vec![page.rows[1].id.clone()],
+        Destination::Add(None, QueueGap::Enqueue),
+    )?;
     assert_eq!(
-        state.artist_selection("artist", std::iter::once(1..2).collect())?,
+        state
+            .queue
+            .upcoming()
+            .iter()
+            .map(|o| o.id.as_str())
+            .collect::<Vec<_>>(),
         ["2", "3"]
     );
-    state.start_source(view, None)?;
+    state.queue.clear();
+    state.start_source(view, PlayFrom::Shuffle)?;
     let mut ids = std::iter::once(state.queue.current.as_ref().unwrap())
         .chain(state.queue.upcoming())
         .map(|song| song.id.as_str())
@@ -129,8 +140,8 @@ fn playlist_pages_keep_full_order_artwork_duration_and_pending_edits() -> Result
     let first = s.page(&view, 0)?;
     assert_eq!(first.total, 207);
     assert!(first.rows[1].unavailable);
-    assert!(s.playlist_start("mix", Some(1)).is_err());
-    assert_eq!(s.playlist_start("mix", Some(2))?, Some(1));
+    assert_eq!(s.playlist_start("mix", 1)?, 1);
+    assert_eq!(s.playlist_start("mix", 2)?, 1);
     assert_eq!(first.rows.len(), PAGE);
     assert_eq!(first.playlist_art, [0, 61, 122, 182]);
     assert_eq!(
@@ -263,7 +274,9 @@ fn selected_rows_use_the_order_captured_before_the_worker_runs() -> Result<()> {
     state.prefs.album_order = AlbumOrder::YearDesc;
     let ranges = vec![0..1, 2..3];
     assert_eq!(
-        state.selected_ids(View::Albums, ranges.clone(), AlbumOrder::Year)?,
+        state
+            .selected_groups(&View::Albums, ranges.clone(), AlbumOrder::Year)?
+            .1,
         ["a", "b"]
     );
     let order = SongOrder {
@@ -271,7 +284,9 @@ fn selected_rows_use_the_order_captured_before_the_worker_runs() -> Result<()> {
         descending: true,
     };
     assert_eq!(
-        state.selected_ids(View::Songs(order), ranges, AlbumOrder::Year)?,
+        state
+            .selected_groups(&View::Songs(order), ranges, AlbumOrder::Year)?
+            .1,
         ["c", "a"]
     );
     Ok(())
@@ -305,5 +320,101 @@ fn old_song_window_without_next_resumes_in_saved_descending_order() -> Result<()
     s.persist()?;
     let saved: serde_json::Value = s.db.load("queue_live")?;
     assert_eq!(saved["window"]["source"]["Songs"], "artist-desc");
+    Ok(())
+}
+
+#[test]
+fn visible_favorites_are_captured_before_the_worker_or_dialog_can_reorder_them() -> Result<()> {
+    use crate::{Action, Model};
+    let dir = tempfile::tempdir()?;
+    let (mut state, _) = state(dir.path())?;
+    state.client = Some(Client::new(Credentials::new(
+        "http://127.0.0.1:1",
+        "fixture",
+        "fixture",
+    )?)?);
+    state.db.replace(&Snapshot {
+        songs: ["a", "b"]
+            .map(|id| Record {
+                id: id.into(),
+                ..Default::default()
+            })
+            .to_vec(),
+        playlists: vec![Playlist {
+            id: "mix".into(),
+            name: "Mix".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })?;
+    state.library()?;
+    for id in ["a", "b"] {
+        state.db.want_star(Media::Song, id, true)?;
+    }
+    let (worker, requests) = test_worker();
+    let mut model = Model::<()>::with_worker(worker);
+    model.online = true;
+    model.view = View::Favorites(Media::Song);
+    model.set_page(0, state.page(&model.view, 0)?);
+    let clicked = model.item(0).unwrap().id.clone();
+    model.act(Action::Select(0, false, false));
+    model.act(Action::Add);
+    model.act(Action::Append("mix".into()));
+    model.act(Action::CreateSelected);
+    let writer = state.db.sync_connection()?;
+    writer.want_star(Media::Song, &clicked, false)?;
+    model.set_page(0, state.page(&model.view, 0)?);
+    assert_ne!(model.item(0).unwrap().id, clicked);
+    model.form.fields[0].1 = "From selection".into();
+    model.act(Action::Submit);
+    for _ in 0..3 {
+        state.handle(requests.try_recv()?)?;
+    }
+    assert_eq!(state.queue.upcoming()[0].id, clicked);
+    assert_eq!(state.playlists.len(), 2);
+    for p in state.playlists.iter() {
+        assert_eq!(p.songs, std::slice::from_ref(&clicked));
+    }
+    Ok(())
+}
+
+#[test]
+fn unloaded_ranges_reject_a_changed_list_without_partial_additions() -> Result<()> {
+    use crate::{Action, Model};
+    let dir = tempfile::tempdir()?;
+    let (mut state, _) = state(dir.path())?;
+    let mut writer = state.db.sync_connection()?;
+    for i in 0..=PAGE {
+        writer.want_star(Media::Song, &i.to_string(), true)?;
+    }
+    let mut snapshot = Snapshot {
+        songs: (0..=PAGE)
+            .map(|i| Record {
+                id: i.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    writer.replace(&snapshot)?;
+    for v in [View::Favorites(Media::Song), View::songs()] {
+        let (worker, requests) = test_worker();
+        let mut model = Model::<()>::with_worker(worker);
+        model.online = true;
+        model.view = v.clone();
+        model.set_page(0, state.page(&model.view, 0)?);
+        model.act(Action::Select(0, false, false));
+        model.act(Action::Select(PAGE, true, false));
+        model.act(Action::Add);
+        if matches!(v, View::Favorites(_)) {
+            writer.want_star(Media::Song, "new", true)?;
+        } else {
+            snapshot.songs[0].title = "reordered".into();
+            writer.replace(&snapshot)?;
+        }
+        let e = state.handle(requests.try_recv()?).unwrap_err();
+        assert!(e.to_string().contains("list changed"), "{e}");
+        assert!(state.queue.upcoming().is_empty());
+    }
     Ok(())
 }

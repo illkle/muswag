@@ -289,18 +289,27 @@ impl Music {
             .border(1., rgb(TRACK))
             .modal_tx(true, |s: &mut Self, tx| s.act(A::Cancel, tx))
             .child(weight(title, 16., INK, 550.).pr(22.));
-        panel=match d {
-            Sync=>self.sync_panel(panel),
-            About=>self.updates_panel(panel),
-            Playback=>self.engine_panel(panel),
-            Cache=>panel.child(self.fields(d)).child(prose("Tracks you haven’t played recently are removed first. Enter 0 to clear and disable the cache.",14.,DIM)),
-            Login|Create|Edit|Audio=>panel.child(self.fields(d)),
-            Delete=>{
-                let name=m.form.original.as_ref().map_or("",|p|p.name.as_str());
-                panel.child(prose(format!("“{name}” will be removed from this device and from the server. This action cannot be undone."),14.,DIM))
+        panel = match d {
+            Sync => self.sync_panel(panel),
+            About => self.updates_panel(panel),
+            Playback => self.engine_panel(panel),
+            Cache => panel.child(self.fields(d)).child(prose(
+                "Tracks you haven’t played recently are removed first. Enter 0 to clear and disable the cache.",
+                14., DIM,
+            )),
+            Login | Create | Edit | Audio => panel.child(self.fields(d)),
+            Delete => {
+                let name = m.form.original.as_ref().map_or("", |p| p.name.as_str());
+                panel.child(prose(
+                    format!("“{name}” will be removed from this device and from the server. This action cannot be undone."),
+                    14., DIM,
+                ))
             }
-            Logout=>panel.child(prose("Playback will stop and the library, audio cache and queue will be cleared on this computer. Your music and playlists stay on the server and sync again when you log back in.",14.,DIM)),
-            _=>unreachable!(),
+            Logout => panel.child(prose(
+                "Logging out clears this device’s library, audio cache, queue and listening history. Music and saved changes stay on the server.",
+                14., DIM,
+            )),
+            _ => unreachable!(),
         };
         panel = self.feedback(panel);
         if d != Logout {
@@ -320,10 +329,15 @@ impl Music {
                     .justify_end()
                     .gap(8.)
                     .child(button("cancel", "Cancel", A::Cancel, false));
-            if d == Logout && !m.pending_changes.is_empty() {
+            if d == Logout && (!m.pending_changes.is_empty() || !m.personal_pending.is_empty()) {
                 panel = panel
                     .child(prose(
-                        "You have unsynced playlist changes.",
+                        format!(
+                            "Pending changes · {} playlists, {} favorites, {} listens",
+                            m.pending_changes.len(),
+                            m.personal_pending.edits,
+                            m.personal_pending.listens
+                        ),
                         14.,
                         theme::DANGER,
                     ))

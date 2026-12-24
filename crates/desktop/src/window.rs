@@ -54,14 +54,23 @@ impl Music {
 
     fn library_content(&self, l: Layout, show_glow: bool) -> El {
         let m = &self.m;
-        let albums = m.view == View::Albums;
-        if matches!(m.view, View::Discography { .. }) {
+        let albums = matches!(m.view, View::Albums | View::Favorites(Media::Album));
+        if m.view == View::Home {
+            self.home(l)
+        } else if matches!(m.view, View::Discography { .. }) {
             self.discography(l, show_glow)
         } else if matches!(m.view, View::Artist { .. }) {
             self.artist_page(l)
         } else {
             let mut content = col().grow(1.).min_h(0.);
-            let heading = if albums || m.view == View::Artists {
+            let heading = if let View::Favorites(kind) = m.view {
+                let tabs = self.favorite_tabs(kind);
+                if kind == Media::Song {
+                    tabs.child(self.heading(l))
+                } else {
+                    tabs
+                }
+            } else if albums || m.view == View::Artists {
                 el().h(0.)
             } else {
                 self.heading(l)

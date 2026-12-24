@@ -3,6 +3,10 @@ use super::*;
 
 #[derive(Clone)]
 pub enum Action {
+    SetStar(Media, String, bool),
+    RefreshPersonal,
+    ResolvePersonal(muswag_library::personal::Issue, bool),
+    HomePage(usize, usize),
     Open(View),
     FocusSearch,
     ClearSearch,
@@ -14,6 +18,7 @@ pub enum Action {
     Forward,
     ShowQueue,
     Shuffle,
+    PlaySource,
     ShuffleSource,
     Mute,
     Volume(f64),
@@ -80,6 +85,25 @@ impl<I> Model<I> {
         }
         match a {
             Action::FocusSearch | Action::ClearSearch => self.search.focused = true,
+            Action::SetStar(kind, id, wanted) => {
+                // Capture the rendered intent. Two clicks can arrive before the first
+                // local write is acknowledged or a new frame has been rendered.
+                let pending = self
+                    .star_intents
+                    .entry(kind)
+                    .or_default()
+                    .entry(id.clone())
+                    .or_insert((!wanted, 0));
+                pending.0 = !pending.0;
+                pending.1 += 1;
+                let wanted = pending.0;
+                self.send(Request::SetStar(kind, id, wanted))
+            }
+            Action::RefreshPersonal => self.open_personal(true),
+            Action::ResolvePersonal(issue, retry) => {
+                self.send(Request::ResolvePersonal(issue, retry))
+            }
+            Action::HomePage(i, page) => self.home_page[i] = page,
             Action::Open(v) => self.navigate(v),
             Action::Back => self.go_back(),
             Action::Forward => self.go_forward(),
@@ -101,7 +125,10 @@ impl<I> Model<I> {
             Action::ClearCovers => self.send(Request::ClearCovers(self.session)),
             Action::SyncLibrary => self.send(Request::Sync),
             Action::Shuffle => self.control(Control::Shuffle(!self.shuffle)),
-            Action::ShuffleSource => self.control(Control::Start(self.view.clone(), None)),
+            Action::PlaySource => self.control(Control::Start(self.view.clone(), PlayFrom::First)),
+            Action::ShuffleSource => {
+                self.control(Control::Start(self.view.clone(), PlayFrom::Shuffle))
+            }
             Action::Mute => self.control(Control::Volume(
                 (self.volume * 100.).round() as u8,
                 !self.muted,

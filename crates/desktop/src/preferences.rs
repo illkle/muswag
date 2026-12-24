@@ -62,6 +62,79 @@ impl Music {
             },
             button("clear-covers", "Clear cache", A::ClearCovers, false),
         ));
+        let mut cache = col()
+            .gap(8.)
+            .child(weight("Page cache", 14., INK, 550.))
+            .child(prose(
+                "Refresh on open after this many minutes. Enter 0 to refresh every time.",
+                13.,
+                DIM,
+            ));
+        for (i, (name, _)) in m.form.fields.iter().enumerate().skip(1) {
+            cache = cache.child(
+                line()
+                    .gap(10.)
+                    .child(label(*name, 14., INK).grow(1.))
+                    .child(self.form_input(i, "0", false).w(86.))
+                    .child(label("min", 13., DIM)),
+            );
+        }
+        panel = panel.child(divider()).child(cache);
+        let outbox = &m.personal_pending;
+        if !outbox.is_empty() {
+            panel = panel
+                .child(divider())
+                .child(weight("Favorites and listens", 14., INK, 550.))
+                .child(label(
+                    format!(
+                        "{} favorite changes · {} listens pending",
+                        outbox.edits, outbox.listens
+                    ),
+                    13.,
+                    DIM,
+                ));
+            if outbox.issues.iter().any(|issue| !issue.retryable) {
+                panel = panel.child(prose(
+                    "The server may have received these listens. Keep them locally to avoid sending duplicates.",
+                    13., DIM,
+                ));
+            }
+            for (i, issue) in outbox.issues.iter().enumerate() {
+                let mut actions = line()
+                    .gap(6.)
+                    .child(label(&issue.title, 13., INK).grow(1.).shrink());
+                if issue.retryable {
+                    actions = actions.child(button(
+                        format!("retry-favorite-{i}"),
+                        "Retry",
+                        A::ResolvePersonal(issue.clone(), true),
+                        false,
+                    ));
+                }
+                panel = panel
+                    .child(label(
+                        if !issue.retryable {
+                            "Unconfirmed listen"
+                        } else if issue.listen {
+                            "Listen rejected"
+                        } else {
+                            "Favorite change rejected"
+                        },
+                        12.,
+                        DIM,
+                    ))
+                    .child(actions.child(button(
+                        format!("resolve-personal-{i}"),
+                        if issue.listen {
+                            "Keep local"
+                        } else {
+                            "Use server"
+                        },
+                        A::ResolvePersonal(issue.clone(), false),
+                        false,
+                    )));
+            }
+        }
         if !m.pending_changes.is_empty() {
             let mut pending = col()
                 .key("pending-list")

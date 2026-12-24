@@ -83,6 +83,16 @@ impl<I> Model<I> {
             layout.album = compact.album;
             layout.list = compact.list;
         }
+        let reserved = if layout.list >= 470. { 96. } else { 40. };
+        // Preserve the center of wide rows as a drag target. Otherwise the
+        // album link takes over playlist reordering at the row midpoint.
+        let from_album = if artist || matches!(self.view, View::Album { .. }) {
+            (reserved / 2.0_f32).min(layout.album)
+        } else {
+            (layout.album - 96.).clamp(reserved / 2., reserved)
+        };
+        layout.title -= reserved - from_album;
+        layout.album -= from_album;
         layout
     }
 }

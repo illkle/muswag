@@ -184,6 +184,7 @@ impl State {
         Ok(())
     }
     fn play(&mut self, paused: bool) -> Result<()> {
+        self.personal.clock.break_run();
         self.seek = Default::default();
         self.prefetched = None;
         self.source = None;
@@ -273,6 +274,17 @@ impl State {
         bail!("Playback failed after retrying. Check mpv and your server connection")
     }
     pub(super) fn playback(&mut self, u: Update) -> Result<()> {
+        if !matches!(
+            u,
+            Update::Position(_) | Update::CacheFill(_) | Update::Duration(_)
+        ) {
+            self.personal.clock.break_run();
+        }
+        if let Update::Duration(d) = u
+            && let Some(item) = &self.queue.current
+        {
+            self.personal.clock.duration(item.key, d);
+        }
         match u {
             Update::SeekResult(success) => {
                 let Some(target) = self.seek.pending.pop_front() else {
@@ -295,6 +307,7 @@ impl State {
                 }
                 self.seek.hold_paused = false;
                 self.position = pos;
+                self.listen_tick(pos)?;
                 if self.playing
                     && pos > 0.
                     && let Some(source) = &self.source
@@ -303,7 +316,7 @@ impl State {
                 }
                 self.emit_position();
                 if self.last_save.elapsed() > Duration::from_secs(3) {
-                    self.db.save("position", &pos)?;
+                    self.db.save_progress(pos, &self.personal.clock)?;
                     self.last_save = Instant::now();
                 }
                 return Ok(());
@@ -330,6 +343,9 @@ impl State {
                     self.playing = false;
                     self.buffering = false;
                     self.position = 0.;
+                    // Another Play after EOF starts a new listen even when the
+                    // last occurrence remains selected.
+                    self.personal.clock = Default::default();
                     self.persist()?;
                     return self.transport();
                 }
@@ -361,6 +377,7 @@ impl State {
     }
     fn seek_to(&mut self, seconds: f64) -> Result<()> {
         if let Some(p) = &mut self.player {
+            self.personal.clock.break_run();
             p.seek(seconds)?;
             if self.seek.pending.is_empty() {
                 self.seek.confirmed = self.position;
@@ -374,19 +391,65 @@ impl State {
     fn set_position(&mut self, seconds: f64) -> Result<()> {
         self.position = seconds;
         self.emit_position();
-        self.db.save("position", &seconds)?;
+        self.db.save_progress(seconds, &self.personal.clock)?;
         self.last_save = Instant::now();
         Ok(())
     }
 
+    pub(super) fn play_group(
+        &mut self,
+        ids: Vec<String>,
+        name: String,
+        shuffle: bool,
+    ) -> Result<()> {
+        self.shuffled_source = None;
+        self.queue.shuffled = false;
+        self.queue.start(ids, (!shuffle).then_some(0));
+        self.queue.source_name = name;
+        self.load_current(false, false)
+    }
+
+    fn load_current(&mut self, backward: bool, paused: bool) -> Result<()> {
+        self.attempt = Attempt::start(backward);
+        self.position = 0.;
+        self.refresh_source(false)?;
+        self.begin(paused)?;
+        self.persist()?;
+        self.transport()
+    }
+
     pub(super) fn control(&mut self, c: Control) -> Result<()> {
         use Control::*;
+        if matches!(c, Start(..) | Next | Previous | Select(_) | Toggle) {
+            self.cancel_pending_play();
+        }
         let paused = matches!(c, Next | Previous) && self.queue.current.is_some() && !self.playing;
         let mut load = false;
         let mut backward = false;
         match c {
-            Start(v, index) => {
-                self.start_source(v, index)?;
+            Start(view, from) => {
+                // A header can be active before the album's first row exists.
+                // Attach it to the same read as any pending queue additions.
+                if !matches!(from, PlayFrom::Row { .. }) {
+                    let group = match &view {
+                        View::Artist { id, .. } | View::Discography { id, .. } => {
+                            Some((Media::Artist, id))
+                        }
+                        View::Album { id, .. } => Some((Media::Album, id)),
+                        _ => None,
+                    };
+                    if let Some((kind, id)) = group {
+                        return self.select_groups(
+                            kind,
+                            vec![id.clone()],
+                            Destination::Play {
+                                name: view.name().to_owned(),
+                                shuffle: matches!(from, PlayFrom::Shuffle),
+                            },
+                        );
+                    }
+                }
+                self.start_source(view, from)?;
                 load = true;
             }
             Toggle => {
@@ -421,7 +484,9 @@ impl State {
                     return Ok(());
                 }
                 if self.position > 5. || !self.queue.previous() {
-                    return self.seek_to(0.);
+                    self.personal.clock = Default::default();
+                    self.seek_to(0.)?;
+                    return Ok(());
                 }
                 backward = true;
                 load = true
@@ -433,6 +498,7 @@ impl State {
                     .as_ref()
                     .is_some_and(|item| item.key == key)
                 {
+                    self.personal.clock = Default::default();
                     self.seek_to(0.)?;
                     if !self.playing {
                         return self.control(Toggle);
@@ -475,11 +541,9 @@ impl State {
             }
         }
         if load {
-            self.attempt = Attempt::start(backward);
-            self.position = 0.;
-            self.refresh_source(false)?;
-            self.begin(paused)?;
-        } else if self.prefetch().is_err() {
+            return self.load_current(backward, paused);
+        }
+        if self.prefetch().is_err() {
             self.persist()?;
             return self.recover(false);
         }
