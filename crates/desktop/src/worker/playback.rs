@@ -307,7 +307,7 @@ impl State {
                 }
                 self.seek.hold_paused = false;
                 self.position = pos;
-                self.listen_tick(pos)?;
+                self.listen_tick(Instant::now(), pos)?;
                 if self.playing
                     && pos > 0.
                     && let Some(source) = &self.source

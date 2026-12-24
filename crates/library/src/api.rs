@@ -572,6 +572,9 @@ impl Client {
                 "Incomplete song list"
             );
             let songs = list(&response["searchResult3"], "song")?;
+            if songs.is_empty() {
+                break;
+            }
             let before = seen.len();
             for s in songs {
                 let record = Record::parse(s, Kind::Song)?;
@@ -582,9 +585,11 @@ impl Client {
                         .push(record);
                 }
             }
-            if before == seen.len() {
-                break;
-            }
+            // Publishing a partial scan would delete unseen standalone tracks.
+            ensure!(
+                seen.len() > before,
+                "The server repeated a song page. Try syncing again"
+            );
             offset += songs.len();
         }
         Ok(tracks)
@@ -608,15 +613,38 @@ fn playlist_details_require_a_complete_song_list_and_respect_ownership() -> Resu
 #[test]
 fn playlist_readers_are_bounded_and_keep_the_listing_order() -> Result<()> {
     let ids: Vec<_> = (0..35).map(|id| id.to_string()).collect();
-    let readers = std::sync::Mutex::new(HashSet::new());
-    let playlists = read_playlists(&ids, |id| {
-        readers.lock().unwrap().insert(std::thread::current().id());
-        Ok(Playlist {
-            id: id.into(),
-            ..Default::default()
-        })
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        mpsc,
+    };
+    let (started, calls) = mpsc::channel();
+    let active = AtomicUsize::new(0);
+    let peak = AtomicUsize::new(0);
+    let playlists = std::thread::scope(|scope| -> Result<_> {
+        let job = scope.spawn(|| {
+            read_playlists(&ids, |id| {
+                peak.fetch_max(active.fetch_add(1, Relaxed) + 1, Relaxed);
+                let (release, wait) = mpsc::channel();
+                started.send(release)?;
+                wait.recv_timeout(Duration::from_secs(5))?;
+                active.fetch_sub(1, Relaxed);
+                Ok(Playlist {
+                    id: id.into(),
+                    ..Default::default()
+                })
+            })
+        });
+        // Force overlapping reads and let later calls finish first.
+        let next = || calls.recv_timeout(Duration::from_secs(5));
+        let first = next()?;
+        next()?.send(())?;
+        first.send(())?;
+        for _ in 2..ids.len() {
+            next()?.send(())?;
+        }
+        job.join().unwrap()
     })?;
-    assert_eq!(readers.into_inner().unwrap().len(), 4);
+    assert!((2..=4).contains(&peak.into_inner()));
     assert_eq!(playlists.into_iter().map(|p| p.id).collect::<Vec<_>>(), ids);
     assert!(
         read_playlists(&ids, |id| {

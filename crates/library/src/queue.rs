@@ -754,16 +754,18 @@ mod tests {
             ["now", "a", "b", "a", "c", "d"].map(String::from).to_vec(),
             Some(0),
         );
-        q.move_queued(&[5, 2], Before(4));
-        assert_eq!(keys(&q), [3, 2, 5, 4, 6]);
-        q.move_queued(&[2, 5], After(2));
-        assert_eq!(keys(&q), [3, 2, 5, 4, 6]);
-        q.insert(vec!["z".to_owned()], Before(2));
-        q.remove_queued(&[4, 6]);
-        q.move_queued(&[7, 2], After(5));
-        q.insert(vec!["vanished".to_owned()], Before(4));
-        assert_eq!(keys(&q), [3, 5, 7, 2]);
-        assert_eq!(q.selected_ids(&[7, 2, 3]), ["b", "z", "a"]);
+        let [first_a, b, second_a, c, d]: [u64; 5] = keys(&q).try_into().unwrap();
+        q.move_queued(&[c, first_a], Before(second_a));
+        assert_eq!(keys(&q), [b, first_a, c, second_a, d]);
+        q.move_queued(&[first_a, c], After(first_a));
+        assert_eq!(keys(&q), [b, first_a, c, second_a, d]);
+        q.insert(vec!["z".to_owned()], Before(first_a));
+        let z = q.upcoming().iter().find(|row| row.id == "z").unwrap().key;
+        q.remove_queued(&[second_a, d]);
+        q.move_queued(&[z, first_a], After(c));
+        q.insert(vec!["vanished".to_owned()], Before(second_a));
+        assert_eq!(keys(&q), [b, c, z, first_a]);
+        assert_eq!(q.selected_ids(&[z, first_a, b]), ["b", "z", "a"]);
         assert_eq!(q.current.unwrap().id, "now");
     }
 
@@ -771,12 +773,14 @@ mod tests {
     fn selecting_current_or_consumed_rows_cannot_duplicate_history() {
         let mut q = Queue::default();
         q.start(["a", "b", "c"].map(String::from).to_vec(), Some(0));
-        assert!(!q.select(1));
+        let a = q.current.as_ref().unwrap().key;
+        let [b, c]: [u64; 2] = keys(&q).try_into().unwrap();
+        assert!(!q.select(a));
         assert!(!q.previous());
         assert!(q.advance());
-        assert!(!q.select(1));
-        q.remove_queued(&[1, 2]);
-        assert!(q.select(3));
+        assert!(!q.select(a));
+        q.remove_queued(&[a, b]);
+        assert!(q.select(c));
         assert!(q.upcoming().is_empty());
         assert!(!q.advance());
         assert!(q.previous());
@@ -787,17 +791,23 @@ mod tests {
     fn previous_and_next_follow_the_edited_list() {
         let mut q = Queue::default();
         q.start(["a", "b", "c"].map(String::from).to_vec(), Some(0));
+        let a = q.current.as_ref().unwrap().key;
+        let [b, c]: [u64; 2] = keys(&q).try_into().unwrap();
         q.insert(vec!["x".into(), "x".into(), "y".into()], Enqueue);
-        assert_eq!(keys(&q), [4, 5, 6, 2, 3]);
-        assert!(q.select(5));
-        assert_eq!(keys(&q), [6, 2, 3]);
+        let before = keys(&q);
+        assert_eq!(q.selected_ids(&before), ["x", "x", "y", "b", "c"]);
+        let [first, second, y]: [u64; 3] = before[..3].try_into().unwrap();
+        assert_ne!(first, second);
+        assert!(q.select(second));
+        assert_eq!(keys(&q), [y, b, c]);
         assert!(q.previous());
-        assert_eq!(q.current.as_ref().unwrap().key, 4);
+        assert_eq!(q.current.as_ref().unwrap().key, first);
         assert!(q.advance());
-        assert_eq!(q.current.as_ref().unwrap().key, 5);
+        assert_eq!(q.current.as_ref().unwrap().key, second);
         q.clear();
         q.insert(vec!["z".into()], Enqueue);
-        assert_eq!(keys(&q), [7]);
+        let [z]: [u64; 1] = keys(&q).try_into().unwrap();
+        assert!(z != a && !before.contains(&z));
         assert!(q.current.is_none());
     }
 
@@ -938,22 +948,26 @@ mod tests {
     fn drops_at_the_section_boundary_follow_the_target_row() {
         let mut q = Queue::default();
         q.start(["now", "a", "b"].map(String::from).to_vec(), Some(0));
+        let [a, b]: [u64; 2] = keys(&q).try_into().unwrap();
         q.insert(vec!["x".into()], Enqueue);
-        q.insert(vec!["y".into()], After(4));
-        q.insert(vec!["z".into()], Before(2));
-        assert_eq!(keys(&q), [4, 5, 6, 2, 3]);
+        let x = q.upcoming()[0].key;
+        q.insert(vec!["y".into()], After(x));
+        q.insert(vec!["z".into()], Before(a));
+        let y = q.upcoming()[1].key;
+        let z = q.upcoming()[2].key;
+        assert_eq!(q.selected_ids(&keys(&q)), ["x", "y", "z", "a", "b"]);
         assert_eq!(q.manual_len(), 2);
         // Move a song out of the manual section, then into it again.
-        q.move_queued(&[5], After(2));
+        q.move_queued(&[y], After(a));
         assert_eq!(q.manual_len(), 1);
-        q.move_queued(&[5], Before(4));
+        q.move_queued(&[y], Before(x));
         assert_eq!(q.manual_len(), 2);
-        q.move_queued(&[4], After(2));
+        q.move_queued(&[x], After(a));
         q.clear_manual();
-        assert_eq!(keys(&q), [6, 2, 4, 3]);
+        assert_eq!(keys(&q), [z, a, x, b]);
         assert_eq!(q.manual_len(), 0);
         q.clear_manual();
-        assert_eq!(keys(&q), [6, 2, 4, 3]);
+        assert_eq!(keys(&q), [z, a, x, b]);
         assert!(q.advance());
         assert_eq!(q.current.as_ref().unwrap().id, "z");
     }
@@ -965,12 +979,15 @@ mod tests {
             ["a", "b", "c", "d", "e"].map(String::from).to_vec(),
             Some(0),
         );
-        q.remove_queued(&[3]);
-        q.move_queued(&[5], Before(4));
-        q.insert(vec!["x".into()], After(2));
+        let [b, c, d, e]: [u64; 4] = keys(&q).try_into().unwrap();
+        q.remove_queued(&[c]);
+        q.move_queued(&[e], Before(d));
+        q.insert(vec!["x".into()], After(b));
+        let x = q.upcoming()[1].key;
+        assert_eq!(q.upcoming()[1].id, "x");
         q.shuffle(true);
-        assert_eq!(keys(&q)[1], 6);
+        assert_eq!(keys(&q)[1], x);
         q.shuffle(false);
-        assert_eq!(keys(&q), [2, 6, 5, 4]);
+        assert_eq!(keys(&q), [b, x, e, d]);
     }
 }

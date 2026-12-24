@@ -29,21 +29,60 @@ fn replay_after_eof_starts_a_new_listen_for_the_same_queue_item() -> Result<()> 
     let dir = tempfile::tempdir()?;
     let (mut state, _) = super::super::tests::state(dir.path())?;
     state.queue.start(vec!["song".to_owned()], Some(0));
-    let key = state.queue.current.as_ref().unwrap().key;
     let start = Instant::now();
-    for pass in 0..2 {
+    for pass in 1..=2 {
+        state.playing = true;
         state.playback(Update::Duration(32.))?;
-        let clock = &mut state.personal.clock;
-        assert_eq!(clock.key, Some(key));
-        assert!(!clock.tick(start, 0.));
-        assert!(
-            clock.tick(start + Duration::from_secs(16), 16.),
-            "pass {pass}"
-        );
-        clock.sent = true;
+        state.listen_tick(start, 0.)?;
+        state.listen_tick(start + Duration::from_secs(16), 16.)?;
         state.playback(Update::Ended)?;
-        assert_eq!(state.queue.current.as_ref().unwrap().key, key);
+        assert_eq!(state.db.personal_pending(None)?.listens, pass);
     }
+    Ok(())
+}
+
+#[test]
+fn restart_preserves_partial_and_already_submitted_listening_time() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let open = || super::super::tests::state(dir.path()).map(|pair| pair.0);
+    let start = Instant::now();
+    let mut state = open()?;
+    state.queue.start(vec!["song".to_owned()], Some(0));
+    state.playing = true;
+    state.playback(Update::Duration(32.))?;
+    state.listen_tick(start, 0.)?;
+    let started = state.personal.clock.started;
+    state.listen_tick(start + Duration::from_secs(10), 10.)?;
+    state.position = 10.;
+    state.persist()?;
+    assert!(state.db.claim_listen()?.is_none());
+    drop(state);
+
+    let mut state = open()?;
+    state.restore()?;
+    state.playing = true;
+    state.playback(Update::Duration(32.))?;
+    state.listen_tick(start, state.position)?;
+    state.listen_tick(start + Duration::from_secs(5), 15.)?;
+    assert!(state.db.claim_listen()?.is_none());
+    state.listen_tick(start + Duration::from_secs(6), 16.)?;
+    let sent = state
+        .db
+        .claim_listen()?
+        .context("missing listen after restart")?;
+    assert_eq!(sent.started, started);
+    state.db.finish_listen(sent.seq, true)?;
+    // No clean shutdown or extra progress checkpoint after reaching the threshold.
+    drop(state);
+
+    let mut state = open()?;
+    state.restore()?;
+    state.playing = true;
+    state.playback(Update::Duration(32.))?;
+    state.listen_tick(start, state.position)?;
+    state.listen_tick(start + Duration::from_secs(21), 31.)?;
+    assert!(state.db.claim_listen()?.is_none());
+    assert_eq!(state.db.counts()?[&Media::Song]["song"], 1);
     Ok(())
 }
 
@@ -173,22 +212,101 @@ fn uncatalogued_selection_waits_for_the_open_album_and_keeps_original_ids() -> R
     Ok(())
 }
 
+fn receive_reply(rx: &Receiver<Request>) -> Result<Request> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(request) = rx.try_recv() {
+            return Ok(request);
+        }
+        ensure!(Instant::now() < deadline, "missing HTTP completion");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn previous_accounts_late_favorites_cannot_repopulate_the_profile() -> Result<()> {
+    use tiny_http::{Response, Server};
+    let dir = tempfile::tempdir()?;
+    let (mut state, events) = super::super::tests::state(dir.path())?;
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", server.server_addr());
+    let (tx, rx) = unbounded();
+    state.tx = tx;
+    let open = |state: &mut State, user: &str| -> Result<_> {
+        state.db.login(&Credentials::new(&url, user, "fixture")?)?;
+        state.db.save("synced_at", &(millis() / 1000))?;
+        state.db.save(
+            "server_features",
+            &ServerFeatures {
+                playlist_comments: true,
+            },
+        )?;
+        state.restore()?;
+        let req = server
+            .recv_timeout(Duration::from_secs(5))?
+            .context("no favorites request")?;
+        ensure!(req.url() == "/rest/getStarred2.view", "unexpected method");
+        Ok(req)
+    };
+    let old = open(&mut state, "first")?;
+    state.handle(Request::Logout)?;
+    let new = open(&mut state, "second")?;
+    new.respond(Response::from_string(r#"{"subsonic-response":{"status":"ok","starred2":{"song":[{"id":"shared","title":"New","starred":"2026","playCount":2}]}}}"#))?;
+    state.handle(receive_reply(&rx)?)?;
+    assert!(state.db.is_starred(Media::Song, "shared")?);
+    while events.try_recv().is_ok() {}
+    old.respond(Response::from_string(r#"{"subsonic-response":{"status":"ok","starred2":{"song":[{"id":"shared","title":"Old","starred":"2025","playCount":99},{"id":"private","starred":"2025"}]}}}"#))?;
+    let request = receive_reply(&rx)?;
+    ensure!(
+        matches!(&request, Request::Personal(_, Message::Favorites(_, Ok(_)))),
+        "old response did not reach the writer"
+    );
+    state.handle(request)?;
+    assert!(events.is_empty());
+    drop(state);
+    let db = Library::open(dir.path(), None)?;
+    assert_eq!(db.credentials()?.unwrap().username, "second");
+    let (songs, total) = db.favorite_page(Media::Song, 0, 10)?;
+    assert_eq!(total, 1);
+    assert_eq!(songs[0].title, "New");
+    assert_eq!(db.counts()?[&Media::Song]["shared"], 2);
+    Ok(())
+}
+
 #[test]
 fn pending_reads_follow_the_last_open_page() -> Result<()> {
+    use tiny_http::{Response, Server};
     let dir = tempfile::tempdir()?;
     let (mut state, _) = super::super::tests::state(dir.path())?;
+    let server = Server::http("127.0.0.1:0").unwrap();
     state.client = Some(Client::new(Credentials::new(
-        "http://127.0.0.1:1",
+        &format!("http://{}", server.server_addr()),
         "fixture",
         "fixture",
     )?)?);
-    for id in 0..4 {
-        state
-            .personal
-            .running
-            .insert(Resource::Album(id.to_string()));
-    }
-    for id in 4..100 {
+    let (tx, rx) = unbounded();
+    state.tx = tx;
+    let receive = || -> Result<_> {
+        let mut req = server
+            .recv_timeout(Duration::from_secs(5))?
+            .context("no album request")?;
+        ensure!(req.url() == "/rest/getAlbum.view", "unexpected method");
+        let mut body = String::new();
+        req.as_reader().read_to_string(&mut body)?;
+        let id = body
+            .split('&')
+            .find_map(|p| p.strip_prefix("id="))
+            .context("missing album ID")?
+            .parse::<usize>()?;
+        Ok((id, req))
+    };
+    let reply = |(id, req): (usize, tiny_http::Request)| -> Result<()> {
+        req.respond(Response::from_string(serde_json::json!({"subsonic-response":{"status":"ok","album":{"id":id,"songCount":0}}}).to_string()))?;
+        Ok(())
+    };
+    // Saturate the four read slots, then navigate away before any complete.
+    let mut held = vec![];
+    for id in 0..100 {
         state.handle(Request::OpenPersonal(
             View::Album {
                 id: id.to_string(),
@@ -196,15 +314,27 @@ fn pending_reads_follow_the_last_open_page() -> Result<()> {
             },
             false,
         ))?;
+        if id < 4 {
+            held.push(receive()?);
+        }
     }
-    assert_eq!(state.personal.waiting, [Resource::Album("99".into())]);
+    reply(held.pop().unwrap())?;
+    state.handle(receive_reply(&rx)?)?;
+    let latest = receive()?;
+    assert_eq!(latest.0, 99);
+    held.push(latest);
     state.handle(Request::OpenPersonal(View::Home, false))?;
-    assert_eq!(
-        state.personal.waiting,
-        [Resource::Recent, Resource::Frequent]
-    );
     state.handle(Request::OpenPersonal(View::songs(), false))?;
-    assert!(state.personal.waiting.is_empty());
+    for request in held {
+        reply(request)?;
+        state.handle(receive_reply(&rx)?)?;
+    }
+    assert!(
+        state
+            .db
+            .fresh(&Resource::Album("99".into()), 1, millis() / 1000)?
+    );
+    assert!(state.personal.running.is_empty());
     Ok(())
 }
 
@@ -337,10 +467,11 @@ fn restored_timeouts_are_independent_and_force_bypasses_cache() -> Result<()> {
         Resource::Recent,
         Resource::Frequent,
     ];
-    for r in &resources {
+    // Each entry has 30 seconds left under its own policy.
+    for (r, age) in resources.iter().zip([270, 90, 150, 210, 210]) {
         state
             .db
-            .apply_personal(r, api::Update::default(), millis() / 1000)?;
+            .apply_personal(r, api::Update::default(), millis() / 1000 - age)?;
     }
     drop(state);
     let (mut state, _) = super::super::tests::state(dir.path())?;

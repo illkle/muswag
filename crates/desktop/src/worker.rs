@@ -55,12 +55,12 @@ impl Drop for Worker {
         }
     }
 }
-pub fn connect() -> (Worker, Receiver<Event>) {
+pub fn connect(profile: Option<PathBuf>) -> (Worker, Receiver<Event>) {
     let (events, rx) = unbounded();
     let (requests, work) = unbounded();
     let tx = requests.clone();
     let join = thread::spawn(move || {
-        if let Err(e) = run(events.clone(), tx, work) {
+        if let Err(e) = run(events.clone(), tx, work, profile) {
             let _ = events.try_send(Event::Error(format!("{e:#}")));
         }
     });
@@ -86,8 +86,16 @@ fn paths() -> Result<(PathBuf, Option<PathBuf>)> {
     }
     Ok((root.join("native"), legacy))
 }
-fn run(events: Sender<Event>, tx: Sender<Request>, work: Receiver<Request>) -> Result<()> {
-    let (root, legacy) = paths()?;
+fn run(
+    events: Sender<Event>,
+    tx: Sender<Request>,
+    work: Receiver<Request>,
+    profile: Option<PathBuf>,
+) -> Result<()> {
+    let (root, legacy) = match profile {
+        Some(root) => (root, None),
+        None => paths()?,
+    };
     let db = Library::open(&root, legacy.as_deref())?;
     let lock = fs::File::create(root.join("session.lock"))?;
     lock.try_lock()

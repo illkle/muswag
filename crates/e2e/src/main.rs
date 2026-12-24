@@ -41,6 +41,7 @@ fn main() -> Result<()> {
     playlists(app, profile.path(), &network.faults, &client)
         .context("playlist sync and queue restoration")?;
     import_and_logout(profile.path()).context("first launch from a signed login")?;
+    lost_replies(&client, &password).context("interrupted playlist and listen writes")?;
     let ui = ui_start.elapsed();
     drop(container);
     println!(
@@ -48,6 +49,114 @@ fn main() -> Result<()> {
         ui.as_secs_f32(),
         start.elapsed().as_secs_f32()
     );
+    Ok(())
+}
+
+// Start with pending offline edits on disk, independent of the UI journey.
+// Use the direct client to verify the server, bypassing the fault injector.
+fn lost_replies(client: &Client, password: &str) -> Result<()> {
+    use muswag_library::{
+        Change, Credentials, Library, Playlist,
+        personal::{Media, Resource},
+    };
+    use std::time::SystemTime;
+    let network = Network::new(&client.credentials().url)?;
+    let faults = &network.faults;
+    let dir = tempfile::tempdir()?;
+    let mut db = Library::open(dir.path(), None)?;
+    db.login(&Credentials::new(
+        &network.url(),
+        &client.credentials().username,
+        password,
+    )?)?;
+    let data = client.sync(|_| {})?;
+    let song = data
+        .songs
+        .iter()
+        .find(|s| s.duration > 30.)
+        .context("missing long track")?;
+    db.replace(&data)?;
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?;
+    db.save("synced_at", &now.as_secs())?;
+    db.log_listen(&song.id, now.as_millis() as i64 - 3600000, 31.)?;
+    let album = Resource::Album(song.album_id.clone());
+    let observer = tempfile::tempdir()?;
+    let mut reader = Library::open(observer.path(), None)?;
+    let mut plays = || -> Result<i64> {
+        reader.apply_personal(&album, client.personal(&album)?, 0)?;
+        Ok(reader
+            .counts()?
+            .get(&Media::Song)
+            .and_then(|v| v.get(&song.id))
+            .copied()
+            .unwrap_or_default())
+    };
+    let before = plays()?;
+    let mut local = Playlist {
+        id: "local-lost".into(),
+        name: "Interrupted".into(),
+        songs: vec![song.id.clone()],
+        ..Default::default()
+    };
+    faults.lose_scrobble.store(true, SeqCst);
+    for append in [false, true] {
+        let base = append.then(|| local.clone());
+        if append {
+            // A second occurrence is intentional. A third would be a replay.
+            local.songs.push(song.id.clone());
+        }
+        db.enqueue_edit(
+            Change {
+                base,
+                local: Some(local.clone()),
+                attempted: false,
+            },
+            None,
+        )?;
+        let lose = if append {
+            &faults.lose_update
+        } else {
+            &faults.lose_create
+        };
+        let updates = faults.updates.load(SeqCst);
+        lose.store(true, SeqCst);
+        let app = App::launch(dir.path(), None)?;
+        until("upstream writes completed", || {
+            Ok(!lose.load(SeqCst) && !faults.lose_scrobble.load(SeqCst))
+        })?;
+        app.quit()?;
+        let mut app = App::launch(dir.path(), None)?;
+        app.wait("id:row-3")?;
+        until("recovered playlist", || Ok(db.pending()?.is_empty()))?;
+        app.quit()?;
+        let mut matches = client
+            .playlists()?
+            .into_iter()
+            .filter(|p| p.name == local.name);
+        let saved = matches.next().context("missing recovered playlist")?;
+        ensure!(
+            matches.next().is_none() && saved.songs == local.songs,
+            "duplicated playlist or entries"
+        );
+        if append {
+            ensure!(
+                saved.id == local.id && faults.updates.load(SeqCst) == updates + 1,
+                "append retried"
+            );
+        }
+        local = saved;
+        ensure!(faults.creates.load(SeqCst) == 1, "creation retried");
+        let pending = db.personal_pending(None)?;
+        ensure!(
+            matches!(pending.issues.as_slice(), [issue] if issue.listen && !issue.retryable),
+            "lost listen not flagged for review"
+        );
+        ensure!(
+            faults.scrobbles.load(SeqCst) == 1 && plays()? == before + 1,
+            "lost or repeated scrobble"
+        );
+    }
+    println!("Passed restart after lost create, append and scrobble responses");
     Ok(())
 }
 

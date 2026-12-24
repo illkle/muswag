@@ -1,0 +1,357 @@
+//! Run real button handlers, worker requests and durable edits together.
+//! Every test owns its profile and loopback server, including during retries.
+use super::*;
+use anyhow::{Context, Result, ensure};
+use muswag_library::{Change, Credentials, Library, Playlist, ServerFeatures, personal::Resource};
+use std::time::{Duration, Instant, SystemTime};
+use tiny_http::{Response, Server};
+
+struct Profile {
+    dir: tempfile::TempDir,
+    server: Server,
+}
+
+impl Profile {
+    fn new() -> Result<(Self, Library)> {
+        let server = Server::http("127.0.0.1:0").map_err(anyhow::Error::from_boxed)?;
+        let dir = tempfile::tempdir()?;
+        let mut db = Library::open(dir.path(), None)?;
+        db.login(&Credentials::new(
+            &format!("http://{}", server.server_addr()),
+            "fixture",
+            "fixture",
+        )?)?;
+        // Simulate a warm launch. Only the action under test should require HTTP.
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_secs();
+        db.save("synced_at", &now)?;
+        db.save(
+            "server_features",
+            &ServerFeatures {
+                playlist_comments: true,
+            },
+        )?;
+        db.save(
+            "preferences",
+            &Preferences {
+                setup_done: true,
+                queue_open: true,
+                ..Default::default()
+            },
+        )?;
+        db.apply_personal(&Resource::Favorites, Default::default(), now as i64)?;
+        db.prepare_search();
+        Ok((Self { dir, server }, db))
+    }
+
+    fn launch(&self) -> Result<(Runtime<Music>, async_channel::Receiver<Event>)> {
+        let (model, events) = Model::scene_profile(self.dir.path());
+        let mut rt = scene_size((WIDTH, 1200.));
+        rt.update(|s, _| s.m = model);
+        wait(&mut rt, &events, |m| m.online && !m.loading)?;
+        Ok((rt, events))
+    }
+}
+
+fn wait(
+    rt: &mut Runtime<Music>,
+    events: &async_channel::Receiver<Event>,
+    ready: impl Fn(&Model<Pixels>) -> bool,
+) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !ready(&rt.state.m) {
+        ensure!(
+            Instant::now() < deadline,
+            "worker did not reach expected state"
+        );
+        let batch: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        if batch.is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        rt.update(|s, tx| s.events(batch, tx));
+        draw(rt);
+        ensure!(
+            rt.state.m.error.is_empty() || ready(&rt.state.m),
+            "worker reported an error"
+        );
+    }
+    Ok(())
+}
+
+fn conflict(db: &mut Library) -> Result<(Playlist, Playlist)> {
+    let remote = Playlist {
+        id: "p".into(),
+        name: "Mix".into(),
+        songs: vec!["a".into()],
+        public: true,
+        ..Default::default()
+    };
+    let mut local = remote.clone();
+    local.songs.push("b".into());
+    db.replace_playlists(std::slice::from_ref(&remote))?;
+    db.enqueue_edit(
+        Change {
+            base: Some(remote.clone()),
+            local: Some(local.clone()),
+            attempted: false,
+        },
+        None,
+    )?;
+    let mut draft = db.outbox("p")?.unwrap();
+    draft.issue = Some("Playlist changed".into());
+    db.save_outbox("p", &draft)?;
+    Ok((remote, local))
+}
+
+#[test]
+fn context_menu_creates_a_playlist_with_the_selected_tracks_in_display_order() -> Result<()> {
+    use muswag_library::{Record, Snapshot};
+    let (profile, mut db) = Profile::new()?;
+    db.replace(&Snapshot {
+        songs: ["c", "a", "b"]
+            .map(|id| Record {
+                id: id.into(),
+                title: id.into(),
+                ..Default::default()
+            })
+            .to_vec(),
+        ..Default::default()
+    })?;
+    db.prepare_search();
+    drop(db);
+    let (mut rt, events) = profile.launch()?;
+    wait(&mut rt, &events, |m| m.item(2).is_some())?;
+    let selected = [0, 1].map(|i| rt.state.m.item(i).unwrap().id.clone());
+    key(&mut rt, Key::Down, false, false);
+    key(&mut rt, Key::Down, true, false);
+    secondary(&mut rt, "row-0");
+    rt.click("new-from-selection");
+    draw(&mut rt);
+    rt.click("field-0");
+    key(&mut rt, Key::Text("Selection".into()), false, false);
+    rt.click("submit");
+    wait(&mut rt, &events, |m| !m.pending_changes.is_empty())?;
+    drop(rt);
+    let db = Library::open(profile.dir.path(), None)?;
+    let pending = db.pending()?;
+    let playlist = pending[0].local.as_ref().unwrap();
+    assert_eq!(playlist.name, "Selection");
+    assert_eq!(playlist.songs, selected);
+    Ok(())
+}
+
+#[test]
+fn page_cache_settings_survive_restart() -> Result<()> {
+    let (profile, db) = Profile::new()?;
+    drop(db);
+    let (mut rt, _) = profile.launch()?;
+    rt.update(|s, tx| s.act(A::SyncSettings, tx));
+    draw(&mut rt);
+    for i in 1..=4 {
+        rt.click(&format!("field-{i}"));
+        key(&mut rt, Key::Command('a'), false, true);
+        key(&mut rt, Key::Text((i * 3).to_string()), false, false);
+    }
+    rt.click("submit");
+    assert!(rt.state.m.dialog.is_none());
+    drop(rt);
+    let (rt, _) = profile.launch()?;
+    let p = &rt.state.m.prefs;
+    assert_eq!(
+        [
+            p.album_minutes,
+            p.artist_minutes,
+            p.home_minutes,
+            p.favorites_minutes
+        ],
+        [3, 6, 9, 12]
+    );
+    Ok(())
+}
+
+#[test]
+fn logout_preserves_all_unsynced_changes_until_explicit_discard() -> Result<()> {
+    let (profile, mut db) = Profile::new()?;
+    conflict(&mut db)?;
+    db.want_star(Media::Song, "track", true)?;
+    db.fail_star(db.next_star()?.unwrap().revision, true)?;
+    db.log_listen("track", 1, 35.)?;
+    // The app exited before receiving an acknowledgement.
+    assert!(db.claim_listen()?.is_some());
+    drop(db);
+    for discard in [false, true] {
+        let (mut rt, events) = profile.launch()?;
+        assert_eq!(rt.state.m.pending_changes.len(), 1);
+        assert_eq!(rt.state.m.personal_pending.issues.len(), 2);
+        rt.update(|s, tx| s.act(A::Logout, tx));
+        draw(&mut rt);
+        if discard {
+            rt.click("discard-logout");
+            wait(&mut rt, &events, |m| m.url.is_empty())?;
+        } else {
+            rt.click("sync-logout");
+            wait(&mut rt, &events, |m| !m.logging_out && !m.error.is_empty())?;
+            assert!(!rt.state.m.url.is_empty());
+        }
+        drop(rt);
+        let db = Library::open(profile.dir.path(), None)?;
+        assert_eq!(db.credentials()?.is_none(), discard);
+        assert_eq!(db.pending()?.len(), usize::from(!discard));
+        let pending = db.personal_pending(None)?;
+        assert_eq!(
+            (pending.edits, pending.listens),
+            if discard { (0, 0) } else { (1, 1) }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn discard_cannot_erase_a_listen_added_after_the_logout_prompt() -> Result<()> {
+    let (profile, mut db) = Profile::new()?;
+    conflict(&mut db)?;
+    let (mut rt, events) = profile.launch()?;
+    rt.update(|s, tx| s.act(A::Logout, tx));
+    draw(&mut rt);
+
+    // Playback has committed a listen, but the window hasn't received it yet.
+    db.log_listen("track", 1, 35.)?;
+    rt.click("discard-logout");
+    wait(&mut rt, &events, |m| {
+        !m.error.is_empty() || m.url.is_empty()
+    })?;
+    assert!(!rt.state.m.url.is_empty());
+    drop(rt);
+    assert!(db.credentials()?.is_some());
+    assert_eq!(db.pending()?.len(), 1);
+    assert_eq!(db.personal_pending(None)?.listens, 1);
+    Ok(())
+}
+
+#[test]
+fn conflict_buttons_preserve_the_server_playlist_and_only_copy_on_request() -> Result<()> {
+    for copy in [false, true] {
+        let (profile, mut db) = Profile::new()?;
+        let (remote, local) = conflict(&mut db)?;
+        drop(db);
+
+        let (mut rt, events) = profile.launch()?;
+        assert_eq!(rt.state.m.pending_changes.len(), 1);
+        rt.update(|s, tx| s.act(A::SyncSettings, tx));
+        draw(&mut rt);
+        rt.click(if copy { "copy-0" } else { "discard-0" });
+        wait(&mut rt, &events, |m| {
+            m.pending_changes.iter().all(|c| c.id() != "p")
+        })?;
+        drop(rt);
+        let db = Library::open(profile.dir.path(), None)?;
+        assert!(db.playlists()?.contains(&remote));
+        let pending = db.pending()?;
+        assert_eq!(pending.len(), usize::from(copy));
+        if copy {
+            let new = pending[0].local.as_ref().unwrap();
+            assert_ne!(new.id, remote.id);
+            assert!(!new.public);
+            assert_eq!(new.songs, local.songs);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rejected_favorite_can_be_retried_or_discarded() -> Result<()> {
+    for retry in [false, true] {
+        let (profile, db) = Profile::new()?;
+        db.want_star(Media::Song, "track", true)?;
+        db.fail_star(db.next_star()?.unwrap().revision, true)?;
+        drop(db);
+        let (mut rt, events) = profile.launch()?;
+        assert!(rt.state.m.starred(Media::Song, "track"));
+        rt.update(|s, tx| s.act(A::SyncSettings, tx));
+        draw(&mut rt);
+        rt.click(if retry {
+            "retry-favorite-0"
+        } else {
+            "resolve-personal-0"
+        });
+        if retry {
+            let mut req = profile
+                .server
+                .recv_timeout(Duration::from_secs(5))?
+                .context("no retry")?;
+            ensure!(req.url() == "/rest/star.view", "unexpected method");
+            let mut body = String::new();
+            req.as_reader().read_to_string(&mut body)?;
+            ensure!(body.split('&').any(|p| p == "id=track"), "wrong favorite");
+            req.respond(Response::from_string(
+                r#"{"subsonic-response":{"status":"ok"}}"#,
+            ))?;
+        }
+        wait(&mut rt, &events, |m| m.personal_pending.is_empty())?;
+        assert_eq!(rt.state.m.starred(Media::Song, "track"), retry);
+        drop(rt);
+        let db = Library::open(profile.dir.path(), None)?;
+        assert_eq!(db.is_starred(Media::Song, "track")?, retry);
+        assert!(db.personal_pending(None)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn dragging_duplicate_occurrences_across_pages_survives_restart() -> Result<()> {
+    let (profile, db) = Profile::new()?;
+    let mut queue = muswag_library::Queue::default();
+    let mut ids: Vec<_> = (0..125).map(|i| i.to_string()).collect();
+    ids[99] = ids[98].clone();
+    queue.start(ids, Some(0));
+    db.save_queue(&mut queue, 0., (70, false))?;
+    let keys: Vec<_> = queue.upcoming().iter().map(|o| o.key).collect();
+    drop(db);
+
+    for cancel in [true, false] {
+        let (mut rt, events) = profile.launch()?;
+        assert_eq!(&*rt.state.m.queue_keys, keys);
+        rt.update(|_, tx| tx.scroll_to_instant("queue-scroll", 0., 94. * ROW));
+        draw(&mut rt);
+        wait(&mut rt, &events, |m| m.queue_item(104).is_some())?;
+        let source = format!("q-{}", keys[97]);
+        let target = format!("q-{}", keys[104]);
+        let (x, y) = rt.find(&source).unwrap();
+        let [left, top, width, height] = rt.presented(&target).unwrap().0;
+        let (to_x, to_y) = (left + width / 2., top + height / 4.);
+        rt.click(&source);
+        key(&mut rt, Key::Down, true, false);
+        assert_eq!(rt.state.queue_keys(keys[97]), keys[97..99]);
+        rt.pointer_down(x, y);
+        rt.pointer_move(to_x, to_y);
+        draw(&mut rt);
+        assert!(rt.presented("drag-preview").is_some());
+        if cancel {
+            key(&mut rt, Key::Escape, false, false);
+            rt.frame(0.5);
+            assert!(rt.presented("drag-preview").is_none());
+        }
+        rt.pointer_up(to_x, to_y);
+        draw(&mut rt);
+        if cancel {
+            // Shutdown drains pending requests. Reopening also catches an
+            // accidental drop that was committed without notifying the view.
+            continue;
+        }
+        let mut expected = keys.clone();
+        expected[97..104].rotate_left(2);
+        wait(&mut rt, &events, |m| *m.queue_keys != keys)?;
+        assert_eq!(&*rt.state.m.queue_keys, expected);
+        drop(rt);
+        let mut saved = Library::open(profile.dir.path(), None)?.load_queue()?;
+        assert!(saved.upcoming().iter().map(|o| o.key).eq(expected));
+        assert!(saved.select(keys[97]));
+        assert!(saved.advance());
+        assert_eq!(saved.current.as_ref().unwrap().key, keys[98]);
+        assert!(saved.previous());
+        assert_eq!(saved.current.as_ref().unwrap().key, keys[97]);
+    }
+    Ok(())
+}

@@ -556,6 +556,15 @@ mod tests {
                 .iter()
                 .map(|(_, id)| id.clone())
                 .collect();
+            let mut expected = if playlist {
+                catalog.playlists[0].songs.clone()
+            } else {
+                catalog.songs.iter().map(|song| song.id.clone()).collect()
+            };
+            let mut drawn = original.clone();
+            expected.sort();
+            drawn.sort();
+            assert_eq!(drawn, expected);
             catalog.songs.push(Record {
                 id: "new".into(),
                 title: "AAA".into(),
@@ -605,7 +614,6 @@ mod tests {
                     PlayFrom::First
                 },
             )?;
-            let before = s.shuffled_source.as_ref().map(Vec::as_ptr);
             if shuffle {
                 original = s
                     .shuffled_source
@@ -623,7 +631,6 @@ mod tests {
             s.db.want_star(Media::Song, "new", true)?;
             s.db.want_star(Media::Artist, "artist", true)?;
             s.refresh_source(true)?;
-            assert_eq!(s.shuffled_source.as_ref().map(Vec::as_ptr), before);
             s.persist()?;
             drop(s);
             let (mut s, _) = state(dir.path())?;

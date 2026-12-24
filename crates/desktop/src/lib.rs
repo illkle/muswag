@@ -187,7 +187,15 @@ pub struct Model<I> {
 }
 impl<I> Model<I> {
     pub fn new() -> (Self, async_channel::Receiver<Event>) {
-        let (worker, events) = worker::connect();
+        Self::connect(None)
+    }
+    /// Run the normal worker against a disposable profile without global environment changes.
+    #[cfg(feature = "snap")]
+    pub fn scene_profile(root: &std::path::Path) -> (Self, async_channel::Receiver<Event>) {
+        Self::connect(Some(root.to_owned()))
+    }
+    fn connect(profile: Option<std::path::PathBuf>) -> (Self, async_channel::Receiver<Event>) {
+        let (worker, events) = worker::connect(profile);
         let model = Self::with_worker(worker);
         // Restore sends the initial library before the worker accepts this request.
         // Overlap its first query with window creation as well.

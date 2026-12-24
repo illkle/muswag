@@ -101,14 +101,25 @@ impl<I> Model<I> {
 mod tests {
     use super::*;
     #[test]
-    fn electron_grid_and_columns() {
-        let full = Layout::new(WIDTH, false, false);
-        assert_eq!((full.cols, full.tile, full.title), (4, 223., 357.));
-        assert_eq!(full.player_inset, 16.);
-        let wide = Layout::new(1920., true, false);
-        assert_eq!(wide.main - 2. * wide.player_inset, 960.);
-        let compact = Layout::new(WIDTH, true, false);
-        assert_eq!((compact.cols, compact.title), (3, 213.));
-        assert_eq!(Layout::new(WIDTH, false, true).title.round(), 528.);
+    fn album_size_and_queue_preferences_keep_the_grid_inside_the_window() {
+        let mut model = Model::<()>::with_worker(crate::worker::test_worker().0);
+        model.view = View::Albums;
+        for width in [900., WIDTH, 1920.] {
+            for queue in [false, true] {
+                model.prefs.queue_open = queue;
+                let [small, medium, large, huge] = [0, 1, 2, 3].map(|size| {
+                    model.prefs.tile_size = size;
+                    let grid = model.layout(width);
+                    let available = width - NAV - if queue { QUEUE } else { 0. };
+                    assert!(grid.cols >= 1 && grid.tile > 0.);
+                    assert!(grid.tile * grid.cols as f32 <= available);
+                    // The unused gutter must be narrower than another tile.
+                    assert!(grid.tile * (grid.cols + 1) as f32 > available);
+                    grid.cols
+                });
+                assert!(small >= medium && medium >= large && large >= huge);
+                assert!(small > huge);
+            }
+        }
     }
 }

@@ -187,10 +187,16 @@ fn song_count_is_shared_between_pages_and_reset_on_refresh() -> Result<()> {
     s.db.replace(&data)?;
     s.library()?;
     assert_eq!(s.page(&View::songs(), 0)?.total, PAGE + 1);
+    // A background publication can commit before the worker gets Synced.
+    // The total belongs to the current view until that notification.
+    data.songs.push(Record {
+        id: "new".into(),
+        ..Default::default()
+    });
+    s.db.sync_connection()?.replace(&data)?;
     assert_eq!(s.page(&View::songs(), PAGE)?.total, PAGE + 1);
-    s.db.replace(&Snapshot::default())?;
-    s.library()?;
-    assert_eq!(s.page(&View::songs(), 0)?.total, 0);
+    s.handle(Request::Synced(Ok(true)))?;
+    assert_eq!(s.page(&View::songs(), 0)?.total, PAGE + 2);
     Ok(())
 }
 #[test]
@@ -233,18 +239,26 @@ fn manual_mpv_choice_survives_a_stale_preferences_write_and_restart() -> Result<
 }
 
 #[test]
-fn seeking_updates_only_the_position() -> Result<()> {
+fn seek_checkpoints_progress_without_publishing_a_new_queue() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut s, events) = state(dir.path())?;
-    s.queue.start(vec!["track".into()], Some(0));
+    s.queue.start(vec!["track".into(), "next".into()], Some(0));
+    s.persist()?;
+    // A progress checkpoint must not commit unrelated in-memory changes.
+    s.queue.insert(vec!["unsaved".into()], QueueGap::Enqueue);
     let key = s.queue.current.as_ref().unwrap().key;
     s.control(Control::Seek(key, 7.5))?;
     assert!(matches!(events.try_recv(), Ok(Event::Position(7.5, _))));
     assert!(matches!(events.try_recv()?, Event::SeekHandled(k) if k == key));
     s.control(Control::Seek(key + 1, 42.))?;
     assert!(events.is_empty());
-    assert_eq!(s.db.load::<f64>("position")?, 7.5);
-    assert!(s.db.load::<Option<Queue>>("queue")?.is_none());
+    drop(s);
+    let db = Library::open(dir.path(), None)?;
+    assert_eq!(db.load::<f64>("position")?, 7.5);
+    let saved = db.load_queue()?;
+    assert_eq!(saved.current.as_ref().unwrap().key, key);
+    assert_eq!(saved.upcoming().len(), 1);
+    assert_eq!(saved.upcoming()[0].id, "next");
     Ok(())
 }
 

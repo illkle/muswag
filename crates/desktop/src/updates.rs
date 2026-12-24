@@ -313,6 +313,12 @@ mod tests {
                 draft: true,
                 ..release("v0.6.0-nightly.20261219.11")
             },
+            Release {
+                prerelease: false,
+                ..release("v0.7.0-nightly.1")
+            },
+            release("v0.7.0-nightly.2+local"),
+            release("vbroken"),
             release("v0.7.0-canary.2"),
             release("v0.7.0"),
         ];
@@ -355,7 +361,13 @@ mod tests {
 
     #[test]
     fn unsigned_or_corrupt_updates_never_reach_installation() {
-        assert!(authenticated_hash("muswag", b"deadbeef  muswag", &[0; 256]).is_err());
-        assert!(stage("muswag", b"tampered", "bad").is_err());
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        verify_digest(b"abc", hash).unwrap();
+        let sums = format!("{hash}  muswag");
+        assert!(authenticated_hash("muswag", sums.as_bytes(), &[0; 256]).is_err());
+        let error = stage("muswag", b"tampered", hash)
+            .err()
+            .expect("bad digest accepted");
+        assert_eq!(error.to_string(), "Invalid update checksum");
     }
 }

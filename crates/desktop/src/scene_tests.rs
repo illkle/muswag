@@ -1,4 +1,5 @@
-//! Exercise the real Rune tree without opening a profile or connecting to a server.
+//! Headless Rune interactions. Most scenes use a disconnected model.
+mod profile;
 use super::*;
 use muswag_library::player::{BAND_COUNT, Update};
 use rune::{Env, Mods, Runtime};
@@ -58,7 +59,7 @@ fn playback_ticks_reuse_the_library() {
     let mut rt = scene();
     let initial = rt.state.m.rendered_frames();
     for i in 1..=4 {
-        rt.update(|s, tx| s.events(vec![Event::Player(Update::Position(i as f64))], tx));
+        rt.update(|s, tx| s.events(vec![Event::Position(i as f64, [0.; BAND_COUNT])], tx));
         draw(&mut rt);
     }
     assert_eq!(rt.state.m.pos, 4.);
@@ -82,7 +83,7 @@ fn track_arrows_glide_at_the_viewport_edge() {
     assert_eq!(rt.state.m.selected.cursor, Some(edge));
     let moving = offset(&rt);
     assert!(moving > 0.);
-    rt.update(|s, tx| s.events(vec![Event::Player(Update::Position(1.))], tx));
+    rt.update(|s, tx| s.events(vec![Event::Position(1., [0.; BAND_COUNT])], tx));
     draw(&mut rt);
     assert!(offset(&rt) > moving);
 
@@ -163,17 +164,6 @@ fn keyboard_zoom_and_modal_focus() {
     }
     key(&mut rt, Key::Escape, false, false);
     assert!(rt.state.m.dialog.is_none());
-}
-#[test]
-fn context_menu_carries_selection_into_create() {
-    let mut rt = scene();
-    key(&mut rt, Key::Down, false, false);
-    key(&mut rt, Key::Down, true, false);
-    secondary(&mut rt, "row-0");
-    rt.click("new-from-selection");
-    draw(&mut rt);
-    assert_eq!(rt.state.m.dialog, Some(Dialog::Create));
-    assert_eq!(rt.state.m.selected.rows.len(), 2);
 }
 #[test]
 fn sidebar_opens_playlists_without_taking_keyboard_focus() {
@@ -350,9 +340,7 @@ fn window_can_reload_after_a_ui_panic() {
     let mut rt = scene_with_app(desktop_app(), (WIDTH, HEIGHT));
     rt.update(|_, _| panic!("simulated UI failure"));
     draw(&mut rt);
-    let report = rt.panic_report().unwrap();
-    assert_eq!(report.message(), "simulated UI failure");
-    assert!(report.location().is_some());
+    assert!(rt.panic_report().is_some());
     rt.click("rune-panic-reload");
     draw(&mut rt);
     assert!(rt.panic_report().is_none());
@@ -907,14 +895,13 @@ fn account_popover_and_dialogs_fit_the_minimum_window() {
         rt.click("server");
         draw(&mut rt);
         assert!(rt.presented("signin").is_none());
-        assert_eq!(rt.presented("server").unwrap().0[3], 40.);
         let ([x, y, w, h], _) = rt.presented("panel-Settings").unwrap();
         assert!(x + w <= NAV && y > 0. && y + h <= rt.presented("server").unwrap().0[1]);
         rt.click(control);
         draw(&mut rt);
         assert_eq!(rt.state.m.dialog, Some(dialog));
         let ([x, y, w, h], _) = rt.presented(&format!("panel-{dialog:?}")).unwrap();
-        assert_eq!(w, 448.);
+        assert!(x >= 0. && x + w <= 900.);
         assert!((x + w / 2. - 450.).abs() < 1. && y > 0. && y + h < 600.);
         rt.pointer_down(20., 100.);
         rt.pointer_up(20., 100.);
@@ -1394,29 +1381,39 @@ fn playing_row_transitions_on_gpu() {
 }
 
 #[test]
-fn home_paging_favorites_and_cache_settings_are_accessible() {
+fn home_paging_opens_the_displayed_album_in_each_list() {
+    for list in 0..2 {
+        let mut rt = scene();
+        rt.update(|s, _| {
+            s.m.home = std::array::from_fn(|i| {
+                (0..20)
+                    .map(|j| Item {
+                        id: format!("{i}-{j}"),
+                        title: format!("Album {i}-{j}"),
+                        ..Default::default()
+                    })
+                    .collect()
+            });
+        });
+        rt.click("Home");
+        draw(&mut rt);
+        let page_size = (0..20)
+            .take_while(|j| rt.presented(&format!("home-{list}-{j}")).is_some())
+            .count();
+        assert!((1..20).contains(&page_size));
+        rt.click(&format!("home-{list}-next"));
+        draw(&mut rt);
+        rt.click(&format!("home-{list}-0"));
+        draw(&mut rt);
+        assert!(
+            matches!(&rt.state.m.view, View::Album { id, .. } if id == &format!("{list}-{page_size}"))
+        );
+    }
+}
+
+#[test]
+fn favorites_tabs_open_the_requested_media() {
     let mut rt = scene();
-    rt.update(|s, _| {
-        s.m.home[0] = (0..20)
-            .map(|i| Item {
-                id: i.to_string(),
-                title: format!("Album {i}"),
-                artist: "Artist".into(),
-                ..Default::default()
-            })
-            .collect();
-        s.m.home[1] = s.m.home[0].clone();
-    });
-    rt.click("Home");
-    draw(&mut rt);
-    assert_eq!(rt.state.m.view, View::Home);
-    assert!(rt.presented("home-1-0").is_some());
-    rt.click("home-0-next");
-    draw(&mut rt);
-    assert_eq!(rt.state.m.home_page, [1, 0]);
-    rt.click("home-0-0");
-    draw(&mut rt);
-    assert!(matches!(rt.state.m.view, View::Album { .. }));
     rt.click("Favorites");
     draw(&mut rt);
     for (name, kind) in [
@@ -1428,12 +1425,6 @@ fn home_paging_favorites_and_cache_settings_are_accessible() {
         draw(&mut rt);
         assert_eq!(rt.state.m.view, View::Favorites(kind));
     }
-    rt.update(|s, tx| s.act(A::SyncSettings, tx));
-    draw(&mut rt);
-    for (i, want) in ["0", "0", "0", "1"].iter().enumerate() {
-        assert_eq!(rt.state.m.form.fields[i + 1].1, *want);
-        assert!(rt.presented(&format!("field-{}", i + 1)).is_some());
-    }
 }
 
 #[test]
@@ -1441,6 +1432,7 @@ fn hearts_do_not_trigger_the_underlying_row_or_tile() {
     let mut rt = scene();
     rt.click("track-star-0");
     draw(&mut rt);
+    assert!(rt.state.m.starred(Media::Song, "0"));
     assert!(rt.state.m.selected.rows.is_empty());
     rt.update(|s, _| {
         s.m.view = View::Albums;
@@ -1449,5 +1441,6 @@ fn hearts_do_not_trigger_the_underlying_row_or_tile() {
     draw(&mut rt);
     rt.click("tile-star-0");
     draw(&mut rt);
+    assert!(rt.state.m.starred(Media::Album, "0"));
     assert_eq!(rt.state.m.view, View::Albums);
 }

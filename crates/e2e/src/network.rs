@@ -16,6 +16,12 @@ use std::{
 pub struct Faults {
     pub offline: AtomicBool,
     pub fail_stream: AtomicBool,
+    pub lose_create: AtomicBool,
+    pub lose_update: AtomicBool,
+    pub lose_scrobble: AtomicBool,
+    pub creates: AtomicUsize,
+    pub updates: AtomicUsize,
+    pub scrobbles: AtomicUsize,
     pub rejected: AtomicUsize,
     pub covers: AtomicUsize,
     pub catalog_reads: AtomicUsize,
@@ -68,7 +74,17 @@ fn relay(mut socket: TcpStream, upstream: SocketAddr, state: &Faults) -> io::Res
     let path = request.split_whitespace().nth(1).unwrap_or_default();
     let stream = path.starts_with("/rest/stream.");
     // Count methods only. Never retain signed URLs, bodies or credentials.
-    let counter = match path.split('.').next() {
+    let method = path.split('.').next();
+    let lose = match method {
+        Some("/rest/createPlaylist") => Some(&state.lose_create),
+        Some("/rest/updatePlaylist") => Some(&state.lose_update),
+        Some("/rest/scrobble") => Some(&state.lose_scrobble),
+        _ => None,
+    };
+    let counter = match method {
+        Some("/rest/createPlaylist") => Some(&state.creates),
+        Some("/rest/updatePlaylist") => Some(&state.updates),
+        Some("/rest/scrobble") => Some(&state.scrobbles),
         Some("/rest/getCoverArt") => Some(&state.covers),
         Some("/rest/getArtists") => Some(&state.catalog_reads),
         Some("/rest/getAlbumList2") => Some(&state.album_lists),
@@ -117,6 +133,13 @@ fn relay(mut socket: TcpStream, upstream: SocketAddr, state: &Faults) -> io::Res
     server.set_read_timeout(Some(Duration::from_secs(15)))?;
     write!(server, "{request}Connection: close\r\n\r\n")?;
     server.write_all(&body)?;
-    io::copy(&mut server, &mut socket)?;
+    // Let the upstream finish the mutation, then close the client connection
+    // without sending a status line. The flag doubles as a completion signal.
+    if let Some(flag) = lose.filter(|flag| flag.load(SeqCst)) {
+        io::copy(&mut server, &mut io::sink())?;
+        flag.store(false, SeqCst);
+    } else {
+        io::copy(&mut server, &mut socket)?;
+    }
     Ok(())
 }

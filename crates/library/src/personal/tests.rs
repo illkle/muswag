@@ -299,7 +299,7 @@ fn refresh_replaces_only_the_complete_album_and_its_credits() -> Result<()> {
         serde_json::json!({"id":"a"}),
         serde_json::json!({"id":"a","song":[{"id":"part"}]}),
         serde_json::json!({"id":"a","songCount":2,"song":[{"id":"part"}]}),
-        serde_json::json!({"id":"a","song":[{"id":"same"},{"id":"same"}]}),
+        serde_json::json!({"id":"a","songCount":2,"song":[{"id":"same"},{"id":"same"}]}),
     ] {
         assert!(Update::default().album("a", &bad).is_err());
     }

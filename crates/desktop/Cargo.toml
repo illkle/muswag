@@ -27,3 +27,6 @@ libc = "0.2"
 
 [features]
 snap = []
+
+[dev-dependencies]
+tiny_http = "0.12"

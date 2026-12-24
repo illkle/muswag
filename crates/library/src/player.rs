@@ -435,6 +435,7 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
         let mut loaded = false;
         let mut ready = false;
+        let mut resumed = false;
         loop {
             let (generation, update) =
                 recv.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))?;
@@ -445,10 +446,17 @@ mod tests {
                 Update::Loaded => loaded = true,
                 Update::Buffering(false) if loaded && !ready => {
                     ready = true;
+                    // The initial pause command preceded the load. Ask mpv for
+                    // the current state once the replacement is ready.
+                    player.command(json!(["observe_property", 100, "pause"]))?;
+                }
+                Update::Pause(paused) if ready && !resumed => {
+                    assert!(paused, "replacement started playing before resume");
+                    resumed = true;
                     player.pause(false)?;
                 }
                 Update::Position(pos) if pos > 0.1 => {
-                    assert!(ready);
+                    assert!(resumed);
                     return Ok(());
                 }
                 Update::Ended | Update::Error | Update::Exited => {
@@ -478,6 +486,8 @@ mod tests {
             match update {
                 Update::Position(pos) if pos > 0. => playing = true,
                 Update::Ended => {
+                    assert!(playing, "no progress for track {}", ended + 1);
+                    playing = false;
                     ended += 1;
                     if ended == 1 {
                         p.prefetch(Some("av://lavfi:sine=frequency=900:duration=1"))?;
@@ -489,7 +499,6 @@ mod tests {
                 _ => (),
             }
         }
-        assert!(playing);
         Ok(())
     }
 }

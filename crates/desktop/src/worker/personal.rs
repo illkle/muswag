@@ -84,7 +84,7 @@ impl Clock {
 }
 
 impl State {
-    pub(super) fn listen_tick(&mut self, pos: f64) -> Result<()> {
+    pub(super) fn listen_tick(&mut self, now: Instant, pos: f64) -> Result<()> {
         if !self.playing || self.buffering || self.recovering {
             self.personal.clock.break_run();
             return Ok(());
@@ -101,7 +101,7 @@ impl State {
             self.personal.clock.duration(item.key, duration);
         }
         let clock = &mut self.personal.clock;
-        if clock.tick(Instant::now(), pos) {
+        if clock.tick(now, pos) {
             clock.sent = true;
             let stored = serde_json::to_string(clock)?;
             let counts =

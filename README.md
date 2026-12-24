@@ -123,7 +123,7 @@ The search thread reopens a local Tantivy index until the catalog changes. A sho
 
 ## Verification and preview limits
 
-The headless Rune tests use a disconnected model. They exercise keyboard and pointer input, selection, focus, scroll restoration and rendering during playback.
+The headless Rune tests exercise keyboard and pointer input, selection, focus, scroll restoration and rendering during playback. Most use a disconnected model. The profile tests run the desktop worker with temporary SQLite databases and loopback HTTP fixtures. They reopen the profile to verify playlist conflict resolution, favorite retries, logout and queue order.
 
 ```sh
 cargo test --locked -p muswag --features snap --bin muswag
@@ -154,7 +154,7 @@ target/debug/muswag-e2e navidrome
 
 Replace `navidrome` with `gonic` or `lms` to run the same journey against another implementation. On Linux use `xvfb-run -a target/debug/muswag-e2e navidrome` with Mesa Vulkan installed. The runner captures frames through Rune’s inspector on both platforms. Rebuild both binaries after editing the app or the runner.
 
-The journey checks all three favorite tabs, edits from a second client and the number of page requests. It verifies that opening Home, artist and album pages leaves the catalog scan count unchanged. It then searches the synced catalog, plays through a transient stream failure, seeks while paused, advances and queues a song. It checks playlist order directly on the server, edits offline, restarts, verifies cached artwork and checks that the server eventually receives the edit. The runner retries a stale album after reconnecting, plays a 32-second track, verifies its play count directly on the server and checks both Home lists. A second profile imports the signed login, resyncs and stays signed out after logout and restart.
+The journey checks all three favorite tabs, edits from a second client and the number of page requests. It verifies that opening Home, artist and album pages leaves the catalog scan count unchanged. It then searches the synced catalog, plays through a transient stream failure, seeks while paused, advances and queues a song. It checks playlist order directly on the server, edits offline, restarts, verifies cached artwork and checks that the server eventually receives the edit. The runner retries a stale album after reconnecting, plays a 32-second track, verifies its play count directly on the server and checks both Home lists. A second profile imports the signed login, resyncs and stays signed out after logout and restart. A separate profile loses the responses to playlist creation, a playlist append and a scrobble after the server processes them. The runner restarts the app and checks the server for duplicate playlists, tracks and plays.
 
 Keep new assertions focused on user outcomes. Locate controls by accessible label or stable ID, wait for observable changes and derive drag positions from row bounds. The album screenshots check for the fixture artwork and the selected theme at different window sizes. They tolerate changes in typography and spacing. No images are retained after the run.
 

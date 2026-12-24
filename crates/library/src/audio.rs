@@ -449,7 +449,13 @@ mod tests {
 
     fn fetch(source: &Source, range: &str) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        let res = ureq::get(&source.url).header("Range", range).call()?;
+        let res = ureq::get(&source.url)
+            .config()
+            .timeout_global(Some(Duration::from_secs(8)))
+            .build()
+            .header("Connection", "close")
+            .header("Range", range)
+            .call()?;
         ensure!(res.status() == 206);
         res.into_body().into_reader().read_to_end(&mut bytes)?;
         Ok(bytes)
@@ -523,12 +529,81 @@ mod tests {
             "other",
             "test",
         )?)?;
-        assert_ne!(
-            source.track.key,
-            cache.source(&other, "track", true)?.track.key
-        );
+        let other = cache.source(&other, "track", true)?;
+        assert!(fetch(&other, "bytes=0-").is_err());
         cache.resize(0)?;
         assert_eq!(fs::read_dir(dir.path().join("audio"))?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn truncated_stream_is_unavailable_offline_and_can_be_downloaded_again() -> Result<()> {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+
+        let dir = tempfile::tempdir()?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let client = Client::new(Credentials::new(&url, "user", "test")?)?;
+        let open = || -> Result<_> {
+            let cache = AudioCache::open(dir.path())?;
+            cache.resize(100000)?;
+            let source = cache.source(&client, "track", true)?;
+            Ok((cache, source))
+        };
+        let (cache, source) = open()?;
+        let cut = thread::spawn(move || -> io::Result<_> {
+            let (mut socket, _) = listener.accept()?;
+            socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+            for line in BufReader::new(&socket).lines() {
+                if line?.is_empty() {
+                    break;
+                }
+            }
+            let bytes = tone();
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            )?;
+            socket.write_all(&bytes[..bytes.len() / 2])?;
+            Ok(listener)
+        });
+        assert!(fetch(&source, "bytes=0-").is_err());
+        assert!(matches!(source.progress().fraction(), Some(f) if f > 0. && f < 1.));
+        let listener = cut.join().unwrap()?;
+        wait_for(|| !source.track.busy.load(Relaxed));
+        drop((source, cache));
+
+        // Keep the address and account unchanged through the outage and retry.
+        let server = Server::from_listener(listener, None).map_err(anyhow::Error::from_boxed)?;
+        let serve = thread::spawn(move || -> io::Result<()> {
+            let next = || -> io::Result<Request> {
+                server
+                    .recv_timeout(Duration::from_secs(5))?
+                    .ok_or(io::ErrorKind::TimedOut.into())
+            };
+            next()?.respond(Response::empty(503))?;
+            next()?.respond(Response::from_data(tone()).with_chunked_threshold(usize::MAX))
+        });
+        let (cache, source) = open()?;
+        assert!(fetch(&source, "bytes=0-").is_err());
+        assert_eq!(fetch(&source, "bytes=0-")?, tone());
+        serve.join().unwrap()?;
+        wait_for(|| {
+            cache
+                .store
+                .lock()
+                .unwrap()
+                .lookup(&source.track.key)
+                .unwrap()
+                .is_some()
+        });
+        drop((source, cache));
+        let (_cache, source) = open()?;
+        assert_eq!(fetch(&source, "bytes=0-")?, tone());
         Ok(())
     }
 
