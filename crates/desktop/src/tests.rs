@@ -127,15 +127,12 @@ fn audio_cache_defaults_to_one_gb_and_accepts_zero() {
     let prefs: Preferences = serde_json::from_str("{}").unwrap();
     assert_eq!(prefs.audio_cache_mb, 1000);
     let (mut m, requests) = model();
-    m.act(Action::AudioCache);
-    assert_eq!(m.form.fields[0].1, "1000");
-    m.form.fields[0].1 = "-1".into();
-    m.act(Action::Submit);
-    assert_eq!(m.dialog, Some(Dialog::Cache));
-    assert!(!m.error.is_empty());
+    m.act(Action::Settings(Section::Playback));
+    assert_eq!(m.form.fields[AUDIO_LIMIT].1, "1000");
+    m.apply_setting(AUDIO_LIMIT, "-1");
+    assert!(setting_error(AUDIO_LIMIT, "-1").is_some());
     assert!(requests.try_recv().is_err());
-    m.form.fields[0].1 = "0".into();
-    m.act(Action::Submit);
+    m.apply_setting(AUDIO_LIMIT, "0");
     assert_eq!(m.dialog, None);
     assert!(matches!(requests.try_recv(),Ok(Request::Preferences(p)) if p.audio_cache_mb==0));
 }
@@ -361,15 +358,15 @@ fn logout_requires_an_explicit_choice_for_pending_edits() {
         local: Some(playlist()),
         attempted: false,
     }];
-    model.act(Action::Logout);
-    model.act(Action::Submit);
+    model.act(Action::Settings(Section::Logout));
+    model.act(Action::ConfirmLogout);
     assert!(requests.is_empty());
     model.act(Action::SyncLogout);
     assert!(matches!(requests.try_recv(), Ok(Request::SyncLogout)));
     model.update(Event::LoggingOut(true), |_| ());
     model.act(Action::DiscardLogout);
     model.act(Action::Cancel);
-    assert!(model.dialog == Some(Dialog::Logout));
+    assert!(model.settings == Some(Section::Logout));
     assert!(requests.is_empty());
     model.update(Event::LoggingOut(false), |_| ());
     model.act(Action::DiscardLogout);
@@ -593,30 +590,42 @@ fn expired_art_survives_refresh_failure_and_clear_rejects_late_downloads() {
     assert!(m.art.is_empty());
 }
 #[test]
-fn sync_form_validates_all_timeouts_before_saving() {
+fn settings_apply_independently_and_reset_only_global_preferences() {
     let (mut m, requests) = model();
-    m.act(Action::SyncSettings);
-    for (i, s) in ["2", "3", "4", "-1"].iter().enumerate() {
-        m.form.fields[i + 1].1 = s.to_string();
+    m.prefs.tile_size = 3;
+    m.prefs.audio_device = "null".into();
+    m.prefs.setup_done = true;
+    m.prefs.queue_open = true;
+    m.act(Action::Settings(Section::ServerSync));
+    for input in ["", "-1", "4", "525601", "18446744073709551615"] {
+        m.apply_setting(0, input);
     }
-    m.act(Action::Submit);
-    assert_eq!(m.dialog, Some(Dialog::Sync));
     assert!(requests.is_empty());
-    assert_eq!(m.prefs.album_minutes, 0);
-    m.form.fields[4].1 = "0".into();
+    m.apply_setting(0, "20160");
+    assert_eq!(m.prefs.interval, 20160);
+    m.apply_setting(1, "15");
+    m.apply_setting(2, "-1");
+    m.apply_setting(4, "0");
+    assert_eq!(m.prefs.album_minutes, 15);
+    assert_eq!(m.prefs.artist_minutes, 0);
+    assert_eq!(m.prefs.favorites_minutes, 0);
+    assert_eq!(requests.len(), 3);
+    m.act(Action::ResetSettings);
+    assert_eq!(m.dialog, Some(Dialog::ResetSettings));
+    m.act(Action::Cancel);
+    assert_eq!(m.settings, Some(Section::ServerSync));
+    assert_eq!(m.prefs.interval, 20160);
+    assert_eq!(requests.len(), 3);
+    m.act(Action::ResetSettings);
     m.act(Action::Submit);
-    let Request::Preferences(saved) = requests.try_recv().unwrap() else {
-        panic!()
-    };
-    assert_eq!(
-        [
-            saved.album_minutes,
-            saved.artist_minutes,
-            saved.home_minutes,
-            saved.favorites_minutes
-        ],
-        [2, 3, 4, 0]
-    );
+    assert_eq!(m.dialog, None);
+    assert_eq!(requests.len(), 4);
+    assert_eq!(m.prefs.interval, Preferences::default().interval);
+    assert_eq!(m.prefs.album_minutes, 0);
+    assert_eq!(m.prefs.favorites_minutes, 1);
+    assert_eq!(m.prefs.tile_size, 3);
+    assert_eq!(m.prefs.audio_device, "null");
+    assert!(m.prefs.setup_done && m.prefs.queue_open);
 }
 
 #[test]

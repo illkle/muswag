@@ -309,11 +309,10 @@ fn playlists(mut app: App, profile: &Path, faults: &Faults, client: &Client) -> 
     })?;
     app.click("server")?;
     app.click("playback-settings")?;
-    app.click("audio-cache")?;
-    app.click("field-0")?;
+    app.click("field-5")?;
     app.input(json!([{"type":"key","name":"a","cmd":true}]))?;
     app.type_text("0")?;
-    app.click("submit")?;
+    app.click("back-to-library")?;
     until("clearing the cache from playback settings", || {
         Ok(std::fs::read_dir(profile.join("audio"))?.next().is_none())
     })?;
@@ -358,8 +357,9 @@ fn import_and_logout(profile: &Path) -> Result<()> {
         "import copied the queue"
     );
     app.click("server")?;
+    app.click("server-sync")?;
     app.click("logout")?;
-    app.click("submit")?;
+    app.click("confirm-logout")?;
     app.wait("id:connect")?;
     app.quit()?;
     let mut app = launch()?;

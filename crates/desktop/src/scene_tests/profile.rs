@@ -45,6 +45,24 @@ impl Profile {
         Ok((Self { dir, server }, db))
     }
 
+    fn respond_to_ping(&self, success: bool) -> Result<()> {
+        let ping = self
+            .server
+            .recv_timeout(Duration::from_secs(5))?
+            .context("no connection check")?;
+        ensure!(
+            ping.url() == "/rest/ping.view",
+            "unexpected connection check"
+        );
+        let body = if success {
+            r#"{"subsonic-response":{"status":"ok"}}"#
+        } else {
+            r#"{"subsonic-response":{"status":"failed","error":{"code":40}}}"#
+        };
+        ping.respond(Response::from_string(body))?;
+        Ok(())
+    }
+
     fn launch(&self) -> Result<(Runtime<Music>, async_channel::Receiver<Event>)> {
         let (model, events) = Model::scene_profile(self.dir.path());
         let mut rt = scene_size((WIDTH, 1200.));
@@ -143,19 +161,41 @@ fn context_menu_creates_a_playlist_with_the_selected_tracks_in_display_order() -
 }
 
 #[test]
+fn connection_check_can_recover_without_a_library_sync() -> Result<()> {
+    let (profile, db) = Profile::new()?;
+    drop(db);
+    let (mut rt, events) = profile.launch()?;
+    let synced_at = rt.state.m.synced_at;
+    rt.update(|s, tx| s.act(A::Settings(Section::ServerSync), tx));
+    draw(&mut rt);
+    profile.respond_to_ping(false)?;
+    wait(&mut rt, &events, |m| m.server_reachable == Some(false))?;
+    rt.click("server-status");
+    draw(&mut rt);
+    assert!(rt.state.m.server_reachable.is_none());
+    profile.respond_to_ping(true)?;
+    wait(&mut rt, &events, |m| m.server_reachable == Some(true))?;
+    assert_eq!(rt.state.m.synced_at, synced_at);
+    Ok(())
+}
+
+#[test]
 fn page_cache_settings_survive_restart() -> Result<()> {
     let (profile, db) = Profile::new()?;
     drop(db);
     let (mut rt, _) = profile.launch()?;
-    rt.update(|s, tx| s.act(A::SyncSettings, tx));
+    rt.update(|s, tx| s.act(A::Settings(Section::ServerSync), tx));
     draw(&mut rt);
     for i in 1..=4 {
-        rt.click(&format!("field-{i}"));
+        rt.click(&format!("interval-{i}"));
+        draw(&mut rt);
+        rt.click("custom");
+        draw(&mut rt);
         key(&mut rt, Key::Command('a'), false, true);
         key(&mut rt, Key::Text((i * 3).to_string()), false, false);
     }
-    rt.click("submit");
-    assert!(rt.state.m.dialog.is_none());
+    rt.frame(0.6);
+    assert_eq!(rt.state.m.settings, Some(Section::ServerSync));
     drop(rt);
     let (rt, _) = profile.launch()?;
     let p = &rt.state.m.prefs;
@@ -185,7 +225,7 @@ fn logout_preserves_all_unsynced_changes_until_explicit_discard() -> Result<()> 
         let (mut rt, events) = profile.launch()?;
         assert_eq!(rt.state.m.pending_changes.len(), 1);
         assert_eq!(rt.state.m.personal_pending.issues.len(), 2);
-        rt.update(|s, tx| s.act(A::Logout, tx));
+        rt.update(|s, tx| s.act(A::Settings(Section::Logout), tx));
         draw(&mut rt);
         if discard {
             rt.click("discard-logout");
@@ -213,7 +253,7 @@ fn discard_cannot_erase_a_listen_added_after_the_logout_prompt() -> Result<()> {
     let (profile, mut db) = Profile::new()?;
     conflict(&mut db)?;
     let (mut rt, events) = profile.launch()?;
-    rt.update(|s, tx| s.act(A::Logout, tx));
+    rt.update(|s, tx| s.act(A::Settings(Section::Logout), tx));
     draw(&mut rt);
 
     // Playback has committed a listen, but the window hasn't received it yet.
@@ -239,7 +279,7 @@ fn conflict_buttons_preserve_the_server_playlist_and_only_copy_on_request() -> R
 
         let (mut rt, events) = profile.launch()?;
         assert_eq!(rt.state.m.pending_changes.len(), 1);
-        rt.update(|s, tx| s.act(A::SyncSettings, tx));
+        rt.update(|s, tx| s.act(A::Settings(Section::ServerSync), tx));
         draw(&mut rt);
         rt.click(if copy { "copy-0" } else { "discard-0" });
         wait(&mut rt, &events, |m| {
@@ -269,8 +309,10 @@ fn rejected_favorite_can_be_retried_or_discarded() -> Result<()> {
         drop(db);
         let (mut rt, events) = profile.launch()?;
         assert!(rt.state.m.starred(Media::Song, "track"));
-        rt.update(|s, tx| s.act(A::SyncSettings, tx));
+        rt.update(|s, tx| s.act(A::Settings(Section::ServerSync), tx));
         draw(&mut rt);
+        profile.respond_to_ping(true)?;
+        wait(&mut rt, &events, |m| m.server_reachable == Some(true))?;
         rt.click(if retry {
             "retry-favorite-0"
         } else {

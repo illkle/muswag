@@ -6,7 +6,7 @@ A native Rust music player for Subsonic servers. Rune draws the desktop, SQLite 
 
 Electron installations on the **Nightly** channel receive the native application through their existing updater. Sync edits before quitting Electron. The upgrade replaces the app and leaves the old profile on disk. Stable remains on Electron. The standalone Rust canary has no updater, so install the nightly from [GitHub Releases](https://github.com/illkle/muswag/releases) if you only have the canary.
 
-Nightly checks at launch and automatically downloads newer signed nightlies. Quit normally or use **Updates → Install and restart**. Debian installs need confirmation through the system installer. The Apple silicon app uses the project's original certificate without Apple notarization. Windows installers have no Authenticode signature. The Rust updater authenticates all packages against the project's pinned RSA key.
+Nightly checks at launch and automatically downloads newer signed nightlies. Quit normally or use **Settings → General → Updates → Install and restart**. Debian installs need confirmation through the system installer. The Apple silicon app uses the project's original certificate without Apple notarization. Windows installers have no Authenticode signature. The Rust updater authenticates all packages against the project's pinned RSA key.
 
 ## Run
 
@@ -50,7 +50,7 @@ For an isolated development profile, set `MUSWAG_HOME` to a new directory. This 
 
 ## Audio cache and visualizer
 
-Open the server menu and choose **Playback engine → Audio cache → Change**. The default limit is 1 GB (1,000 MB). Enter 0 to clear the automatic cache and disable disk caching. Changes apply immediately. Signing out clears all local audio.
+Open **Settings → Playback → Audio cache**. The default limit is 1 GB (1,000 MB). Enter 0 to clear the automatic cache and disable disk caching. Changes apply immediately. Signing out clears all local audio.
 
 Muswag starts downloading the current recording while mpv starts up. A private loopback server gives mpv access to the growing file as soon as the first bytes arrive. Closing a player request or seeking leaves the download running. A seek into a missing section requests that section first if the server supports byte ranges. Otherwise playback waits for the original stream to reach it. Completed tracks can replay and seek offline. With disk caching disabled, insufficient space or unavailable storage, the loopback server can relay the stream directly.
 
@@ -62,7 +62,7 @@ The playing row shows a soft gradient with three slowly orbiting areas of colour
 
 The seek bar shows played audio in the foreground and downloaded sections in a muted shade. Gaps show sections still missing after a seek. The mapping from file bytes to time is approximate for variable bitrate recordings. When the file size is unknown or disk caching is off, the bar uses mpv’s seekable time ranges if available. If playback has to wait for 250 ms, a soft highlight travels from left to right along the bar. It turns red during reconnection and stays still with reduced motion. Background downloads, quick seeks and cache hits skip the animation. The title and artist remain visible throughout.
 
-The artwork cache stores full covers and thumbnails together under a 512 MB limit per profile. It removes the least recently used covers first. When you view a cover after seven days, muswag shows the cached copy while it checks for a replacement. If the server is offline, the cached copy stays available. To remove all cached covers in this profile, open **Library sync → Cover cache → Clear cache**. Visible artwork downloads again on demand.
+The artwork cache stores full covers and thumbnails together under a 512 MB limit per profile. It removes the least recently used covers first. When you view a cover after seven days, muswag shows the cached copy while it checks for a replacement. If the server is offline, the cached copy stays available. To remove all cached covers in this profile, open **Settings → Server & sync → Cover cache → Clear cache**. Visible artwork downloads again on demand.
 
 The shared artwork cache supplies cover pixels for Material Color Utilities’ Celebi quantizer and Score ranking. A background worker keeps the ranked colours and tonal accents in memory by server session and cover ID. Missing, loading and monochrome covers use neutral greys.
 
@@ -80,11 +80,17 @@ See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-li
 - Drag selected songs within a playlist to reorder them. Drop onto a writable sidebar playlist to append songs. Escape cancels a drag.
 - Use Command or Ctrl with F for search, N for a playlist, R for sync and comma for settings. Zoom with Command or Ctrl and +, − or 0. Tab cycles through controls and Escape closes a dialog.
 - In Albums, open the sort menu to switch between year, artist and recently added or change cover size. Click a credit to open that artist, or click the current title or cover to open the album. Back restores your place in the list or grid.
-- Open **Playback engine** to check mpv, choose a binary or set an audio device. The app checks for mpv 0.38 or newer. When available, **Copy and open terminal** puts the install command on the clipboard and opens a terminal for you to review and run it. `MUSWAG_MPV_PATH` (or `MUSWAG_MPV`) and `MUSWAG_AUDIO_DEVICE` override saved choices.
+- Open **Settings → Playback → Options** to check mpv or choose a binary. The audio cache limit is in **Playback**. The app checks for mpv 0.38 or newer. When available, **Copy and open terminal** puts the install command on the clipboard and opens a terminal for you to review and run it. `MUSWAG_MPV_PATH` (or `MUSWAG_MPV`) and `MUSWAG_AUDIO_DEVICE` override saved choices.
+
+## Settings
+
+Click the server name in the sidebar or press Command or Ctrl with comma. Scroll through settings or click a sidebar heading to jump there. The highlight follows the current section. **Server & sync** shows your server and account, with controls for logout, sync, cover caching and page refreshes. Opening settings checks the connection in the background. Click the connection status to check again. Album sorting and cover size stay in Albums.
+
+Changes save automatically. Text fields apply after a short pause or when you leave the field. Invalid input leaves the last valid value in place. Choose **Reset to defaults** in the sidebar and confirm with **Reset settings**. All settings will be reset except for your account, queue, and album display preferences. Use Escape or **Back to library** to return.
 
 ## Sync and offline edits
 
-Click the server name to open the account menu. Use the gear beside **Sync library** to set the refresh interval. New profiles sync on first launch and default to a week between automatic refreshes. The refresh button beside Playlists checks playlists independently.
+Open **Settings → Server & sync** to sync now or set the refresh interval. Choose **Never** to turn off automatic sync or **Custom** to enter an interval in minutes. New profiles sync on first launch and default to a week between automatic refreshes. The refresh button beside Playlists checks playlists independently.
 
 Browsing, search and playlist edits work offline. Streaming requires the server.
 
@@ -92,7 +98,7 @@ When the server supplies a matching scan identifier, the catalog refresh can ski
 
 ### Page refreshes
 
-In **Library sync → Page cache**, set a timeout in minutes for each page. A timeout of 0 refreshes the page every time you open it. The refresh button bypasses the timer. **Saved data** means a request failed and muswag is showing the local copy.
+In **Settings → Server & sync → Page refresh**, choose an interval for each page. **Always** refreshes a page every time you open it. **Custom** accepts a number of minutes. The refresh button bypasses the timer. **Saved data** means a request failed and muswag is showing the local copy.
 
 | Page | Default | Server requests when the cache expires |
 | --- | --- | --- |
@@ -109,13 +115,13 @@ Timers start when the app receives a successful response and survive a restart. 
 
 Starting playback from Songs, Favorites or a playlist saves the track order across catalog refreshes and restarts, including in Shuffle. Start again from Songs or Favorites to use the latest order. Editing a playlist can change tracks beyond the page already loaded in the queue. Playing or adding a new favorite album loads its tracks on demand. Removing a favorite keeps track details needed by a playlist or the saved queue.
 
-Favorite edits survive a restart and take priority during refresh. A rejected change stays in **Library sync** for review while other edits continue. Choose **Retry** to send it again or **Use server** to discard the local change.
+Favorite edits survive a restart and take priority during refresh. A rejected change stays in **Settings → Server & sync** for review while other edits continue. Choose **Retry** to send it again or **Use server** to discard the local change.
 
 For tracks longer than 30 seconds, muswag submits a listen after half the duration or four minutes of playback, whichever comes first. Pauses and seek jumps do not count. Offline submissions keep the original start time. If the server denies access, muswag pauses submissions and keeps the backlog until access returns.
 
-You can retry an explicitly rejected listen in **Library sync**. If the server may have received a submission but its response was lost, muswag keeps the local entry and skips automatic resubmission to avoid duplicates. Choose **Keep local** to acknowledge it without sending it again.
+You can retry an explicitly rejected listen in **Settings → Server & sync**. If the server may have received a submission but its response was lost, muswag keeps the local entry and skips automatic resubmission to avoid duplicates. Choose **Keep local** to acknowledge it without sending it again.
 
-Pending playlist edits survive restart and catalog refresh. After an interrupted write, muswag checks the server before retrying. Review unresolved changes in **Library sync** or click **Review pending changes** in the sidebar. **Save as copy** keeps a separate playlist and **Use server** discards your pending edit. **Sync and log out** waits for playlists, favorites and listens. If changes remain unresolved, muswag keeps you signed in. **Discard changes and log out** clears the reviewed local changes.
+Pending playlist edits survive restart and catalog refresh. After an interrupted write, muswag checks the server before retrying. Review unresolved changes in **Settings → Server & sync** or click **Review pending changes** in the sidebar. **Save as copy** keeps a separate playlist and **Use server** discards your pending edit. **Sync and log out** waits for playlists, favorites and listens. If changes remain unresolved, muswag keeps you signed in. **Discard changes and log out** clears the reviewed local changes.
 
 ### Search
 

@@ -20,7 +20,10 @@ impl Music {
         if self.m.search.text.is_empty() && !self.search.text.is_empty() {
             self.search = TextEdit::new("");
         }
-        if old != self.m.dialog || self.fields.len() != self.m.form.fields.len() {
+        // The confirmation sits above the settings editors. Keep drafts intact on cancel.
+        if self.fields.len() != self.m.form.fields.len()
+            || (old != self.m.dialog && self.m.settings.is_none())
+        {
             self.fields = self
                 .m
                 .form
@@ -35,7 +38,7 @@ impl Music {
                     }
                 })
                 .collect();
-            if !self.fields.is_empty() {
+            if !self.fields.is_empty() && self.m.settings.is_none() {
                 tx.focus(format!("field-{}", self.m.form.focus), false)
             }
         }
@@ -77,7 +80,7 @@ impl Music {
                     }
                 }
             }
-            A::Submit => {
+            A::Submit if self.m.dialog != Some(Dialog::ResetSettings) => {
                 for ((_, value), edit) in self.m.form.fields.iter_mut().zip(&self.fields) {
                     *value = edit.text.to_string()
                 }
@@ -103,8 +106,29 @@ impl Music {
             .radius(7.)
             .fill(rgb(theme::FIELD))
             .border(1., rgb(if edit.focused { QUIET } else { TRACK }))
-            .on_edit_opt(move |s: &mut Self| s.fields.get_mut(i))
-            .on_submit(|s: &mut Self, tx| s.act(A::Submit, tx));
+            .on_edit_opt(move |s: &mut Self| s.fields.get_mut(i));
+        if self.m.settings.is_some() {
+            return field
+                .single_line()
+                .on_input_change(move |s: &mut Self, tx: &mut Tx| {
+                    tx.instant();
+                    if i < AUDIO_LIMIT {
+                        // Keep the editor mounted even as the user types a preset value.
+                        s.custom_intervals[i] = true;
+                    }
+                    // Coalesce keystrokes so a partial cache limit does not evict tracks.
+                    let delay = std::time::Duration::from_millis(450);
+                    s.pending_setting = Some((i, tx.clock() + delay.as_secs_f64()));
+                    tx.wake_after(delay);
+                })
+                .on_focus_change(move |s: &mut Self, focused, _| {
+                    if !focused && s.pending_setting.is_some_and(|(field, _)| field == i) {
+                        s.flush_setting();
+                    }
+                })
+                .on_submit(|s: &mut Self, _| s.flush_setting());
+        }
+        let field = field.on_submit(|s: &mut Self, tx| s.act(A::Submit, tx));
         if multi {
             field.return_inserts_newline(true)
         } else {
@@ -119,7 +143,6 @@ impl Music {
                 "Server URL" => "music.example.com",
                 "Name" => "Late night mix",
                 "Description" => "Optional",
-                "Audio device" => "Automatic",
                 _ => "",
             };
             fields = fields.child(
@@ -252,7 +275,6 @@ impl Music {
         let m = &self.m;
         let (title, submit) = match d {
             TrackMenu(x, y) | SidebarMenu(x, y) => return self.menu(x, y, width, height),
-            Settings => return self.account_menu(height),
             AlbumMenu => return self.album_menu(),
             Login if m.url.is_empty() => return self.welcome(width, height, false),
             Setup => return self.welcome(width, height, true),
@@ -260,44 +282,26 @@ impl Music {
             Create => ("New playlist", "Create"),
             Edit => ("Playlist details", "Save"),
             Delete => ("Delete playlist?", "Delete"),
-            Logout => ("Log out", "Log out"),
-            Playback => ("Playback engine", ""),
-            Sync => ("Library sync", "Save"),
-            Audio => ("Audio device", "Save"),
-            Cache => ("Audio cache", "Save"),
-            About => ("Updates", ""),
-        };
-        let top = matches!(d, Playback | About | Sync | Logout);
-        let title = if d == Logout {
-            format!("Log out of {}?", m.server)
-        } else {
-            title.into()
+            ResetSettings => ("Reset settings to defaults?", "Reset settings"),
         };
         let mut panel = col()
             .key(format!("panel-{d:?}"))
             .w(448.)
-            .max_h(if top {
-                height * 0.88 - 16.
-            } else {
-                height - 32.
-            })
+            .max_h(height - 32.)
             .scroll(ScrollSpec::default())
             .padding(24.)
-            .gap(if top { 16. } else { 22. })
+            .gap(22.)
             .radius(12.)
             .fill(rgb(PANEL))
             .border(1., rgb(TRACK))
             .modal_tx(true, |s: &mut Self, tx| s.act(A::Cancel, tx))
             .child(weight(title, 16., INK, 550.).pr(22.));
         panel = match d {
-            Sync => self.sync_panel(panel),
-            About => self.updates_panel(panel),
-            Playback => self.engine_panel(panel),
-            Cache => panel.child(self.fields(d)).child(prose(
-                "Tracks you haven’t played recently are removed first. Enter 0 to clear and disable the cache.",
-                14., DIM,
+            Login | Create | Edit => panel.child(self.fields(d)),
+            ResetSettings => panel.child(prose(
+                "All settings will be reset except for your account, queue, and album display preferences.",
+                14., theme::DESCRIPTION,
             )),
-            Login | Create | Edit | Audio => panel.child(self.fields(d)),
             Delete => {
                 let name = m.form.original.as_ref().map_or("", |p| p.name.as_str());
                 panel.child(prose(
@@ -305,92 +309,55 @@ impl Music {
                     14., DIM,
                 ))
             }
-            Logout => panel.child(prose(
-                "Logging out clears this device’s library, audio cache, queue and listening history. Music and saved changes stay on the server.",
-                14., DIM,
-            )),
             _ => unreachable!(),
         };
-        panel = self.feedback(panel);
-        if d != Logout {
-            panel = panel.child(
-                click("close", A::Cancel)
-                    .label("Close")
-                    .absolute(400., 16.)
-                    .size(32., 32.)
-                    .center()
-                    .hover_fill(rgb(SELECT))
-                    .child(self.icon(X, DIM)),
+        if d != ResetSettings {
+            panel = self.feedback(panel);
+        }
+        panel = panel.child(
+            click("close", A::Cancel)
+                .label("Close")
+                .absolute(400., 16.)
+                .size(32., 32.)
+                .center()
+                .hover_fill(rgb(SELECT))
+                .child(self.icon(X, DIM)),
+        );
+        let mut footer =
+            line()
+                .justify_end()
+                .gap(8.)
+                .child(button("cancel", "Cancel", A::Cancel, false));
+        let b = if d == Delete {
+            click("submit", A::Submit)
+                .h(36.)
+                .px(12.)
+                .gap(6.)
+                .fill(rgb(theme::DANGER).alpha(0.13))
+                .hover_fill(rgb(theme::DANGER).alpha(0.25))
+                .child(self.icon(Trash, theme::DANGER))
+                .child(weight(submit, 14., theme::DANGER, 500.))
+        } else {
+            let b = button(
+                if d == Login { "connect" } else { "submit" },
+                submit,
+                A::Submit,
+                true,
             );
-        }
-        if !submit.is_empty() {
-            let mut footer =
-                line()
-                    .justify_end()
-                    .gap(8.)
-                    .child(button("cancel", "Cancel", A::Cancel, false));
-            if d == Logout && (!m.pending_changes.is_empty() || !m.personal_pending.is_empty()) {
-                panel = panel
-                    .child(prose(
-                        format!(
-                            "Pending changes · {} playlists, {} favorites, {} listens",
-                            m.pending_changes.len(),
-                            m.personal_pending.edits,
-                            m.personal_pending.listens
-                        ),
-                        14.,
-                        theme::DANGER,
-                    ))
-                    .child(button(
-                        "sync-logout",
-                        "Sync and log out",
-                        A::SyncLogout,
-                        true,
-                    ))
-                    .child(button(
-                        "discard-logout",
-                        "Discard changes and log out",
-                        A::DiscardLogout,
-                        false,
-                    ));
+            if matches!(d, Create | Edit) && self.fields[0].text.trim().is_empty() {
+                b.disabled(true).opacity(0.5)
             } else {
-                let b = if matches!(d, Delete | Logout) {
-                    click("submit", A::Submit)
-                        .h(36.)
-                        .px(12.)
-                        .gap(6.)
-                        .fill(rgb(theme::DANGER).alpha(0.13))
-                        .hover_fill(rgb(theme::DANGER).alpha(0.25))
-                        .child(self.icon(if d == Logout { SignOut } else { Trash }, theme::DANGER))
-                        .child(weight(submit, 14., theme::DANGER, 500.))
-                } else {
-                    let b = button(
-                        if d == Login { "connect" } else { "submit" },
-                        submit,
-                        A::Submit,
-                        true,
-                    );
-                    if matches!(d, Create | Edit) && self.fields[0].text.trim().is_empty() {
-                        b.disabled(true).opacity(0.5)
-                    } else {
-                        b
-                    }
-                };
-                footer = footer.child(b);
+                b
             }
-            panel = panel.child(footer)
-        }
+        };
+        footer = footer.child(b);
+        panel = panel.child(footer);
         let overlay = col()
             .absolute(0., 0.)
             .key("overlay")
             .w_full()
             .h_full()
             .fill(Color::srgb(0).alpha(if theme::color(BG) == BG { 0.5 } else { 0.2 }));
-        (if top {
-            overlay.items_center().pt(height * 0.12)
-        } else {
-            overlay.center()
-        })
-        .child(panel)
+        overlay.center().child(panel)
     }
 }

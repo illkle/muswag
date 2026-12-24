@@ -54,6 +54,9 @@ struct Music {
     shuffle_opacity: rune::Live<f32>,
     target: Source,
     fields: Vec<TextEdit>,
+    pending_setting: Option<(usize, f64)>,
+    settings_menu: Option<preferences::Menu>,
+    custom_intervals: [bool; AUDIO_LIMIT],
     search: TextEdit,
     seeking: Option<(u64, f64)>,
     history: navigation::History,
@@ -97,6 +100,9 @@ impl Music {
             shuffle_opacity: rune::Live::new(0.),
             target: Source::Rows(0),
             fields: vec![],
+            pending_setting: None,
+            settings_menu: None,
+            custom_intervals: [false; AUDIO_LIMIT],
             search: TextEdit::new(""),
             seeking: None,
             icons: Icons::new(make),
@@ -116,7 +122,12 @@ impl Music {
 
 fn desktop_app() -> App<Music> {
     let app = App::new(AppSpec {
-        poll: Some(Music::poll),
+        poll: Some(|s: &mut Music, now, tx| {
+            if s.pending_setting.is_some_and(|(_, due)| now >= due) {
+                s.flush_setting();
+            }
+            s.poll(now, tx)
+        }),
         min_size: Some((900., 600.)),
         ..AppSpec::new("muswag", (WIDTH, HEIGHT), || unreachable!(), Music::view)
     });
@@ -148,6 +159,9 @@ fn main() {
         .init(move || Music::new(handle))
         .on_visibility(Music::visibility)
         .on_key_capture(Music::key)
-        .on_quit(Music::install_on_quit)
+        .on_quit(|s, tx| {
+            s.flush_setting();
+            s.install_on_quit(tx);
+        })
         .run();
 }

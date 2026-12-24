@@ -4,20 +4,14 @@ use muswag_library::{Change, Credentials, Playlist, playlists::Operation};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Dialog {
     Login,
-    Settings,
     AlbumMenu,
     TrackMenu(i32, i32),
     SidebarMenu(i32, i32),
-    Playback,
-    Sync,
-    Audio,
-    Cache,
-    About,
     Setup,
+    ResetSettings,
     Create,
     Edit,
     Delete,
-    Logout,
 }
 enum Seed {
     Selected(crate::selection::SelectedRows),
@@ -30,47 +24,10 @@ pub struct Form {
     pub fields: Vec<(&'static str, String)>,
     pub focus: usize,
     pub public: bool,
-    pub unit: usize,
-    pub choosing_unit: bool,
     pub original: Option<Playlist>,
     seed: Option<Seed>,
 }
-pub const SYNC_UNITS: [(&str, u64); 4] =
-    [("minute", 1), ("hour", 60), ("day", 1440), ("week", 10080)];
 impl<I> Model<I> {
-    pub fn save_interval(&mut self) -> bool {
-        let minutes = self.form.fields[0]
-            .1
-            .trim()
-            .parse::<u64>()
-            .ok()
-            .and_then(|v| v.checked_mul(SYNC_UNITS[self.form.unit].1));
-        let Some(interval) = minutes.filter(|v| *v == 0 || (5..=525600).contains(v)) else {
-            self.error =
-                "Enter a whole number between 5 minutes and 1 year, or 0 to turn off.".into();
-            return false;
-        };
-        self.error.clear();
-        let mut values = [0; 4];
-        for (i, value) in values.iter_mut().enumerate() {
-            let (name, input) = &self.form.fields[i + 1];
-            let Ok(n) = input.trim().parse::<u32>() else {
-                self.error =
-                    format!("{name} cache time must be a whole number of minutes, 0 or greater.");
-                return false;
-            };
-            *value = n;
-        }
-        self.prefs.interval = interval;
-        [
-            self.prefs.album_minutes,
-            self.prefs.artist_minutes,
-            self.prefs.home_minutes,
-            self.prefs.favorites_minutes,
-        ] = values;
-        self.save_preferences();
-        true
-    }
     pub fn current_playlist(&self) -> Option<&Playlist> {
         let View::Playlist { id, .. } = &self.view else {
             return None;
@@ -92,51 +49,6 @@ impl<I> Model<I> {
             A::AlbumMenu => {
                 self.dialog = Some(AlbumMenu);
                 self.form = Form::default();
-            }
-            A::Settings => {
-                self.dialog = Some(Settings);
-                self.form = Form::default()
-            }
-            A::PlaybackSettings | A::About | A::SyncSettings | A::AudioDevice | A::AudioCache => {
-                self.form = Form::default();
-                self.dialog = Some(match a {
-                    A::SyncSettings => {
-                        self.covers_cleared = false;
-                        let minutes = self.prefs.interval;
-                        let unit = SYNC_UNITS
-                            .iter()
-                            .rposition(|(_, factor)| minutes > 0 && minutes.is_multiple_of(*factor))
-                            .unwrap_or(0);
-                        self.form.unit = unit;
-                        self.form.fields.push((
-                            "Sync automatically every",
-                            (minutes / SYNC_UNITS[unit].1).to_string(),
-                        ));
-                        for (name, minutes) in [
-                            ("Album", self.prefs.album_minutes),
-                            ("Artist", self.prefs.artist_minutes),
-                            ("Home", self.prefs.home_minutes),
-                            ("Favorites", self.prefs.favorites_minutes),
-                        ] {
-                            self.form.fields.push((name, minutes.to_string()));
-                        }
-                        Sync
-                    }
-                    A::AudioCache => {
-                        self.form
-                            .fields
-                            .push(("Maximum size (MB)", self.prefs.audio_cache_mb.to_string()));
-                        Cache
-                    }
-                    A::AudioDevice => {
-                        self.form
-                            .fields
-                            .push(("Audio device", self.prefs.audio_device.clone()));
-                        Audio
-                    }
-                    A::About => About,
-                    _ => Playback,
-                })
             }
             A::SignIn => {
                 self.form = Form {
@@ -195,22 +107,6 @@ impl<I> Model<I> {
                 self.form = form;
                 self.dialog = Some(dialog);
             }
-            A::Logout => {
-                self.form = Form::default();
-                self.dialog = Some(Logout);
-            }
-            A::SyncLogout | A::DiscardLogout
-                if self.dialog == Some(Logout) && !self.logging_out =>
-            {
-                self.send(if matches!(a, A::SyncLogout) {
-                    Request::SyncLogout
-                } else {
-                    Request::DiscardLogout(
-                        self.pending_changes.clone(),
-                        self.personal_pending.clone(),
-                    )
-                });
-            }
             A::Cancel => {
                 if !self.logging_out && !self.url.is_empty() {
                     self.dialog = None;
@@ -218,29 +114,9 @@ impl<I> Model<I> {
                 }
             }
             A::Submit => match self.dialog {
-                Some(Cache) => {
-                    let Ok(limit) = self.form.fields[0].1.trim().parse::<u32>() else {
-                        self.error =
-                            "Enter a whole number of megabytes, or 0 to turn off caching.".into();
-                        return;
-                    };
-                    self.error.clear();
-                    self.prefs.audio_cache_mb = limit;
-                    self.save_preferences();
-                    self.form = Form::default();
+                Some(ResetSettings) => {
                     self.dialog = None;
-                }
-                Some(Sync | Audio) => {
-                    if self.dialog == Some(Sync) {
-                        if !self.save_interval() {
-                            return;
-                        }
-                    } else {
-                        self.prefs.audio_device = self.form.fields[0].1.trim().to_owned();
-                        self.save_preferences();
-                    }
-                    self.form = Form::default();
-                    self.dialog = None;
+                    self.reset_settings();
                 }
                 Some(Login) => {
                     let f = &self.form.fields;
@@ -308,14 +184,6 @@ impl<I> Model<I> {
                     self.form = Form::default();
                 }
                 Some(Delete) => self.change(self.form.original.clone(), None),
-                Some(Logout)
-                    if !self.logging_out
-                        && self.pending_changes.is_empty()
-                        && self.personal_pending.is_empty() =>
-                {
-                    self.send(Request::Logout)
-                }
-                Some(Logout) => (),
                 _ => self.dialog = None,
             },
             A::MoveSongs(_) | A::InsertSongs(..) | A::RemoveSongs => {

@@ -24,6 +24,7 @@ impl<I> Model<I> {
                     && !self.url.is_empty()
                     && !self.prefs.setup_done
                     && self.dialog.is_none()
+                    && self.settings.is_none()
                 {
                     self.dialog = Some(Dialog::Setup);
                 }
@@ -31,6 +32,9 @@ impl<I> Model<I> {
             Event::Volume(n, muted) => {
                 self.volume = n as f32 / 100.;
                 self.muted = muted;
+            }
+            Event::ServerChecked(id, reachable) if id == self.server_probe => {
+                self.server_reachable = Some(reachable);
             }
             Event::SyncedAt(time) => self.synced_at = time,
             Event::Preferences(p) => {
@@ -218,6 +222,7 @@ impl<I> Model<I> {
             | Event::Skipped(_)
             | Event::CachedImage(..)
             | Event::CoversCleared(..)
+            | Event::ServerChecked(..)
             | Event::Image(..) => (),
         }
         removed
@@ -262,6 +267,8 @@ impl<I> Model<I> {
         self.recent.clear();
         self.pages.clear();
         self.online = true;
+        self.server_probe += 1;
+        self.server_reachable = None;
         self.error.clear();
         self.progress.clear();
         self.server = url
@@ -285,6 +292,7 @@ impl<I> Model<I> {
         self.url = url;
         self.username = user;
         self.dialog = None;
+        self.settings = None;
         self.form = Form::default();
         if self.url.is_empty() {
             self.act(Action::SignIn)

@@ -135,6 +135,14 @@ impl Music {
             .min(h / 540.);
         self.zoom.set(zoom);
         let (width, h) = (width / zoom, h / zoom);
+        if let Some(section) = m.settings {
+            cx.focus_ring(1.5, 2., rgb(NAV_INK));
+            self.set_meter(false);
+            return self
+                .settings(cx, section, width, h)
+                .origin(0., 0.)
+                .scale(zoom);
+        }
         let l = m.layout(width);
         self.grid.set((l.cols, l.tile + 44.));
         self.queue_left.set(NAV + l.main);

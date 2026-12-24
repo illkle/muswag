@@ -5,6 +5,7 @@ pub const PRIMARY_HOVER: u32 = 0xbcbcbc;
 pub const PRIMARY_PRESS: u32 = 0xa8a8a8;
 pub const DANGER: u32 = 0xff8585;
 pub const ROW_TEXT: u32 = 0xe2e2e2;
+pub const DESCRIPTION: u32 = 0xb2b2b2;
 pub const FIELD: u32 = 0x232323;
 thread_local! {static LIGHT:Cell<bool>=const{Cell::new(false)};}
 pub fn update(theme: Theme, system_dark: bool) {
@@ -27,6 +28,7 @@ pub fn color(c: u32) -> u32 {
         SELECT => 0xededed,
         INK => 0x0a0a0a,
         ROW_TEXT => 0x323232,
+        DESCRIPTION => 0x585858,
         DIM => 0x656565,
         NAV_INK => 0x353535,
         QUIET => 0x696969,

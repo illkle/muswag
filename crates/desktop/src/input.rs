@@ -42,6 +42,10 @@ impl Music {
             }
             self.m.update(event, make);
         }
+        if self.m.settings.is_none() {
+            self.settings_menu = None;
+            self.pending_setting = None;
+        }
         // A cache hit can start and finish loading in a single event batch.
         let track_changed = previous_track != self.m.now.as_ref().map(|item| item.key);
         if track_changed {
@@ -87,7 +91,38 @@ impl Music {
         if matches!(old, Some(Dialog::TrackMenu(..) | Dialog::SidebarMenu(..))) {
             self.m.dialog = None;
         }
+        let was_settings = self.m.settings.is_some();
+        self.settings_menu = None;
+        let confirming_reset = old == Some(Dialog::ResetSettings) && matches!(a, A::Submit);
+        if confirming_reset || !was_settings {
+            self.custom_intervals.fill(false);
+        }
+        if was_settings {
+            if confirming_reset {
+                self.pending_setting = None;
+                self.fields.clear();
+                tx.blur();
+            } else {
+                self.flush_setting();
+            }
+        }
+        let jump = match a {
+            A::Settings(section) => Some(section),
+            _ => None,
+        };
         self.panel_action(a, tx);
+        if self.m.dialog == Some(Dialog::ResetSettings) {
+            tx.focus("cancel", false);
+        } else if old == Some(Dialog::ResetSettings) {
+            tx.focus("reset-settings", false);
+        } else if was_settings && self.m.settings.is_none() {
+            tx.blur();
+            tx.scroll_to_instant("viewport", 0., self.offset.get().offset[1]);
+            tx.scroll_to_instant("queue-scroll", 0., self.queue_offset.get().offset[1]);
+        } else if let Some(section) = jump {
+            tx.blur();
+            tx.scroll_key_to(section.anchor(), 0.);
+        }
         self.refresh_inputs(old, tx);
         if search {
             tx.focus("search", false);
@@ -104,6 +139,17 @@ impl Music {
             return true;
         }
         self.refresh_library();
+        if self.m.settings.is_some() {
+            if e.key == Key::Escape {
+                if let Some(menu) = self.settings_menu.take() {
+                    tx.focus(menu.anchor(), true);
+                } else {
+                    self.act(A::Cancel, tx);
+                }
+                return true;
+            }
+            return false;
+        }
         if e.key == Key::Function(10)
             && e.mods.shift
             && self.m.dialog.is_none()
@@ -145,8 +191,15 @@ impl Music {
             Key::Backspace => "backspace",
             _ => return false,
         };
-        if self.m.dialog.is_none() && cmd && key == "f" {
-            self.act(A::FocusSearch, tx);
+        if self.m.dialog.is_none() && cmd && matches!(key, "f" | ",") {
+            self.act(
+                if key == "," {
+                    A::Settings(Section::General)
+                } else {
+                    A::FocusSearch
+                },
+                tx,
+            );
             return true;
         }
         if self.m.dialog.is_some() {

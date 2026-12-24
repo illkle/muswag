@@ -24,14 +24,12 @@ pub enum Action {
     Volume(f64),
     ReloadPlaylists,
     SyncLibrary,
+    CheckServer,
     ClearCovers,
-    Settings,
-    PlaybackSettings,
-    SyncSettings,
-    AudioDevice,
-    AudioCache,
+    Settings(Section),
+    Zoom(i8),
+    ResetSettings,
     Discover(Option<String>),
-    About,
     Install,
     InstallGuide,
     Installer(usize),
@@ -42,7 +40,7 @@ pub enum Action {
 
     Appearance(Theme),
     SignIn,
-    Logout,
+    ConfirmLogout,
     SyncLogout,
     DiscardLogout,
     Submit,
@@ -111,6 +109,29 @@ impl<I> Model<I> {
                 self.prefs.queue_open = !self.prefs.queue_open;
                 self.save_preferences()
             }
+            Action::Settings(section) => self.open_settings(section),
+            Action::ResetSettings => {
+                if self.settings.is_some()
+                    && self.settings != Some(Section::Logout)
+                    && !self.logging_out
+                {
+                    self.dialog = Some(Dialog::ResetSettings);
+                }
+            }
+            Action::Cancel if self.dialog == Some(Dialog::ResetSettings) => self.dialog = None,
+            Action::Zoom(step) => self.change_zoom(step),
+            Action::ConfirmLogout | Action::SyncLogout | Action::DiscardLogout => self.logout(a),
+            Action::Cancel if self.settings.is_some() => {
+                if self.logging_out {
+                    return;
+                }
+                if self.settings == Some(Section::Logout) {
+                    self.settings = Some(Section::ServerSync);
+                } else {
+                    self.settings = None;
+                    self.form = Form::default();
+                }
+            }
             Action::Appearance(t) => {
                 self.prefs.theme = t;
                 self.save_preferences()
@@ -123,6 +144,7 @@ impl<I> Model<I> {
             }
             Action::ReloadPlaylists => self.send(Request::RefreshPlaylists),
             Action::ClearCovers => self.send(Request::ClearCovers(self.session)),
+            Action::CheckServer => self.check_server(),
             Action::SyncLibrary => self.send(Request::Sync),
             Action::Shuffle => self.control(Control::Shuffle(!self.shuffle)),
             Action::PlaySource => self.control(Control::Start(self.view.clone(), PlayFrom::First)),
@@ -174,7 +196,7 @@ impl<I> Model<I> {
         if !self.online {
             return false;
         }
-        if self.dialog.is_some() {
+        if self.dialog.is_some() || self.settings.is_some() {
             return false;
         }
         if self.search.focused {
@@ -183,7 +205,7 @@ impl<I> Model<I> {
         if cmd && !matches!(key, "up" | "down" | "home" | "end" | "pageup" | "pagedown") {
             match key {
                 "f" => self.act(Action::FocusSearch),
-                "," => self.act(Action::Settings),
+                "," => self.act(Action::Settings(Section::General)),
                 "r" => self.act(Action::SyncLibrary),
                 "n" => self.act(Action::Create),
                 "enter" if shift => self.act(Action::Add),

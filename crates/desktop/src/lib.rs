@@ -9,6 +9,7 @@ mod item;
 mod layout;
 mod search;
 mod selection;
+mod settings;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -16,7 +17,7 @@ mod worker;
 
 pub use actions::Action;
 pub use browsing::View;
-pub use dialogs::{Dialog, Form, SYNC_UNITS};
+pub use dialogs::{Dialog, Form};
 pub use icons::*;
 pub use image::RgbaImage;
 pub use item::{Item, time};
@@ -24,6 +25,7 @@ pub use layout::*;
 pub use muswag_library::{AlbumOrder, QueueGap, SongField, SongOrder};
 pub use search::Search;
 pub use selection::Selection;
+pub use settings::{AUDIO_LIMIT, Section, setting_error};
 pub use worker::{Event, Page};
 
 pub use muswag_library::personal::Media;
@@ -121,11 +123,14 @@ pub struct Model<I> {
     pub releases: HashMap<usize, Item>,
     pub playlist_art: Vec<usize>,
     pub server: String,
+    pub server_reachable: Option<bool>,
+    server_probe: u64,
     pub url: String,
     pub username: String,
     playlist_comments: bool,
     pub progress: String,
     pub dialog: Option<Dialog>,
+    pub settings: Option<Section>,
     pub form: Form,
     pub entries: Arc<[Playlist]>,
     pub pending_changes: Vec<Change>,
@@ -242,11 +247,14 @@ impl<I> Model<I> {
             releases: HashMap::new(),
             playlist_art: vec![],
             server: String::new(),
+            server_reachable: None,
+            server_probe: 0,
             url: String::new(),
             username: String::new(),
             playlist_comments: true,
             progress: String::new(),
             dialog: None,
+            settings: None,
             form: Form::default(),
             entries: Arc::default(),
             pending_changes: vec![],

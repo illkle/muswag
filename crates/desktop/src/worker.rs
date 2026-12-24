@@ -247,6 +247,13 @@ impl State {
             Request::DiscardLogout(expected, pending) => self.logout_all(expected, pending)?,
             Request::ResolvePersonal(issue, retry) => self.resolve_personal(issue, retry)?,
 
+            Request::CheckServer(id) => {
+                let client = self.client()?;
+                let events = self.events.clone();
+                thread::spawn(move || {
+                    let _ = events.try_send(Event::ServerChecked(id, client.ping().is_ok()));
+                });
+            }
             Request::AutoSync => {
                 self.retry_personal()?;
                 if self.client.is_some() && self.sync_due()? {

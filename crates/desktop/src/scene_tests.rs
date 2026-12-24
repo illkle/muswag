@@ -916,31 +916,230 @@ fn scrolled_tracks_pass_under_the_fixed_header() {
 }
 
 #[test]
-fn account_popover_and_dialogs_fit_the_minimum_window() {
+fn settings_replace_the_library_and_restore_its_scroll_position() {
     let mut rt = scene_size((900., 600.));
-    for (control, dialog) in [
-        ("interval", Dialog::Sync),
-        ("playback-settings", Dialog::Playback),
-        ("updates", Dialog::About),
-        ("logout", Dialog::Logout),
+    rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., 8. * ROW));
+    draw(&mut rt);
+    rt.click("server");
+    draw(&mut rt);
+    for (control, section, field) in [
+        ("general", Section::General, "light"),
+        ("playback-settings", Section::Playback, "field-5"),
+        ("server-sync", Section::ServerSync, "logout"),
+        ("server-sync", Section::ServerSync, "interval-0"),
+        ("server-sync", Section::ServerSync, "clear-covers"),
+        ("logout", Section::Logout, "confirm-logout"),
     ] {
-        rt.click("server");
-        draw(&mut rt);
-        assert!(rt.presented("signin").is_none());
-        let ([x, y, w, h], _) = rt.presented("panel-Settings").unwrap();
-        assert!(x + w <= NAV && y > 0. && y + h <= rt.presented("server").unwrap().0[1]);
         rt.click(control);
         draw(&mut rt);
-        assert_eq!(rt.state.m.dialog, Some(dialog));
-        let ([x, y, w, h], _) = rt.presented(&format!("panel-{dialog:?}")).unwrap();
-        assert!(x >= 0. && x + w <= 900.);
-        assert!((x + w / 2. - 450.).abs() < 1. && y > 0. && y + h < 600.);
-        rt.pointer_down(20., 100.);
-        rt.pointer_up(20., 100.);
-        draw(&mut rt);
+        assert!(rt.presented("library").is_none());
         assert!(rt.state.m.dialog.is_none());
-        assert_eq!(rt.state.m.view, View::songs());
+        assert_eq!(rt.state.m.settings, Some(section));
+        let [x, y, w, h] = rt.presented(field).unwrap().0;
+        assert!(
+            x > 230. && x + w < 900. && y > 0. && y + h < 600.,
+            "{field} at {x},{y} {w}x{h}"
+        );
     }
+    key(&mut rt, Key::Escape, false, false);
+    assert_eq!(rt.state.m.settings, Some(Section::ServerSync));
+    rt.click("back-to-library");
+    draw(&mut rt);
+    assert!(rt.state.m.settings.is_none());
+    assert_eq!(rt.state.m.view, View::songs());
+    assert_eq!(rt.scroll_offset_f64("viewport").unwrap().1, 8. * ROW as f64);
+}
+
+#[test]
+fn settings_use_the_library_sidebar_geometry() {
+    let mut rt = scene();
+    let rects = |rt: &Runtime<Music>, keys: [&str; 3]| keys.map(|key| rt.presented(key).unwrap().0);
+    let library = rects(&rt, ["Home", "Favorites", "Albums"]);
+    rt.click("server");
+    draw(&mut rt);
+    assert_eq!(
+        rects(&rt, ["general", "playback-settings", "server-sync"]),
+        library
+    );
+    for key in ["reset-settings", "back-to-library"] {
+        let [x, _, w, h] = rt.presented(key).unwrap().0;
+        assert_eq!([x, w, h], [library[0][0], library[0][2], library[0][3]]);
+    }
+}
+
+#[test]
+fn settings_follow_the_scroll_position_in_both_directions() {
+    let mut rt = scene();
+    key(&mut rt, Key::Command(','), false, true);
+    let at = |rt: &Runtime<Music>, key: &str| rt.presented(key).unwrap().0[1];
+    let playback = at(&rt, "settings-playback") - TOP;
+    let controls = [
+        "settings-playback",
+        "field-5",
+        "settings-server-sync",
+        "logout",
+        "sync-now",
+        "interval-0",
+        "clear-covers",
+        "interval-1",
+        "interval-4",
+    ];
+    for [above, below] in controls.array_windows() {
+        assert!(
+            at(&rt, above) < at(&rt, below),
+            "{above} should precede {below}"
+        );
+    }
+    for (offset, key) in [
+        (playback, "playback-settings"),
+        (5000., "server-sync"),
+        (0., "general"),
+    ] {
+        rt.update(|_, tx| tx.scroll_to_instant("settings-scroll", 0., offset));
+        draw(&mut rt);
+        let y = at(&rt, "current-section");
+        assert!(
+            (at(&rt, key)..at(&rt, key) + 32.).contains(&y),
+            "{key} at {y}"
+        );
+    }
+}
+
+#[test]
+fn settings_autosave_valid_fields_and_flush_on_exit() {
+    let mut rt = scene();
+    key(&mut rt, Key::Command(','), false, true);
+    rt.click("light");
+    draw(&mut rt);
+    rt.click("playback-settings");
+    draw(&mut rt);
+    rt.click("field-5");
+    key(&mut rt, Key::Command('a'), false, true);
+    key(&mut rt, Key::Text("-".into()), false, false);
+    assert_eq!(rt.presented_focus_key(), Some("field-5"));
+    key(&mut rt, Key::Text("1".into()), false, false);
+    rt.frame(0.6);
+    assert_eq!(rt.state.m.prefs.audio_cache_mb, 1000);
+    assert!(rt.presented("error-5").is_some());
+    rt.click("server-sync");
+    draw(&mut rt);
+    rt.click("interval-1");
+    draw(&mut rt);
+    rt.click("custom");
+    draw(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("field-1"));
+    key(&mut rt, Key::Command('a'), false, true);
+    key(&mut rt, Key::Text("15".into()), false, false);
+    assert_eq!(rt.state.m.prefs.album_minutes, 0);
+    rt.frame(0.6);
+    assert_eq!(rt.state.m.prefs.album_minutes, 15);
+    assert!(rt.presented("submit").is_none());
+    assert!(rt.presented("size-3").is_none());
+    rt.click("interval-0");
+    draw(&mut rt);
+    rt.click("preset-1440");
+    draw(&mut rt);
+    assert_eq!(rt.state.m.prefs.interval, 1440);
+    let [_, y, _, h] = rt.presented("reset-settings").unwrap().0;
+    assert!(y > 0. && y + h <= HEIGHT);
+    let offset = rt.scroll_offset_f64("settings-scroll");
+    for dismiss in [None, Some("cancel"), Some("close")] {
+        rt.click("reset-settings");
+        draw(&mut rt);
+        assert_eq!(rt.presented_focus_key(), Some("cancel"));
+        assert_eq!(rt.state.m.prefs.interval, 1440);
+        if let Some(key) = dismiss {
+            rt.click(key);
+            draw(&mut rt);
+        } else {
+            key(&mut rt, Key::Escape, false, false);
+        }
+        assert!(rt.state.m.dialog.is_none());
+        assert_eq!(rt.state.m.settings, Some(Section::ServerSync));
+        assert_eq!(rt.state.m.prefs.interval, 1440);
+        assert_eq!(rt.state.m.prefs.theme, Theme::Light);
+        assert_eq!(rt.scroll_offset_f64("settings-scroll"), offset);
+        assert!(rt.presented("error-5").is_some());
+        assert_eq!(rt.state.fields[1].text.as_str(), "15");
+    }
+    rt.click("reset-settings");
+    draw(&mut rt);
+    rt.click("submit");
+    draw(&mut rt);
+    assert!(rt.state.m.dialog.is_none());
+    assert_eq!(rt.state.m.prefs.interval, 10080);
+    assert!(rt.presented("field-1").is_none());
+    assert_eq!(rt.state.m.prefs.theme, Theme::System);
+    assert!(rt.presented("error-5").is_none());
+    rt.click("playback-settings");
+    draw(&mut rt);
+    rt.click("field-5");
+    key(&mut rt, Key::Command('a'), false, true);
+    key(&mut rt, Key::Text("500".into()), false, false);
+    key(&mut rt, Key::Escape, false, false);
+    assert!(rt.state.m.settings.is_none());
+    assert_eq!(rt.state.m.prefs.audio_cache_mb, 500);
+}
+
+#[test]
+fn settings_menu_fits_a_narrow_window_and_opens_above_the_last_row() {
+    let mut rt = scene_size((640., 560.));
+    key(&mut rt, Key::Command(','), false, true);
+    rt.click("server-sync");
+    draw(&mut rt);
+    rt.update(|_, tx| tx.scroll_to_instant("settings-scroll", 0., 5000.));
+    draw(&mut rt);
+    rt.click("interval-4");
+    draw(&mut rt);
+    let [x, y, w, h] = rt.presented("settings-menu").unwrap().0;
+    assert!(x > 0. && x + w < 640. && y > 0. && y + h <= rt.presented("interval-4").unwrap().0[1]);
+    rt.click("preset-15");
+    draw(&mut rt);
+    assert_eq!(rt.state.m.prefs.favorites_minutes, 15);
+    let [_, reset, _, height] = rt.presented("reset-settings").unwrap().0;
+    assert!(reset + height <= rt.presented("back-to-library").unwrap().0[1]);
+}
+
+#[test]
+fn settings_menus_handle_presets_keyboard_and_custom_values() {
+    let mut rt = scene();
+    rt.click("server");
+    draw(&mut rt);
+    rt.click("server-sync");
+    draw(&mut rt);
+    rt.click("interval-0");
+    draw(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("preset-10080"));
+    key(&mut rt, Key::Down, false, false);
+    assert_eq!(rt.presented_focus_key(), Some("custom"));
+    key(&mut rt, Key::Escape, false, false);
+    assert!(rt.presented("settings-menu").is_none());
+    assert_eq!(rt.state.m.settings, Some(Section::ServerSync));
+    for (field, value) in [(0, "preset-0"), (4, "preset-60"), (0, "custom")] {
+        rt.click(&format!("interval-{field}"));
+        draw(&mut rt);
+        rt.click(value);
+        draw(&mut rt);
+    }
+    assert_eq!(rt.state.m.prefs.interval, 0);
+    assert_eq!(rt.state.m.prefs.favorites_minutes, 60);
+    key(&mut rt, Key::Text("3".into()), false, false);
+    rt.frame(0.6);
+    assert!(rt.presented("error-0").is_some());
+    assert_eq!(rt.state.m.prefs.interval, 0);
+    key(&mut rt, Key::Text("3".into()), false, false);
+    rt.frame(0.6);
+    assert_eq!(rt.state.m.prefs.interval, 33);
+    rt.click("playback-settings");
+    draw(&mut rt);
+    rt.click("engine-actions");
+    draw(&mut rt);
+    assert!(rt.presented("choose").is_some());
+    assert!(rt.presented("reset").is_none());
+    rt.click("check");
+    draw(&mut rt);
+    assert!(rt.presented("settings-menu").is_none());
+    assert_eq!(rt.state.m.settings, Some(Section::Playback));
 }
 
 #[test]

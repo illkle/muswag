@@ -7,7 +7,7 @@ pub(super) fn hint(a: &A) -> Option<&'static str> {
         A::ReloadPlaylists => "Refresh playlists",
         A::Edit(_) => "Edit playlist",
         A::Delete(_) => "Delete playlist",
-        A::SyncSettings => "Library sync settings",
+        A::Settings(Section::ServerSync) => "Server and sync settings",
         A::ClearSearch => "Clear search",
         A::AlbumMenu => "Album display options",
         A::ShowQueue => "Show or hide queue",
@@ -28,11 +28,16 @@ pub(super) fn menus(mut app: App<Music>) -> App<Music> {
         ("Library", "New playlist…", "mod+n", A::Create),
         ("Library", "Sync library", "mod+r", A::SyncLibrary),
         ("Edit", "Find music", "mod+f", A::FocusSearch),
-        ("Library", "Settings…", "mod+comma", A::Settings),
+        (
+            "Library",
+            "Settings…",
+            "mod+comma",
+            A::Settings(Section::General),
+        ),
     ] {
-        let settings = matches!(action, A::Settings);
+        let settings = matches!(action, A::Settings(_));
         let item = MenuItem::with_action(title, move |s: &mut Music, tx| {
-            if s.m.dialog.is_none() {
+            if s.m.dialog.is_none() && s.m.settings.is_none() {
                 s.act(action.clone(), tx);
             }
         })
