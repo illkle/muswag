@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=muswag
+Exec=muswag %U
+Terminal=false
+Type=Application
+Icon=muswag
+StartupWMClass=muswag
+Comment=Native music player for Subsonic servers
+Categories=AudioVideo;

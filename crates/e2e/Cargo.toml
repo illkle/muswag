@@ -11,6 +11,6 @@ tempfile.workspace = true
 muswag-library = { path = "../library" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 md5 = "0.8"
-rand = "0.9"
+rand = "0.10"
 rusqlite = { version = "0.44", features = ["bundled"] }
 ureq = { version = "3", features = ["json"] }

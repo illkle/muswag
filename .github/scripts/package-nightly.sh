@@ -1,38 +1,27 @@
 #!/usr/bin/env bash
-# Keep the original NSIS uninstall key, Linux package names, block maps and
-# updater manifests. --prepackaged takes only the already compiled Rust binary.
+# The desktop is already compiled. Keep packaging separate from release signing.
 set -euo pipefail
 
-mkdir -p target/packaging/{native/resources,build}
-cp crates/desktop/icons/icon.png target/packaging/build/icon.png
-cp .github/scripts/installer.yml target/packaging/
-cd target/packaging
-cat > package.json <<JSON
-{
-  "name": "@muswag/desktop",
-  "version": "$MUSWAG_NIGHTLY_VERSION",
-  "description": "Native music player for Subsonic servers",
-  "homepage": "https://github.com/illkle/muswag",
-  "author": "illkle <kelolov@gmail.com>"
-}
-JSON
-
-if [[ "$RUNNER_OS" == Windows ]]; then
-  cp ../release/muswag.exe native/
-  platform=--win
-else
-  cp ../release/muswag native/
-  platform=--linux
-fi
-npx --yes electron-builder@26.15.3 --config installer.yml --prepackaged native "$platform" --x64 --publish never
-if [[ "$RUNNER_OS" == Windows ]]; then
-  test -s "dist/muswag-Setup-$MUSWAG_NIGHTLY_VERSION.exe"
-  test -s dist/nightly.yml
-else
-  test -s dist/nightly-linux.yml
-  dpkg-deb -x dist/*.deb deb-check
-  cmp native/muswag deb-check/opt/muswag/muswag
-  chmod +x dist/*.AppImage
-  dist/*.AppImage --appimage-extract >/dev/null
-  cmp native/muswag squashfs-root/muswag
-fi
+input=${1:-target/release}
+case "$RUNNER_OS" in
+  Windows)
+    export PATH="$PATH:/c/Program Files (x86)/NSIS"
+    if [[ "${GITHUB_ACTIONS:-}" == true ]] && ! command -v makensis >/dev/null; then
+      choco install nsis --yes --no-progress
+    fi
+    cargo run --locked -p muswag-package -- windows "$input"
+    ;;
+  Linux)
+    mkdir -p target/packaging
+    runtime=target/packaging/runtime-x86_64
+    curl -fsSL --retry 3 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 -o "$runtime"
+    echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  $runtime" | sha256sum -c -
+    cargo run --locked -p muswag-package -- linux "$input"
+    image="$PWD/target/packaging/dist/muswag-$MUSWAG_NIGHTLY_VERSION-x86_64.AppImage"
+    check=$(mktemp -d)
+    trap 'rm -rf "$check"' EXIT
+    (cd "$check" && "$image" --appimage-extract >/dev/null)
+    cmp "$input/muswag" "$check/squashfs-root/AppRun"
+    ;;
+  *) echo "Unsupported runner: $RUNNER_OS" >&2; exit 1 ;;
+esac

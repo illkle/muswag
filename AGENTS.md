@@ -32,7 +32,7 @@ The Docker engine is shared. Copy fixtures into containers or use tmpfs. Avoid d
 
 ## Distribution
 
-CI checks the Rust workspace on macOS, Windows and Linux. Local macOS builds create a preview. Never publish that bundle as a signed update. The nightly workflow builds the production app in a separate directory with `MUSWAG_NIGHTLY_VERSION`. It runs from master on demand and at 06:00 UTC when the commit changed. Windows and Linux use electron-builder only to wrap the prebuilt Rust executable in the original installer formats.
+CI checks the Rust workspace on macOS, Windows and Linux. Local macOS builds create a preview. Never publish that bundle as a signed update. The nightly workflow builds the production app in a separate directory with `MUSWAG_NIGHTLY_VERSION`. It runs from master on demand and at 06:00 UTC when the commit changed. The muswag-package Rust tool wraps the prebuilt Windows and Linux binaries using NSIS, dpkg-deb and SquashFS. Preserve the existing per-user registry key, Debian package name and version ordering, filenames, block maps and nightly YAML feeds for installed clients.
 
 Sign SHA256SUMS with the release identity and verify it against the public key in `crates/desktop/nightly-rsa.der`. To verify a draft on macOS, download its assets into a fresh directory, set `MUSWAG_UPDATE_FIXTURE` to that directory, and run `cargo test --locked -p muswag --bin muswag signed_nightly_replaces_only_the_fixture -- --ignored`.
 

@@ -62,7 +62,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig1-dev libwayland-dev libxkbcommon-x11-dev libxkbcommon-dev libx11-xcb-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-xinput-dev libx11-dev libxi-dev libxrandr-dev libvulkan-dev
+          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig1-dev libwayland-dev libxkbcommon-x11-dev libxkbcommon-dev libx11-xcb-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-xinput-dev libx11-dev libxi-dev libxrandr-dev squashfs-tools libvulkan-dev
       - run: cargo build --locked --release -p muswag --bin muswag
       - name: Package native executable for installed Windows and Linux clients
         if: runner.os != 'macOS'
@@ -71,7 +71,7 @@ jobs:
       - name: Bundle macOS
         if: runner.os == 'macOS'
         run: cargo run --locked --release -p muswag --example bundle_macos
-      - name: Sign and verify against Electron's designated requirement
+      - name: Sign and verify the original macOS identity
         if: runner.os == 'macOS'
         env:
           MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}

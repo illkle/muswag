@@ -33,13 +33,24 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig1-dev libwayland-dev libxkbcommon-x11-dev libxkbcommon-dev libx11-xcb-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-xinput-dev libx11-dev libxi-dev libxrandr-dev libvulkan-dev xvfb xauth mesa-vulkan-drivers fonts-dejavu-core ffmpeg mpv
+          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig1-dev libwayland-dev libxkbcommon-x11-dev libxkbcommon-dev libx11-xcb-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-xinput-dev libx11-dev libxi-dev libxrandr-dev squashfs-tools libvulkan-dev xvfb xauth mesa-vulkan-drivers fonts-dejavu-core ffmpeg mpv
       - run: cargo fmt --all --check
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Exercise Rune keyboard, mouse, navigation and playback rendering
         run: cargo test --locked -p muswag --features snap --bin muswag
       - run: cargo build --locked -p muswag
+      - name: Package the native executable without signing
+        if: runner.os != 'macOS'
+        shell: bash
+        env:
+          MUSWAG_NIGHTLY_VERSION: 0.6.0-nightly.20000101.1
+        run: bash .github/scripts/package-nightly.sh target/debug
+      - name: Upgrade and uninstall a previous per-user Windows installation
+        if: runner.os == 'Windows'
+        env:
+          MUSWAG_NIGHTLY_VERSION: 0.6.0-nightly.20000101.1
+        run: ./.github/scripts/test-installer.ps1
       - name: Build the Rune app and native test runner
         if: runner.os != 'Windows'
         run: cargo build --locked -p muswag -p muswag-e2e

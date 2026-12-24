@@ -28,6 +28,18 @@ open target/release/muswag.app
 
 The local preview has a separate bundle identifier and automatic updates are disabled. It shares the native profile with the nightly unless you set `MUSWAG_HOME`.
 
+## Windows and Linux packaging
+
+The `muswag-package` workspace tool packages an existing x64 executable. Windows uses NSIS 3. Linux uses `dpkg-deb`, `squashfs-tools` and a pinned AppImage runtime verified by SHA-256. Packaging requires neither Node.js nor npm.
+
+To exercise packaging locally, build the debug executable with `cargo build --locked -p muswag`. In Bash, set `RUNNER_OS` to `Linux` or `Windows` and run the following command from the repository root.
+
+```sh
+MUSWAG_NIGHTLY_VERSION=0.6.0-nightly.20000101.1 bash .github/scripts/package-nightly.sh target/debug
+```
+
+Files appear in `target/packaging/dist`. The test version applies only to the packages. These unsigned builds are for disposable test machines and can replace an installed copy. Only the protected nightly workflow signs and publishes updates.
+
 ## First launch
 
 The native profile lives in the `muswag/native` directory under the OS configuration directory. On first launch only, muswag looks for a signed login in the previous installation's `muswag/library.db`. It reads the server URL, username, salt and token, then fetches the library and playlists from the server. If no login is available, enter the server URL, username and password. LMS uses an API key in the password field.

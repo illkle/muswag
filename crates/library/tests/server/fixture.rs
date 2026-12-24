@@ -147,9 +147,9 @@ pub fn start(server: &str) -> Result<(Container, Client, String)> {
     let music = dir.path().join("Fixture");
     generate(&music)?;
     let (image, port) = match server {
-        "navidrome" => ("deluan/navidrome:0.64.2", "4533"),
-        "gonic" => ("sentriz/gonic:v0.22.0", "80"),
-        "lms" => ("epoupon/lms:3.81.0", "5082"),
+        "navidrome" => ("deluan/navidrome:0.66.0", "4533"),
+        "gonic" => ("sentriz/gonic:v0.23.0", "80"),
+        "lms" => ("epoupon/lms:3.84.0", "5082"),
         _ => bail!("expected navidrome, gonic or lms"),
     };
     let account = "admin";
