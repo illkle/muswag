@@ -94,6 +94,9 @@ fn server() -> Result<()> {
         }
     }
     drop(mpv);
+    if _fixture.is_some() {
+        annotations(&mut db, &client, &data)?;
+    }
     let song = &data.songs[0].id;
     let mut p = Playlist {
         id: "local-fixture".into(),
@@ -172,4 +175,69 @@ fn roundtrip(
         }
     }
     anyhow::bail!("Playlist sync did not converge")
+}
+
+// Only run writes against a disposable container created by this test.
+fn annotations(db: &mut Library, client: &Client, data: &Snapshot) -> Result<()> {
+    use personal::{Media, Resource};
+    let song = &data.songs[0];
+    let ids = [
+        (Media::Artist, &data.artists[0].id),
+        (Media::Album, &song.album_id),
+        (Media::Song, &song.id),
+    ];
+    for wanted in [true, false] {
+        for (kind, id) in ids {
+            client.set_star(kind, id, wanted)?;
+        }
+        // An album and artist refresh must reflect edits made by a second client.
+        for r in [
+            Resource::Artist(data.artists[0].id.clone()),
+            Resource::Album(song.album_id.clone()),
+        ] {
+            db.apply_personal(&r, client.personal(&r)?, 99)?;
+        }
+        for (kind, id) in ids {
+            assert_eq!(db.is_starred(kind, id)?, wanted, "detail {kind:?}");
+        }
+        let r = Resource::Favorites;
+        db.apply_personal(&r, client.personal(&r)?, 100)?;
+        let stars = db.stars()?;
+        for (kind, id) in ids {
+            assert_eq!(
+                stars.get(&kind).is_some_and(|s| s.contains(id)),
+                wanted,
+                "{kind:?}"
+            );
+            assert_eq!(db.favorite_page(kind, 0, 10)?.1, usize::from(wanted));
+        }
+    }
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis() as i64;
+    db.log_listen(&song.id, time - 60000, 40.)?;
+    let listen = db.claim_listen()?.unwrap();
+    client.scrobble(&listen)?;
+    db.finish_listen(listen.seq, true)?;
+    let dir = tempfile::tempdir()?;
+    let mut observer = Library::open(dir.path(), None)?;
+    for r in [
+        Resource::Artist(data.artists[0].id.clone()),
+        Resource::Album(song.album_id.clone()),
+        Resource::Recent,
+        Resource::Frequent,
+    ] {
+        observer.apply_personal(&r, client.personal(&r)?, 200)?;
+    }
+    for key in ["recent", "frequent"] {
+        assert!(
+            observer
+                .load::<Vec<Record>>(key)?
+                .iter()
+                .any(|a| a.id == song.album_id),
+            "{key}"
+        );
+    }
+    assert_eq!(observer.counts()?[&Media::Song][&song.id], 1);
+    Ok(())
 }

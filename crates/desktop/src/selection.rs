@@ -1,6 +1,22 @@
-//! Keep selections independent of the loaded pages and send contiguous ranges to the worker.
+//! Capture visible IDs at the time of the action. Virtual ranges require the same row order.
 use super::*;
 use std::collections::BTreeSet;
+
+#[derive(Clone)]
+pub enum SelectedRows {
+    Items(Media, Vec<String>),
+    Ranges {
+        view: View,
+        order: AlbumOrder,
+        ranges: Vec<Range<u32>>,
+        revision: i64,
+    },
+    Playlist {
+        id: String,
+        entries: Arc<[Playlist]>,
+        ranges: Vec<Range<u32>>,
+    },
+}
 
 #[derive(Default)]
 pub struct Selection {
@@ -53,13 +69,24 @@ impl<I> Model<I> {
                 self.error = "This song is unavailable".into();
                 return;
             }
-            if self.view.album_grid() {
+            if self.view == View::Favorites(Media::Artist) {
+                self.navigate(View::Artist {
+                    id: row.id.clone(),
+                    name: row.title.clone(),
+                })
+            } else if self.view.album_grid() {
                 self.navigate(View::Album {
                     id: row.id.clone(),
                     name: row.title.clone(),
                 })
             } else {
-                self.control(Control::Start(self.view.clone(), Some(i)))
+                self.control(Control::Start(
+                    self.view.clone(),
+                    PlayFrom::Row {
+                        index: i,
+                        id: row.id.clone(),
+                    },
+                ))
             }
         }
     }
@@ -70,29 +97,39 @@ impl<I> Model<I> {
         if self.selected.rows.is_empty() {
             return;
         }
-        if matches!(
-            self.view,
-            View::Albums | View::Playlist { .. } | View::Songs(_) | View::Artist { .. }
-        ) {
-            self.send(Request::Selection(
-                self.view.clone(),
-                self.selected.ranges(),
-                self.prefs.album_order,
-                playlist,
-                before,
-            ));
-        } else {
-            let ids = self
-                .selected
-                .rows
-                .iter()
-                .filter_map(|&i| self.item(i).map(|row| row.id.clone()))
-                .collect();
-            if let Some(id) = playlist {
-                self.send(Request::Append(id, ids))
-            } else {
-                self.control(Control::Enqueue(ids, before))
-            }
+        self.send(Request::Selection(self.selected_rows(), playlist, before));
+    }
+
+    pub(super) fn selected_rows(&self) -> SelectedRows {
+        // Playlist IDs are already in memory, even when their rows aren't.
+        if let View::Playlist { id, .. } = &self.view {
+            return SelectedRows::Playlist {
+                id: id.clone(),
+                entries: self.entries.clone(),
+                ranges: self.selected.ranges(),
+            };
         }
+        let kind = match self.view {
+            View::Albums | View::Artist { .. } => Media::Album,
+            View::Favorites(kind) => kind,
+            _ => Media::Song,
+        };
+        let mut ids = Vec::new();
+        for &i in &self.selected.rows {
+            let start = match self.view {
+                View::Songs(_) | View::Albums | View::Favorites(_) => i / PAGE * PAGE,
+                _ => 0,
+            };
+            let Some(row) = self.pages.get(&start).and_then(|page| page.get(i - start)) else {
+                return SelectedRows::Ranges {
+                    view: self.view.clone(),
+                    order: self.prefs.album_order,
+                    ranges: self.selected.ranges(),
+                    revision: self.row_revision,
+                };
+            };
+            ids.push(row.id.clone());
+        }
+        SelectedRows::Items(kind, ids)
     }
 }

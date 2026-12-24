@@ -69,6 +69,7 @@ impl State {
             }
         }
         self.emit(Event::AlbumArt(self.db.album_art()?));
+        self.restore_personal()?;
         self.library()?;
         // Use the persisted source window on startup. Rebuilding a shuffled
         // library is only necessary at the boundary or on a catalog change.
@@ -80,8 +81,12 @@ impl State {
         Ok(())
     }
     pub(super) fn persist(&mut self) -> Result<()> {
-        self.db
-            .save_queue(&mut self.queue, self.position, (self.volume, self.muted))
+        self.db.save_playback(
+            &mut self.queue,
+            self.position,
+            (self.volume, self.muted),
+            Some(&self.personal.clock),
+        )
     }
     pub(super) fn save_preferences(&mut self, mut p: Preferences) -> Result<()> {
         // A theme or layout change may have crossed a probe in flight.
@@ -147,11 +152,22 @@ impl State {
         Ok(())
     }
     pub(super) fn logout(&mut self, expected: Vec<Change>) -> Result<()> {
+        self.logout_all(expected, Default::default())
+    }
+    pub(super) fn logout_all(
+        &mut self,
+        expected: Vec<Change>,
+        pending: muswag_library::personal::Pending,
+    ) -> Result<()> {
+        ensure!(
+            !self.personal_busy(),
+            "Wait for favorite changes and listens to finish"
+        );
         ensure!(
             !self.busy && !self.reading_playlists && self.writes.running.is_none(),
             "Please wait for sync to finish"
         );
-        self.db.logout_reviewed(&expected)?;
+        self.db.logout_all(&expected, &pending)?;
         self.db.save("preferences", &self.prefs)?;
         self.restore()
     }

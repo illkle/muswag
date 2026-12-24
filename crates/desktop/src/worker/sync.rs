@@ -29,12 +29,9 @@ impl State {
             }
             _ => false,
         };
-        if changed {
-            self.prepare_source_change()?;
-        }
         self.refresh_playlists(playlists.into())?;
         if changed {
-            self.refresh_source(true)?;
+            self.refresh_playlist_source()?;
             self.persist()?;
             self.transport()?;
         }
@@ -53,7 +50,6 @@ impl State {
             return Ok(());
         }
         let client = self.client()?;
-        self.prepare_source_change()?;
         let mut writer = self.db.sync_connection()?;
         self.busy = true;
         self.sync_playlists()?;
@@ -103,6 +99,7 @@ impl State {
             .as_secs();
         self.db.save("synced_at", &now)?;
         self.last_sync = now;
+        self.publish_stats(self.db.counts()?)?;
         self.emit(Event::SyncedAt(now));
         if changed {
             self.emit(Event::AlbumArt(self.db.album_art()?));

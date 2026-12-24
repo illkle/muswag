@@ -26,6 +26,8 @@ pub use search::Search;
 pub use selection::Selection;
 pub use worker::{Event, Page};
 
+pub use muswag_library::personal::Media;
+use muswag_library::personal::{Counts, Resource, Stars};
 use muswag_library::{Change, Playlist};
 use std::{
     cell::RefCell,
@@ -34,7 +36,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use worker::{Control, Request, Worker};
+use worker::{Control, PlayFrom, Request, Worker};
 
 const PAGE: usize = 100;
 const QUEUE_LOW_WATER: usize = 10;
@@ -55,6 +57,10 @@ pub struct Preferences {
     pub audio_device: String,
     pub audio_cache_mb: u32,
     pub interval: u64,
+    pub album_minutes: u32,
+    pub artist_minutes: u32,
+    pub home_minutes: u32,
+    pub favorites_minutes: u32,
     pub queue_open: bool,
     pub album_order: AlbumOrder,
     pub tile_size: usize,
@@ -69,6 +75,10 @@ impl Default for Preferences {
             audio_device: String::new(),
             audio_cache_mb: 1000,
             interval: 10080,
+            album_minutes: 0,
+            artist_minutes: 0,
+            home_minutes: 0,
+            favorites_minutes: 1,
             tile_size: 1,
             queue_open: false,
             album_order: AlbumOrder::default(),
@@ -94,6 +104,12 @@ impl Art {
 }
 
 pub struct Model<I> {
+    pub stars: Stars,
+    star_intents: HashMap<Media, HashMap<String, (bool, usize)>>,
+    pub counts: Counts,
+    pub home: [Vec<Item>; 2],
+    pub home_page: [usize; 2],
+    failures: HashSet<Resource>,
     pub covers_cleared: bool,
     worker: Worker,
     pub view: View,
@@ -113,6 +129,7 @@ pub struct Model<I> {
     pub form: Form,
     pub entries: Arc<[Playlist]>,
     pub pending_changes: Vec<Change>,
+    pub personal_pending: muswag_library::personal::Pending,
     pub playlist_issues: HashMap<String, String>,
     pub logging_out: bool,
     pub prefs: Preferences,
@@ -131,6 +148,7 @@ pub struct Model<I> {
     pub show_credits: bool,
     pub generation: u64,
     session: u64,
+    row_revision: i64,
     pages: HashMap<usize, Vec<Item>>,
     recent: Vec<(View, Page)>,
     pending: RefCell<HashSet<usize>>,
@@ -196,6 +214,12 @@ impl<I> Model<I> {
     fn with_worker(worker: Worker) -> Self {
         Self {
             worker,
+            stars: Default::default(),
+            star_intents: Default::default(),
+            counts: Default::default(),
+            home: Default::default(),
+            home_page: [0, 0],
+            failures: Default::default(),
             search: Search::default(),
             view: if std::env::var("MUSWAG_VIEW").as_deref() == Ok("albums") {
                 View::Albums
@@ -217,6 +241,7 @@ impl<I> Model<I> {
             form: Form::default(),
             entries: Arc::default(),
             pending_changes: vec![],
+            personal_pending: Default::default(),
             playlist_issues: Default::default(),
             logging_out: false,
             prefs: Preferences::default(),
@@ -235,6 +260,7 @@ impl<I> Model<I> {
             show_credits: true,
             generation: 0,
             session: 0,
+            row_revision: 0,
             pages: HashMap::new(),
             recent: Vec::new(),
             pending: RefCell::default(),

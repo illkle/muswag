@@ -1,11 +1,18 @@
 use crate::{Action as A, Icon::*, *};
 
 impl<I> Model<I> {
-    pub fn nav_items(&self) -> [(Icon, &'static str, bool, A); 3] {
+    pub fn nav_items(&self) -> [(Icon, &'static str, bool, A); 5] {
         let albums = self.view == View::Albums;
         let artists = matches!(self.view, View::Artists | View::Discography { .. });
         let songs = matches!(self.view, View::Songs(_));
         [
+            (House, "Home", self.view == View::Home, A::Open(View::Home)),
+            (
+                Heart,
+                "Favorites",
+                matches!(self.view, View::Favorites(_)),
+                A::Open(View::Favorites(Media::Song)),
+            ),
             (
                 if albums { VinylRecordFill } else { VinylRecord },
                 "Albums",

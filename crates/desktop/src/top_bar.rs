@@ -57,6 +57,17 @@ impl Music {
             .justify_center()
             .gradient(rgb(BG), rgb(BG).alpha(0.))
             .child(search);
+        if matches!(
+            m.view,
+            View::Artist { .. } | View::Album { .. } | View::Discography { .. }
+        ) {
+            let width = (l.main - l.search) / 2. - 8.;
+            top = top.child(
+                self.refresh_page()
+                    .absolute(l.main - width - 8., 5.)
+                    .w(width),
+            );
+        }
         if m.view == View::Albums {
             let (order, icon) = m.album_control();
             let compact = (l.main - l.search) / 2. < 176.;

@@ -105,7 +105,10 @@ impl Music {
                             }),
                         Source::Track(it.id.clone()),
                     ),
-                )
+                );
+            if side >= 152. {
+                current = current.child(self.heart("now-star", Media::Song, it));
+            }
         } else {
             current = current
                 .child(self.icon(MusicNotes, DIM))

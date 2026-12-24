@@ -1,6 +1,6 @@
 //! Page song and playlist playback independently of the visible view. A
 //! shuffled source keeps a transient permutation of IDs, never full records.
-//! Keep the original draws so a changed catalog cannot reshuffle loaded songs into the tail.
+//! All paged sources keep a stable copy of their original order in SQLite.
 use super::*;
 use crate::QUEUE_LOW_WATER;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
@@ -9,23 +9,13 @@ const BEHIND: usize = 16;
 const AHEAD: usize = 50;
 
 impl State {
-    fn source_ids(&mut self, source: &SourceRef, range: Range<usize>) -> Result<Vec<String>> {
+    fn snapshot(&mut self, source: &SourceRef) -> Result<i64> {
         match source {
-            SourceRef::Songs(sort) => Ok(self.db.song_ids(
-                *sort,
-                std::iter::once(range.start as u32..range.end as u32).collect(),
-            )?),
+            SourceRef::Songs(order) => self.db.snapshot_songs(*order),
+            SourceRef::Favorites => self.db.snapshot_favorites(),
             SourceRef::Playlist(id) => {
-                let Some((playlist, layout)) = self.playlist_layout(id)? else {
-                    return Ok(Vec::new());
-                };
-                Ok(layout
-                    .positions
-                    .iter()
-                    .skip(range.start)
-                    .take(range.len())
-                    .map(|&i| playlist.songs[i].clone())
-                    .collect())
+                let ids = self.playlist_ids(id, std::iter::once(0..u32::MAX).collect())?;
+                self.db.snapshot_playlist(&ids)
             }
         }
     }
@@ -33,13 +23,17 @@ impl State {
     fn shuffled_ids(&mut self, window: &SourceWindow, seed: u64) -> Result<&[(usize, String)]> {
         if self.shuffled_source.is_none() {
             let mut ids: Vec<_> = self
-                .source_ids(&window.source, 0..u32::MAX as usize)?
+                .db
+                .queued_source(window.snapshot, 0..u32::MAX as usize)?
                 .into_iter()
                 .enumerate()
                 .collect();
             ids.shuffle(&mut StdRng::seed_from_u64(seed));
-            if let Some((first, _)) = &window.first
-                && let Some(i) = ids.iter().position(|(_, id)| id == first)
+            if let Some((first, original)) = &window.first
+                && let Some(i) = ids
+                    .iter()
+                    .position(|(pos, id)| id == first && pos == original)
+                    .or_else(|| ids.iter().position(|(_, id)| id == first))
             {
                 ids.swap(0, i);
             }
@@ -68,13 +62,24 @@ impl State {
         Ok(ids)
     }
 
-    pub(super) fn start_source(&mut self, view: View, index: Option<usize>) -> Result<()> {
+    pub(super) fn start_source(&mut self, view: View, from: PlayFrom) -> Result<()> {
+        let (index, expected, shuffle) = match &from {
+            PlayFrom::First => (Some(0), None, false),
+            PlayFrom::Shuffle => (None, None, true),
+            PlayFrom::Row { index, id } => (Some(*index), Some(id.as_str()), self.queue.shuffled),
+        };
         let (source, index) = match &view {
+            View::Favorites(Media::Song) => (SourceRef::Favorites, index),
             View::Songs(sort) => (SourceRef::Songs(*sort), index),
-            View::Playlist { id, .. } => (
-                SourceRef::Playlist(id.clone()),
-                self.playlist_start(id, index)?,
-            ),
+            View::Playlist { id, .. } => {
+                // The header starts at the first playable entry in the snapshot.
+                // A row activation, including row 0, must honor the clicked ID.
+                let at = match from {
+                    PlayFrom::Row { index, .. } => Some(self.playlist_start(id, index)?),
+                    _ => index,
+                };
+                (SourceRef::Playlist(id.clone()), at)
+            }
             _ => {
                 let ids = match &view {
                     View::Album { id, .. } => self.db.album_song_ids(id)?,
@@ -83,20 +88,48 @@ impl State {
                     }
                     _ => bail!("No playback source for this view"),
                 };
+                let index = match expected {
+                    Some(id) => Some(
+                        ids.iter()
+                            .position(|k| k == id)
+                            .context("This track is no longer available")?,
+                    ),
+                    None => index,
+                };
                 ensure!(
                     !ids.is_empty() && index.is_none_or(|i| i < ids.len()),
                     "No songs in this view"
                 );
                 self.shuffled_source = None;
+                self.queue.shuffled = shuffle;
                 self.queue.start(ids, index);
                 self.queue.source_name = view.name().to_owned();
                 return Ok(());
             }
         };
-        let shuffle = index.is_none() || self.queue.shuffled;
+        let snapshot = self.snapshot(&source)?;
+        let index = if let (Some(id), Some(i)) = (expected, index) {
+            if self
+                .db
+                .queued_source(snapshot, i..i + 1)?
+                .first()
+                .is_some_and(|s| s == id)
+            {
+                Some(i)
+            } else {
+                Some(
+                    self.db
+                        .queued_offset(snapshot, id, i)?
+                        .context("This track is no longer available")?,
+                )
+            }
+        } else {
+            index
+        };
         let first = if shuffle && let Some(i) = index {
             let id = self
-                .source_ids(&source, i..i + 1)?
+                .db
+                .queued_source(snapshot, i..i + 1)?
                 .pop()
                 .context("No songs in this view")?;
             Some((id, i))
@@ -110,6 +143,7 @@ impl State {
         };
         let mut window = SourceWindow {
             source,
+            snapshot,
             start: 0,
             end: 0,
             last: None,
@@ -125,6 +159,10 @@ impl State {
         if local >= ids.len() {
             self.shuffled_source = None;
             bail!("No songs in this view");
+        }
+        if expected.is_some_and(|id| ids[local] != id) {
+            self.shuffled_source = None;
+            bail!("Tracks changed. Select the track again");
         }
         self.queue.shuffled = false;
         self.queue.start(ids, Some(local));
@@ -142,20 +180,7 @@ impl State {
         index: usize,
         id: &str,
     ) -> Result<Option<usize>> {
-        match &window.source {
-            SourceRef::Songs(sort) => Ok(self.db.song_offset(*sort, id)?),
-            SourceRef::Playlist(playlist) => {
-                Ok(self.playlist_layout(playlist)?.and_then(|(p, layout)| {
-                    layout
-                        .positions
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, j)| p.songs[**j] == id)
-                        .map(|(i, _)| i)
-                        .min_by_key(|i| i.abs_diff(index))
-                }))
-            }
-        }
+        self.db.queued_offset(window.snapshot, id, index)
     }
     fn read_range(&mut self, w: &SourceWindow, range: Range<usize>) -> Result<Vec<String>> {
         if let Some(seed) = w.seed {
@@ -167,7 +192,7 @@ impl State {
                 .map(|(_, id)| id.clone())
                 .collect())
         } else {
-            self.source_ids(&w.source, range)
+            self.db.queued_source(w.snapshot, range)
         }
     }
 
@@ -189,48 +214,67 @@ impl State {
         Ok(())
     }
 
-    // On restart the permutation is lazy. Rebuild it against the old source
-    // before replacing a playlist or publishing a new catalog.
-    pub(super) fn prepare_source_change(&mut self) -> Result<()> {
-        if self.shuffled_source.is_none()
-            && let Some(w) = self.queue.window.clone()
-            && let Some(seed) = w.seed
-        {
+    // Catalog scans never move the cursor in a saved playlist. An actual
+    // playlist edit can add/remove unseen tracks while preserving loaded draws.
+    pub(super) fn refresh_playlist_source(&mut self) -> Result<()> {
+        let Some(mut w) = self.queue.window.clone() else {
+            return Ok(());
+        };
+        let SourceRef::Playlist(id) = &w.source else {
+            return Ok(());
+        };
+        let Some(p) = self.playlists.iter().find(|p| &p.id == id) else {
+            return Ok(());
+        };
+        self.queue.source_name = p.name.clone();
+        if let Some(seed) = w.seed {
             self.shuffled_ids(&w, seed)?;
+            if let Some(order) = self.shuffled_source.take() {
+                self.queue.freeze_shuffle(&order);
+            }
         }
-        Ok(())
+        w.snapshot = self.snapshot(&w.source)?;
+        if w.seed.is_none() {
+            if let Some(id) = &w.last
+                && let Some(i) = self.anchor_index(&w, w.end.saturating_sub(1), id)?
+            {
+                w.end = i + 1;
+            } else if let Some(id) = &w.next
+                && let Some(i) = self.anchor_index(&w, w.end, id)?
+            {
+                w.end = i;
+            }
+        }
+        self.queue.set_window(w);
+        self.refresh_source(true)
     }
 
     pub(super) fn refresh_source(&mut self, force: bool) -> Result<()> {
         let Some(mut w) = self.queue.window.clone() else {
             return Ok(());
         };
-        // A refresh may move the continuation, but never regenerate the
-        // live list: even the original last row may have been moved/deleted.
-        if force {
-            if let Some(order) = self.shuffled_source.take() {
-                self.queue.freeze_shuffle(&order);
-            }
+        if w.snapshot == 0 {
             if let SourceRef::Playlist(id) = &w.source
-                && let Some(p) = self.playlists.iter().find(|p| &p.id == id)
+                && !self.playlists.iter().any(|p| &p.id == id)
             {
-                self.queue.source_name = p.name.clone();
+                // Preserve the saved page even if the playlist disappeared.
+                self.queue.window = None;
+                return Ok(());
             }
-            if w.seed.is_none() {
-                if let Some(id) = &w.last
-                    && let Some(i) = self.anchor_index(&w, w.end.saturating_sub(1), id)?
-                {
-                    w.end = i + 1;
-                } else if let Some(id) = &w.next
-                    && let Some(i) = self.anchor_index(&w, w.end, id)?
-                {
-                    w.end = i;
-                }
-            }
+            w.snapshot = self.snapshot(&w.source)?;
+            self.queue.set_window(w.clone());
+        }
+        if force
+            && let SourceRef::Playlist(id) = &w.source
+            && let Some(p) = self.playlists.iter().find(|p| &p.id == id)
+        {
+            self.queue.source_name = p.name.clone();
         }
         // Even a previously exhausted source may have gained new songs.
         // Old queue windows also need their first unseen ID on restore.
-        if force || (w.seed.is_none() && w.has_more && w.next.is_none()) {
+        if (force && matches!(w.source, SourceRef::Playlist(..)))
+            || (w.seed.is_none() && w.has_more && w.next.is_none())
+        {
             w.next = self.read_range(&w, w.end..w.end + 1)?.pop();
             w.has_more = w.next.is_some();
         }
@@ -273,24 +317,31 @@ impl State {
             self.queue.shuffle(enabled);
             return Ok(());
         }
-        self.shuffled_source = None;
         let anchor = self.queue.anchor().map(|o| o.id.clone());
         let index = self.queue.source_gap().saturating_sub(1);
-        window.seed = enabled.then(rand::random);
         let gap = if enabled {
             window.first = anchor.map(|id| (id, index));
             usize::from(window.first.is_some())
         } else if let Some(id) = anchor {
-            let at = window
-                .first
-                .take()
-                .filter(|(first, _)| index == 0 && first == &id)
-                .map_or(index, |(_, at)| at);
-            self.anchor_index(&window, at, &id)?.map_or(0, |i| i + 1)
+            // Recover the exact occurrence from the permutation, including after
+            // restart. The index in shuffled order has no relation to album order.
+            let seed = window.seed.context("Missing shuffle seed")?;
+            let original = self
+                .shuffled_ids(&window, seed)?
+                .get(index)
+                .filter(|(rank, song)| *rank != usize::MAX && *song == id)
+                .map(|(rank, _)| *rank);
+            window.first = None;
+            match original {
+                Some(i) => i + 1,
+                None => self.anchor_index(&window, index, &id)?.map_or(0, |i| i + 1),
+            }
         } else {
             window.first = None;
             0
         };
+        window.seed = enabled.then(rand::random);
+        self.shuffled_source = None;
         let ids = self.window_ids(&mut window, gap)?;
         self.queue.replace_order(window, ids, gap);
         self.queue.shuffled = enabled;
@@ -329,7 +380,7 @@ mod tests {
             songs,
             ..Default::default()
         })?;
-        s.start_source(View::songs(), Some(0))?;
+        s.start_source(View::songs(), PlayFrom::First)?;
         s.transport()?;
         assert_eq!(s.queue.upcoming().len(), AHEAD);
         let page = s.queue_keys.clone();
@@ -394,7 +445,7 @@ mod tests {
             songs,
             ..Default::default()
         })?;
-        s.start_source(View::songs(), None)?;
+        s.start_source(View::songs(), PlayFrom::Shuffle)?;
         let removed = s.queue.upcoming()[7].clone();
         s.queue.remove_queued(&[removed.key]);
         s.shuffle_source(false)?;
@@ -419,6 +470,231 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn album_click_uses_id_even_after_reordering_or_removal() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut s, _) = state(dir.path())?;
+        let view = View::Album {
+            id: "a".into(),
+            name: "Album".into(),
+        };
+        let catalog = |ids: [&str; 2]| Snapshot {
+            songs: ids
+                .into_iter()
+                .enumerate()
+                .map(|(i, id)| Record {
+                    id: id.into(),
+                    album_id: "a".into(),
+                    track: Some(i + 1),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        s.db.replace(&catalog(["one", "two"]))?;
+        let clicked = s.page(&view, 0)?.rows[0].id.clone();
+        s.db.replace(&catalog(["two", "one"]))?;
+        s.start_source(
+            view.clone(),
+            PlayFrom::Row {
+                index: 0,
+                id: clicked.clone(),
+            },
+        )?;
+        assert_eq!(s.queue.current.as_ref().unwrap().id, "one");
+        s.db.replace(&catalog(["two", "three"]))?;
+        assert!(
+            s.start_source(
+                view,
+                PlayFrom::Row {
+                    index: 0,
+                    id: clicked.clone()
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(s.queue.current.as_ref().unwrap().id, "one");
+        Ok(())
+    }
+
+    #[test]
+    fn shuffled_catalog_and_playlist_have_a_stable_tail_across_restart() -> Result<()> {
+        for playlist in [true, false] {
+            let dir = tempfile::tempdir()?;
+            let (mut s, _) = state(dir.path())?;
+            let mut catalog = Snapshot {
+                songs: (0..180)
+                    .map(|i| Record {
+                        id: format!("s{i:03}"),
+                        title: format!("Song {i:03}"),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            let view = if playlist {
+                let mut ids: Vec<_> = catalog.songs.iter().map(|s| s.id.clone()).collect();
+                ids.push(ids[0].clone());
+                catalog.playlists.push(Playlist {
+                    id: "p".into(),
+                    songs: ids,
+                    ..Default::default()
+                });
+                View::Playlist {
+                    id: "p".into(),
+                    name: "Playlist".into(),
+                }
+            } else {
+                View::songs()
+            };
+            s.db.replace(&catalog)?;
+            s.library()?;
+            s.start_source(view, PlayFrom::Shuffle)?;
+            let original: Vec<_> = s
+                .shuffled_source
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|(_, id)| id.clone())
+                .collect();
+            catalog.songs.push(Record {
+                id: "new".into(),
+                title: "AAA".into(),
+                ..Default::default()
+            });
+            if playlist {
+                catalog.playlists[0].songs.insert(0, "new".into());
+            }
+            s.db.replace(&catalog)?;
+            s.library()?;
+            s.refresh_source(true)?;
+            s.extend_queue()?;
+            s.persist()?;
+            drop(s);
+            let (mut s, _) = state(dir.path())?;
+            s.restore()?;
+            while s.queue.window.as_ref().unwrap().has_more {
+                s.extend_queue()?;
+            }
+            let actual: Vec<_> = s
+                .queue
+                .current
+                .iter()
+                .chain(s.queue.upcoming())
+                .map(|o| o.id.clone())
+                .collect();
+            assert_eq!(actual, original);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn favorite_pages_keep_the_original_order_across_edits_and_restart() -> Result<()> {
+        for shuffle in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let (mut s, _) = state(dir.path())?;
+            for i in 0..180 {
+                s.db.want_star(Media::Song, &format!("s{i:03}"), true)?;
+            }
+            let view = View::Favorites(Media::Song);
+            let mut original = s.db.favorite_range(Media::Song, 0..180)?;
+            s.start_source(
+                view.clone(),
+                if shuffle {
+                    PlayFrom::Shuffle
+                } else {
+                    PlayFrom::First
+                },
+            )?;
+            let before = s.shuffled_source.as_ref().map(Vec::as_ptr);
+            if shuffle {
+                original = s
+                    .shuffled_source
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .map(|(_, id)| id.clone())
+                    .collect();
+            }
+            let removed = &original[AHEAD];
+            s.db.want_star(Media::Song, removed, false)?;
+            s.refresh_source(true)?;
+            s.extend_queue()?;
+            assert_eq!(s.queue.upcoming()[AHEAD].id, original[AHEAD + 1]);
+            s.db.want_star(Media::Song, "new", true)?;
+            s.db.want_star(Media::Artist, "artist", true)?;
+            s.refresh_source(true)?;
+            assert_eq!(s.shuffled_source.as_ref().map(Vec::as_ptr), before);
+            s.persist()?;
+            drop(s);
+            let (mut s, _) = state(dir.path())?;
+            s.restore()?;
+            while s.queue.window.as_ref().unwrap().has_more {
+                s.extend_queue()?;
+            }
+            let actual: Vec<_> = s
+                .queue
+                .current
+                .iter()
+                .chain(s.queue.upcoming())
+                .map(|o| o.id.clone())
+                .collect();
+            assert_eq!(actual, original);
+            s.queue.clear();
+            s.start_source(view, PlayFrom::First)?;
+            while s.queue.window.as_ref().unwrap().has_more {
+                s.extend_queue()?;
+            }
+            let ids: Vec<_> = s
+                .queue
+                .current
+                .iter()
+                .chain(s.queue.upcoming())
+                .map(|o| o.id.clone())
+                .collect();
+            assert_eq!(ids, s.db.favorite_range(Media::Song, 0..200)?);
+            assert!(!ids.contains(removed));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn favorites_start_by_id_and_only_load_a_window() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut s, _) = state(dir.path())?;
+        for i in 0..250 {
+            s.db.want_star(Media::Song, &format!("{i:03}"), true)?;
+        }
+        let view = View::Favorites(Media::Song);
+        let id = s.db.favorite_range(Media::Song, 75..76)?.remove(0);
+        let index = 75;
+        s.db.want_star(Media::Song, "newer", true)?;
+        s.start_source(
+            view.clone(),
+            PlayFrom::Row {
+                index,
+                id: id.clone(),
+            },
+        )?;
+        assert_eq!(s.queue.current.as_ref().unwrap().id, id);
+        assert_eq!(s.queue.upcoming().len(), AHEAD);
+        assert!(s.queue.window.as_ref().unwrap().has_more);
+        s.extend_queue()?;
+        assert_eq!(s.queue.upcoming().len(), AHEAD * 2);
+        s.db.want_star(Media::Song, &id, false)?;
+        assert!(
+            s.start_source(
+                view,
+                PlayFrom::Row {
+                    index,
+                    id: id.clone()
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(s.queue.current.as_ref().unwrap().id, id);
+        Ok(())
+    }
+    #[test]
     fn source_pages_both_ways_and_restarts_in_same_shuffled_order() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (mut s, _events) = state(dir.path())?;
@@ -433,7 +709,13 @@ mod tests {
             songs,
             ..Default::default()
         })?;
-        s.start_source(View::songs(), Some(500))?;
+        s.start_source(
+            View::songs(),
+            PlayFrom::Row {
+                index: 500,
+                id: "0500".into(),
+            },
+        )?;
         for i in 501..810 {
             let key = s.queue.upcoming().first().unwrap().key;
             assert!(s.queue.advance());
@@ -476,6 +758,45 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn play_starts_at_the_first_available_song_and_clears_shuffle() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut s, _) = state(dir.path())?;
+        s.db.replace(&Snapshot {
+            songs: vec![Record {
+                id: "a".into(),
+                ..Default::default()
+            }],
+            playlists: vec![Playlist {
+                id: "mix".into(),
+                songs: vec!["missing".into(), "a".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })?;
+        s.library()?;
+        let view = View::Playlist {
+            id: "mix".into(),
+            name: "Mix".into(),
+        };
+        s.queue.shuffled = true;
+        assert!(
+            s.start_source(
+                view.clone(),
+                PlayFrom::Row {
+                    index: 0,
+                    id: "missing".into()
+                }
+            )
+            .is_err()
+        );
+        assert!(s.queue.shuffled);
+        s.start_source(view, PlayFrom::First)?;
+        assert_eq!(s.queue.current.as_ref().unwrap().id, "a");
+        assert!(!s.queue.shuffled);
+        Ok(())
+    }
+
+    #[test]
     fn playlist_start_skips_missing_and_retains_duplicate_cursor() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (mut s, _events) = state(dir.path())?;
@@ -501,14 +822,119 @@ mod tests {
             id: "mix".into(),
             name: "Mix".into(),
         };
-        assert!(s.start_source(view.clone(), Some(1)).is_err());
-        s.start_source(view, Some(3))?;
+        assert!(
+            s.start_source(
+                view.clone(),
+                PlayFrom::Row {
+                    index: 1,
+                    id: "missing".into()
+                }
+            )
+            .is_err()
+        );
+        s.start_source(
+            view,
+            PlayFrom::Row {
+                index: 3,
+                id: "a".into(),
+            },
+        )?;
         s.refresh_source(true)?;
         assert_eq!(s.queue.current.as_ref().unwrap().id, "a");
         s.shuffle_source(true)?;
         assert_eq!(s.queue.source_gap(), 1);
         s.shuffle_source(false)?;
         assert_eq!(s.queue.upcoming().first().unwrap().id, "c");
+        Ok(())
+    }
+
+    #[test]
+    fn unshuffle_resumes_after_the_exact_duplicate_even_after_restart() -> Result<()> {
+        for append in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let mut s = playlist_state(dir.path(), 6)?;
+            let mut p = s.playlists[0].clone();
+            p.songs[4] = "000".into();
+            s.db.replace_playlists(&[p])?;
+            s.playlists()?;
+            let mut w = s.queue.window.clone().unwrap();
+            // Force the second occurrence to be near the *first* in shuffled order.
+            let seed = (0..1000)
+                .find(|seed| {
+                    let mut ranks = [0, 1, 2, 3, 4, 5];
+                    ranks.shuffle(&mut StdRng::seed_from_u64(*seed));
+                    let mut extended = [0, 1, 2, 3, 4, 5, 6];
+                    extended.shuffle(&mut StdRng::seed_from_u64(*seed));
+                    ranks[1] == 4
+                        && ranks[0] != 0
+                        && extended.iter().find(|&&i| i == 0 || i == 4) == Some(&0)
+                })
+                .unwrap();
+            w.seed = Some(seed);
+            let ids = s.window_ids(&mut w, 0)?;
+            s.queue.start(ids, Some(0));
+            s.queue.window = Some(w);
+            s.queue.shuffled = true;
+            assert!(s.queue.advance());
+            assert_eq!(s.queue.current.as_ref().unwrap().id, "000");
+            if append {
+                let mut p = s.playlists[0].clone();
+                p.songs.push("006".into());
+                s.db.replace_playlists(&[p])?;
+                s.playlists()?;
+            }
+            s.persist()?;
+            drop(s);
+            let (mut s, _) = state(dir.path())?;
+            s.restore()?;
+            s.shuffle_source(false)?;
+            assert_eq!(
+                s.queue
+                    .upcoming()
+                    .iter()
+                    .map(|o| o.id.as_str())
+                    .collect::<Vec<_>>(),
+                if append {
+                    vec!["005", "006"]
+                } else {
+                    vec!["005"]
+                }
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unshuffle_after_edit_preserves_both_duplicate_ranks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = playlist_state(dir.path(), 120)?;
+        let mut p = s.playlists[0].clone();
+        p.songs[98] = "001".into();
+        let mut expected = p.songs.clone();
+        s.db.replace_playlists(&[p])?;
+        s.playlists()?;
+        s.shuffle_source(true)?;
+        let removed = s
+            .queue
+            .upcoming()
+            .iter()
+            .find(|o| o.id != "001")
+            .unwrap()
+            .clone();
+        s.queue.remove_queued(&[removed.key]);
+        s.extend_queue()?;
+        s.extend_queue()?;
+        s.shuffle_source(false)?;
+        expected.remove(0);
+        expected.retain(|id| *id != removed.id);
+        assert_eq!(
+            s.queue
+                .upcoming()
+                .iter()
+                .map(|o| o.id.clone())
+                .collect::<Vec<_>>(),
+            expected
+        );
         Ok(())
     }
 
@@ -537,7 +963,7 @@ mod tests {
                 id: "p".into(),
                 name: "mix".into(),
             },
-            Some(0),
+            PlayFrom::First,
         )?;
         Ok(s)
     }

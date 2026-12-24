@@ -22,7 +22,7 @@ impl Library {
         )?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 6, "This library requires a newer Muswag");
+        ensure!(version <= 9, "This library requires a newer Muswag");
         if version == 0 {
             tx.execute_batch(SCHEMA)?;
             if let Some(path) = legacy
@@ -53,25 +53,11 @@ impl Library {
             upgrade_album_credits(&tx)?;
             tx.pragma_update(None, "user_version", 4)?;
         }
-        if version < 5 {
-            tx.execute_batch(
-                "CREATE INDEX IF NOT EXISTS album_artist_order ON albums(sort_artist,released DESC,id);
-                 CREATE INDEX IF NOT EXISTS album_added_order ON albums(added DESC,id);",
-            )?;
-            tx.pragma_update(None, "user_version", 5)?;
+        if version < 9 {
+            upgrade_personal_data(&tx)?;
+            tx.pragma_update(None, "user_version", 9)?;
         }
-        if version < 6 {
-            tx.execute_batch(
-                "CREATE TABLE album_coowners(
-                    artist TEXT NOT NULL, album TEXT NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
-                    PRIMARY KEY(artist,album)
-                 ) WITHOUT ROWID;
-                 CREATE INDEX coowners_by_album ON album_coowners(album);
-                 INSERT OR IGNORE INTO album_coowners
-                 SELECT c.value,a.id FROM albums a,json_each(a.data,'$.album_artist_ids') c;",
-            )?;
-            tx.pragma_update(None, "user_version", 6)?;
-        }
+        crate::sync::init_clock(&tx)?;
         tx.commit()?;
         Ok(Self {
             db,
@@ -86,8 +72,9 @@ impl Library {
         let tx = self.db.transaction()?;
         if read_auth(&tx)?.is_some_and(|a| a.url != auth.url || a.username != auth.username) {
             ensure!(
-                crate::catalog::pending(&tx)?.is_empty(),
-                "Resolve pending playlist edits before changing accounts"
+                crate::catalog::pending(&tx)?.is_empty()
+                    && crate::personal::pending(&tx, None)?.is_empty(),
+                "Resolve pending changes before changing accounts"
             );
             clear(&tx)?;
             self.search_keys = Default::default();
@@ -100,7 +87,20 @@ impl Library {
         self.logout_reviewed(&[])
     }
     pub fn logout_reviewed(&mut self, expected: &[crate::Change]) -> Result<()> {
-        let tx = self.db.transaction()?;
+        self.logout_all(expected, &Default::default())
+    }
+    pub fn logout_all(
+        &mut self,
+        expected: &[crate::Change],
+        personal: &crate::personal::Pending,
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        ensure!(
+            &crate::personal::pending(&tx, None)? == personal,
+            "Review pending favorites and listens before logging out"
+        );
         ensure!(
             crate::catalog::pending(&tx)? == expected,
             "Review the latest playlist edits before signing out"
@@ -129,6 +129,51 @@ impl Library {
         Ok(())
     }
 }
+
+// Master used versions 5 and 6 for album indexes. Preview profiles used 5
+// through 8 for personal data. Check both sets of tables in one transaction.
+fn upgrade_personal_data(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS album_artist_order ON albums(sort_artist,released DESC,id);
+         CREATE INDEX IF NOT EXISTS album_added_order ON albums(added DESC,id);",
+    )?;
+    if !db.table_exists(None, "album_coowners")? {
+        db.execute_batch(
+            "CREATE TABLE album_coowners(
+                artist TEXT NOT NULL, album TEXT NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+                PRIMARY KEY(artist,album)
+             ) WITHOUT ROWID;
+             CREATE INDEX coowners_by_album ON album_coowners(album);
+             INSERT OR IGNORE INTO album_coowners
+             SELECT c.value,a.id FROM albums a,json_each(a.data,'$.album_artist_ids') c;",
+        )?;
+    }
+    // Preview profiles used different names for the two clocks. Request
+    // order is monotonic in microseconds. Page freshness uses wall time.
+    if db
+        .prepare("SELECT 1 FROM pragma_table_info('album_updates') WHERE name='updated_at'")?
+        .exists([])?
+    {
+        db.execute_batch("ALTER TABLE album_updates RENAME COLUMN updated_at TO requested_at;")?;
+    }
+    if db
+        .prepare("SELECT 1 FROM pragma_table_info('refresh_times') WHERE name='refreshed'")?
+        .exists([])?
+    {
+        db.execute_batch("ALTER TABLE refresh_times RENAME COLUMN refreshed TO updated_at;")?;
+    }
+    db.execute_batch(include_str!("personal.sql"))?;
+    db.execute_batch(include_str!("favorite_index.sql"))?;
+    db.execute_batch(include_str!("favorite_queue.sql"))?;
+    if db.table_exists(None, "queue_favorites")? {
+        db.execute_batch(
+            "INSERT OR IGNORE INTO queue_source SELECT * FROM queue_favorites;
+             DROP TABLE queue_favorites;",
+        )?;
+    }
+    Ok(())
+}
+
 // Older profiles kept only the formatted artist line. Recover unambiguous
 // links offline and let the next full sync replace lossy legacy metadata.
 fn upgrade_album_credits(db: &Connection) -> Result<()> {
@@ -151,7 +196,14 @@ fn upgrade_album_credits(db: &Connection) -> Result<()> {
 
 fn clear(db: &Connection) -> Result<()> {
     crate::catalog::clear_catalog(db)?;
-    db.execute_batch("DELETE FROM playlists; DELETE FROM state; DELETE FROM edits;")?;
+    db.execute_batch(
+        "DELETE FROM playlists; DELETE FROM edits;
+        DELETE FROM favorites; DELETE FROM favorite_edits; DELETE FROM play_stats;
+        DELETE FROM listens; DELETE FROM refresh_times;
+        DELETE FROM favorite_changes; DELETE FROM queue_source; DELETE FROM album_updates;
+        DELETE FROM song_deletions; DELETE FROM artist_pages;
+        DELETE FROM favorite_order; DELETE FROM favorite_info; DELETE FROM state;",
+    )?;
     Ok(())
 }
 fn read_auth(db: &Connection) -> Result<Option<Credentials>> {
@@ -204,7 +256,7 @@ mod tests {
         assert_eq!(
             db.db
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))?,
-            6
+            9
         );
         assert!(
             db.db
@@ -315,6 +367,198 @@ mod tests {
             Library::open(dir.path(), None)?.load::<String>("server_scan")?,
             "new"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn released_v6_keeps_coowners_account_edits_and_sort_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let conn = Connection::open(dir.path().join("muswag.db"))?;
+        conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(include_str!("indexes.sql"))?;
+        conn.execute_batch(
+            r#"PRAGMA user_version=6;
+            CREATE INDEX credit_song_lookup ON credits(song);
+            CREATE INDEX album_artist_order ON albums(sort_artist,released DESC,id);
+            CREATE INDEX album_added_order ON albums(added DESC,id);
+            CREATE TABLE album_coowners(
+                artist TEXT NOT NULL, album TEXT NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+                PRIMARY KEY(artist,album)
+            ) WITHOUT ROWID;
+            CREATE INDEX coowners_by_album ON album_coowners(album);
+            INSERT INTO state VALUES('queue_live','{"serial":0,"cursor":0,"custom_order":false,"shuffled":false,"source_name":"Songs","window":{"source":{"Songs":"album-desc"},"start":0,"has_more":true}}');"#,
+        )?;
+        let fixture = Credentials::new("http://127.0.0.1:1", "fixture", "fixture")?;
+        save_auth(&conn, &fixture)?;
+        let album = crate::Record {
+            id: "a".into(),
+            artist_id: "artist".into(),
+            ..Default::default()
+        };
+        conn.execute(
+            "INSERT INTO albums VALUES('a',?,'artist','artist','','')",
+            [serde_json::to_string(&album)?],
+        )?;
+        conn.execute("INSERT INTO album_coowners VALUES('guest','a')", [])?;
+        let pending = crate::Change {
+            base: None,
+            local: Some(crate::Playlist {
+                id: "draft".into(),
+                name: "Pending".into(),
+                songs: vec!["s".into()],
+                ..Default::default()
+            }),
+            attempted: false,
+        };
+        conn.execute(
+            "INSERT INTO edits VALUES('draft',?)",
+            [serde_json::to_string(&pending)?],
+        )?;
+        drop(conn);
+        for _ in 0..2 {
+            let db = Library::open(dir.path(), None)?;
+            assert_eq!(db.credentials()?.unwrap().username, "fixture");
+            assert_eq!(db.pending()?, std::slice::from_ref(&pending));
+            assert_eq!(db.artist_albums("guest")?.1, 1);
+            let w = db.load_queue()?.window.unwrap();
+            assert!(
+                matches!(w.source,crate::SourceRef::Songs(order) if order==crate::SongOrder::parse("album-desc"))
+            );
+            assert_eq!(w.snapshot, 0);
+            assert!(db.stars()?.is_empty());
+            assert!(db.personal_pending(None)?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn preview_queues_keep_their_frozen_ids_and_pending_changes() -> Result<()> {
+        use serde_json::json;
+        for (version, name, old, expected) in [
+            (
+                7,
+                "Favorites",
+                json!({"FavoriteSnapshot":7}),
+                json!("Favorites"),
+            ),
+            (8, "Favorites", json!({"Snapshot":7}), json!("Favorites")),
+            (
+                8,
+                "Songs",
+                json!({"Snapshot":7}),
+                json!({"Songs":"artist-desc"}),
+            ),
+            (
+                8,
+                "Mix",
+                json!({"FrozenPlaylist":["mix",7]}),
+                json!({"Playlist":"mix"}),
+            ),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let conn = Connection::open(dir.path().join("muswag.db"))?;
+            conn.execute_batch(SCHEMA)?;
+            conn.execute_batch(include_str!("personal.sql"))?;
+            conn.execute_batch(include_str!("favorite_index.sql"))?;
+            conn.execute_batch(
+                "ALTER TABLE refresh_times RENAME COLUMN updated_at TO refreshed;
+                 INSERT INTO refresh_times VALUES('favorites',123);",
+            )?;
+            if version == 8 {
+                conn.execute_batch(
+                    "CREATE TABLE album_updates(id TEXT PRIMARY KEY,updated_at INTEGER NOT NULL);
+                     CREATE INDEX album_update_times ON album_updates(updated_at);
+                     INSERT INTO album_updates VALUES('a',1000);",
+                )?;
+            }
+            conn.pragma_update(None, "user_version", version)?;
+            let table = if version == 7 {
+                "queue_favorites"
+            } else {
+                "queue_source"
+            };
+            conn.execute_batch(&format!("CREATE TABLE {table}(snapshot INTEGER,position INTEGER,id TEXT NOT NULL,
+                PRIMARY KEY(snapshot,position)) WITHOUT ROWID;
+                INSERT INTO {table} VALUES(7,0,'a'),(7,1,'b');
+                INSERT INTO favorite_edits(kind,id,wanted,changed) VALUES('song','pending',1,'2026');
+                INSERT INTO listens(song,album,started,seconds,delivery) VALUES('a','album',1,32,'pending');"))?;
+            let queue = json!({"serial":0,"cursor":0,"custom_order":false,"shuffled":false,"source_name":name,
+                "window":{"source":old,"start":0,"has_more":true}});
+            conn.execute(
+                "INSERT INTO state VALUES('queue_live',?)",
+                [queue.to_string()],
+            )?;
+            conn.execute(
+                "INSERT INTO state VALUES('songs_snapshot',?)",
+                [json!([7, "artist-desc"]).to_string()],
+            )?;
+            let extras = [crate::Record {
+                id: "new".into(),
+                ..Default::default()
+            }];
+            conn.execute(
+                "INSERT INTO state VALUES('artist_albums/artist',?)",
+                [serde_json::to_string(&extras)?],
+            )?;
+            drop(conn);
+            for _ in 0..2 {
+                let db = Library::open(dir.path(), None)?;
+                let w = db.load_queue()?.window.unwrap();
+                assert_eq!(serde_json::to_value(w.source)?, expected);
+                assert_eq!(db.queued_source(w.snapshot, 0..10)?, ["a", "b"]);
+                let pending = db.personal_pending(None)?;
+                assert_eq!((pending.edits, pending.listens), (1, 1));
+                assert_eq!(db.artist_extras("artist")?[0].id, "new");
+                assert!(db.fresh(&crate::personal::Resource::Favorites, 1, 124)?);
+                if version == 8 {
+                    assert!(
+                        db.db
+                            .prepare(
+                                "SELECT 1 FROM album_updates WHERE id='a' AND requested_at=1000"
+                            )?
+                            .exists([])?
+                    );
+                }
+                assert!(!db.db.table_exists(None, "queue_favorites")?);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn v6_queue_freezes_the_visible_order_before_reconciliation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let conn = Connection::open(dir.path().join("muswag.db"))?;
+        conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(include_str!("personal.sql"))?;
+        conn.execute_batch(include_str!("favorite_index.sql"))?;
+        conn.execute_batch(r#"PRAGMA user_version=6;
+            INSERT INTO favorites VALUES('song','a','2024'),('song','b','2023');
+            INSERT INTO state VALUES('queue_live','{"serial":0,"cursor":0,"custom_order":false,"shuffled":false,"source_name":"Favorites","window":{"source":"Favorites","start":0,"has_more":true}}');"#)?;
+        drop(conn);
+        let db = Library::open(dir.path(), None)?;
+        db.want_star(crate::personal::Media::Song, "a", false)?;
+        let w = db.load_queue()?.window.unwrap();
+        assert!(matches!(w.source, crate::SourceRef::Favorites));
+        assert_eq!(db.queued_source(w.snapshot, 0..10)?, ["a", "b"]);
+        Ok(())
+    }
+
+    #[test]
+    fn v5_migration_indexes_the_visible_favorites_and_keeps_pending_intent() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let conn = Connection::open(dir.path().join("muswag.db"))?;
+        conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(include_str!("personal.sql"))?;
+        conn.execute_batch("PRAGMA user_version=5;
+            INSERT INTO favorites VALUES('song','a','2024'),('song','b','2023');
+            INSERT INTO favorite_edits(kind,id,wanted,changed) VALUES('song','a',0,'2025'),('song','c',1,'2026');")?;
+        drop(conn);
+        let db = Library::open(dir.path(), None)?;
+        let song = crate::personal::Media::Song;
+        assert_eq!(db.favorite_range(song, 0..10)?, ["c", "b"]);
+        assert_eq!(db.favorite_page(song, 0, 10)?.1, 2);
+        assert_eq!(db.personal_pending(None)?.edits, 2);
         Ok(())
     }
 

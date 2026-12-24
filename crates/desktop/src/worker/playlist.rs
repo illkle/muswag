@@ -123,6 +123,10 @@ impl State {
             });
         }
         if self.writes.logout {
+            if self.personal_busy() {
+                self.writes.queued = true;
+                return Ok(());
+            }
             self.cancel_sync_logout();
             ensure!(
                 pending.is_empty(),
@@ -283,6 +287,7 @@ impl State {
 
     pub(super) fn sync_logout(&mut self) -> Result<()> {
         ensure!(self.client.is_some(), "Sign in before syncing playlists");
+        self.retry_personal()?;
         self.writes.logout = true;
         self.emit(Event::LoggingOut(true));
         self.writes.pauses.clear();

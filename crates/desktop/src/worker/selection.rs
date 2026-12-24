@@ -1,22 +1,70 @@
-//! Resolve visible row ranges against the full catalog, including unloaded pages.
+//! Resolve missing albums using the same bounded reads as page navigation.
+//! Capture IDs before waiting, and only edit the queue/playlist once all are ready.
 use super::*;
+use crate::selection::SelectedRows;
+use std::collections::{HashSet, VecDeque};
+
+pub(super) enum Destination {
+    Add(Option<String>, QueueGap),
+    Create(Playlist),
+    Play { name: String, shuffle: bool },
+}
+
+pub(super) struct Selection {
+    kind: Media,
+    ids: VecDeque<String>,
+    songs: Vec<String>,
+    target: Destination,
+    tried: HashSet<Resource>,
+}
+impl Selection {
+    fn collect(&mut self, db: &Library) -> Result<Option<Resource>> {
+        while let Some(id) = self.ids.front() {
+            let songs = match self.kind {
+                Media::Song => {
+                    self.songs.extend(self.ids.drain(..));
+                    break;
+                }
+                Media::Album => db.album_song_ids(id)?,
+                Media::Artist => {
+                    // getArtist may have returned new releases absent from the scan.
+                    for a in db.artist_extras(id)? {
+                        let r = Resource::Album(a.id.clone());
+                        if db.album_song_ids(&a.id)?.is_empty() {
+                            if !self.tried.contains(&r) {
+                                return Ok(Some(r));
+                            }
+                            ensure!(a.count == 0, "No tracks available for this release");
+                        }
+                    }
+                    db.artist(id)?.into_iter().map(|s| s.id).collect()
+                }
+            };
+            if songs.is_empty() {
+                let r = if self.kind == Media::Artist {
+                    Resource::Artist(id.clone())
+                } else {
+                    Resource::Album(id.clone())
+                };
+                ensure!(
+                    !self.tried.contains(&r),
+                    "No tracks available for this selection"
+                );
+                return Ok(Some(r));
+            }
+            self.songs.extend(songs);
+            self.ids.pop_front();
+        }
+        Ok(None)
+    }
+}
 
 impl State {
-    pub(super) fn playlist_start(
-        &mut self,
-        id: &str,
-        index: Option<usize>,
-    ) -> Result<Option<usize>> {
+    pub(super) fn playlist_start(&mut self, id: &str, index: usize) -> Result<usize> {
         let (_, layout) = self.playlist_layout(id)?.context("Playlist missing")?;
-        index
-            .map(|i| {
-                layout
-                    .positions
-                    .binary_search(&i)
-                    .ok()
-                    .context("This song is unavailable")
-            })
-            .transpose()
+        // A missing or moved row is only a hint. The snapshot resolves the
+        // actual ID and picks the nearest occurrence when a track repeats.
+        Ok(layout.positions.partition_point(|&i| i < index))
     }
     pub(super) fn playlist_ids(
         &mut self,
@@ -36,85 +84,155 @@ impl State {
         }
         Ok(ids)
     }
-    pub(super) fn artist_selection(
-        &self,
-        id: &str,
-        ranges: Vec<Range<u32>>,
-    ) -> Result<Vec<String>> {
-        let (albums, _) = self.db.artist_albums(id)?;
-        let mut songs = Vec::new();
-        for i in ranges.into_iter().flatten() {
-            if let Some(album) = albums.get(i as usize) {
-                songs.extend(self.db.album_song_ids(&album.id)?);
-            }
-        }
-        Ok(songs)
-    }
-
-    pub(super) fn album_selection(
-        &self,
-        order: AlbumOrder,
-        ranges: Vec<Range<u32>>,
-    ) -> Result<Vec<String>> {
-        let mut ids = Vec::new();
-        for range in ranges {
-            let albums = self.db.albums(order, range.start as usize, range.len())?.0;
-            for album in albums {
-                ids.extend(self.db.album_song_ids(&album.id)?);
-            }
-        }
-
-        Ok(ids)
-    }
-
-    pub(super) fn selected_ids(
-        &mut self,
-        view: View,
-        ranges: Vec<Range<u32>>,
-        album_order: AlbumOrder,
-    ) -> Result<Vec<String>> {
+    pub(super) fn row_revision(&self, view: &View) -> Result<i64> {
         match view {
-            View::Albums => self.album_selection(album_order, ranges),
-            View::Songs(sort) => Ok(self.db.song_ids(sort, ranges)?),
-            View::Playlist { id, .. } => self.playlist_ids(&id, ranges),
-            View::Artist { id, .. } => self.artist_selection(&id, ranges),
-            View::Artists | View::Album { .. } | View::Discography { .. } => {
-                let page = self.page(&view, 0)?;
-                Ok(ranges
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|i| page.rows.get(i as usize).map(|row| row.id.clone()))
-                    .collect())
+            View::Favorites(_) => self.db.load("favorite_rows_revision"),
+            View::Songs(_) | View::Albums => self.db.load("catalog_revision"),
+            _ => Ok(0),
+        }
+    }
+
+    pub(super) fn select_rows(&mut self, rows: SelectedRows, dest: Destination) -> Result<()> {
+        let (kind, ids) = match rows {
+            SelectedRows::Items(kind, ids) => (kind, ids),
+            SelectedRows::Playlist {
+                id,
+                entries,
+                ranges,
+            } => {
+                let previous = entries
+                    .iter()
+                    .find(|p| p.id == id)
+                    .context("Playlist missing")?;
+                let current = self
+                    .playlists
+                    .iter()
+                    .find(|p| p.id == id)
+                    .context("Playlist missing")?;
+                ensure!(
+                    Arc::ptr_eq(&self.playlists, &entries) || previous.songs == current.songs,
+                    "Playlist changed. Select the tracks again"
+                );
+                (Media::Song, self.playlist_ids(&id, ranges)?)
+            }
+            SelectedRows::Ranges {
+                view,
+                ranges,
+                order,
+                revision,
+            } => {
+                // Both checks are needed: a background writer can commit between
+                // two disjoint ranges. Never publish a partial selection.
+                let check = |state: &Self| -> Result<()> {
+                    ensure!(
+                        state.row_revision(&view)? == revision,
+                        "The list changed. Select the rows again"
+                    );
+                    Ok(())
+                };
+                check(self)?;
+                let result = self.selected_groups(&view, ranges, order)?;
+                check(self)?;
+                result
+            }
+        };
+        self.select_groups(kind, ids, dest)
+    }
+
+    pub(super) fn select_groups(
+        &mut self,
+        kind: Media,
+        ids: Vec<String>,
+        target: Destination,
+    ) -> Result<()> {
+        self.resolve_selection(Selection {
+            kind,
+            ids: ids.into(),
+            songs: vec![],
+            target,
+            tried: HashSet::new(),
+        })
+    }
+    fn resolve_selection(&mut self, mut selection: Selection) -> Result<()> {
+        if let Some(r) = selection.collect(&self.db)? {
+            ensure!(self.client.is_some(), "Sign in to load the selected tracks");
+            selection.tried.insert(r.clone());
+            self.read_personal(r.clone(), true)?;
+            self.personal.selections.push((r, selection));
+            return Ok(());
+        }
+        let songs = selection.songs;
+        ensure!(!songs.is_empty(), "Selected songs have changed");
+        match selection.target {
+            Destination::Add(Some(id), _) => self.append(id, songs),
+            Destination::Add(None, gap) => self.control(Control::Enqueue(songs, gap)),
+            Destination::Create(mut playlist) => {
+                playlist.songs = songs;
+                self.edit(Change {
+                    base: None,
+                    local: Some(playlist),
+                    attempted: false,
+                })
+            }
+            Destination::Play { name, shuffle } => self.play_group(songs, name, shuffle),
+        }
+    }
+    pub(super) fn resume_selections(&mut self, r: &Resource, success: bool) {
+        for (resource, selection) in std::mem::take(&mut self.personal.selections) {
+            if resource != *r {
+                self.personal.selections.push((resource, selection));
+            } else if !success {
+                self.emit(Event::Error(
+                    "Could not load all selected tracks. Try again when online.".into(),
+                ));
+            } else if let Err(e) = self.resolve_selection(selection) {
+                self.emit(Event::Error(e.to_string()));
             }
         }
     }
-
-    pub(super) fn add_ids(
+    pub(super) fn selected_groups(
         &mut self,
-        ids: Vec<String>,
-        playlist: Option<String>,
-        before: QueueGap,
-    ) -> Result<()> {
-        if let Some(id) = playlist {
-            self.append(id, ids)
-        } else {
-            self.control(Control::Enqueue(ids, before))
-        }
-    }
-
-    pub(super) fn create_selected(
-        &mut self,
-        mut playlist: Playlist,
-        view: View,
+        view: &View,
         ranges: Vec<Range<u32>>,
-        album_order: AlbumOrder,
-    ) -> Result<()> {
-        playlist.songs = self.selected_ids(view, ranges, album_order)?;
-        ensure!(!playlist.songs.is_empty(), "Selected songs have changed");
-        self.edit(Change {
-            base: None,
-            local: Some(playlist),
-            attempted: false,
-        })
+        order: AlbumOrder,
+    ) -> Result<(Media, Vec<String>)> {
+        let size: usize = ranges.iter().map(|r| r.len()).sum();
+        let result = match view {
+            View::Favorites(kind) => {
+                let mut ids = Vec::new();
+                for range in ranges {
+                    ids.extend(
+                        self.db
+                            .favorite_range(*kind, range.start as usize..range.end as usize)?,
+                    );
+                }
+                (*kind, ids)
+            }
+            View::Albums => {
+                let mut ids = Vec::new();
+                for range in ranges {
+                    ids.extend(
+                        self.db
+                            .albums(order, range.start as usize, range.len())?
+                            .0
+                            .into_iter()
+                            .map(|a| a.id),
+                    );
+                }
+                (Media::Album, ids)
+            }
+            View::Songs(sort) => (Media::Song, self.db.song_ids(*sort, ranges)?),
+            _ => bail!("The list changed. Select the rows again"),
+        };
+        ensure!(
+            result.1.len() == size,
+            "The list changed. Select the rows again"
+        );
+        Ok(result)
+    }
+    pub(super) fn cancel_pending_play(&mut self) {
+        self.personal
+            .selections
+            .retain(|(_, s)| !matches!(s.target, Destination::Play { .. }));
     }
 }

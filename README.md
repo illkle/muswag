@@ -60,7 +60,7 @@ See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-li
 - Use Shift and Command or Ctrl for selection. Command or Ctrl with the arrow keys moves the cursor without changing the selection. Command or Ctrl with Enter toggles the current row. Add Shift to that shortcut to enqueue the selection.
 - Right-click a track or use Shift+F10 to add the selection to an existing playlist, a new playlist or the queue. Right-click a sidebar playlist to edit or delete it.
 - **Add to queue** puts tracks in **Next in queue**, ahead of the playback source. **Clear** removes only the tracks in that section. The current song keeps playing.
-- Drag songs, albums, playlists or the current track into either section. The insertion line shows where they will land. Move one or more tracks together, hover to remove a track or press Delete to remove the selection. These changes apply only to playback. Songs and playlists load 50 more tracks as you scroll or play near the end, including while dragging.
+- Drag songs, albums, playlists or the current track into either section. The insertion line shows where they will land. Move one or more tracks together, hover to remove a track or press Delete to remove the selection. These changes apply only to playback. Songs, favorite songs and playlists load 50 more tracks as you scroll or play near the end, including while dragging.
 - Drag selected songs within a playlist to reorder them. Drop onto a writable sidebar playlist to append songs. Escape cancels a drag.
 - Use Command or Ctrl with F for search, N for a playlist, R for sync and comma for settings. Zoom with Command or Ctrl and +, − or 0. Tab cycles through controls and Escape closes a dialog.
 - In Albums, open the sort menu to switch between year, artist and recently added or change cover size. Click a credit to open that artist, or click the current title or cover to open the album. Back restores your place in the list or grid.
@@ -70,9 +70,34 @@ See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-li
 
 Click the server name to open the account menu. Use the gear beside **Sync library** to set the refresh interval. New profiles sync on first launch and default to a week between automatic refreshes. The refresh button beside Playlists checks playlists independently.
 
+### Page refreshes
+
+In **Library sync → Page cache**, set a timeout in minutes for each page. A timeout of 0 refreshes the page every time you open it. The refresh button bypasses the timer. **Saved data** means a request failed and muswag is showing the local copy.
+
+| Page | Default | Server requests when the cache expires |
+| --- | --- | --- |
+| Album | 0 min | One `getAlbum` for the album and its tracks |
+| Artist | 0 min | One `getArtist` for the artist and releases |
+| Home | 0 min | Two `getAlbumList2` requests for up to 20 recent and 20 frequent albums |
+| Favorites | 1 min | One `getStarred2` shared by Songs, Albums and Artists |
+
+Favorites also checks its timer at startup. Subsonic returns all favorites in one response. muswag processes it in the background and reads pages from the indexed local copy. Opening an album or artist updates its hearts and play counts without scanning the library. A complete album response also updates track order and credits. A missing or mismatched song count leaves the previous list and timer intact.
+
+Timers start when the app receives a successful response and survive a restart. Overlapping catalog and detail reads use their request start times to protect newer changes from delayed replies.
+
+### Playback and pending changes
+
+Starting playback from Songs, Favorites or a playlist saves the track order across catalog refreshes and restarts, including in Shuffle. Start again from Songs or Favorites to use the latest order. Editing a playlist can change tracks beyond the page already loaded in the queue. Playing or adding a new favorite album loads its tracks on demand. Removing a favorite keeps track details needed by a playlist or the saved queue.
+
+Favorite edits survive a restart and take priority during refresh. A rejected change stays in **Library sync** for review while other edits continue. Choose **Retry** to send it again or **Use server** to discard the local change.
+
+For tracks longer than 30 seconds, muswag submits a listen after half the duration or four minutes of playback, whichever comes first. Pauses and seek jumps do not count. Offline submissions keep the original start time. If the server denies access, muswag pauses submissions and keeps the backlog until access returns.
+
+You can retry an explicitly rejected listen in **Library sync**. If the server may have received a submission but its response was lost, muswag keeps the local entry and skips automatic resubmission to avoid duplicates. Choose **Keep local** to acknowledge it without sending it again.
+
 Browsing, search and playlist edits work offline. Streaming requires the server. Search matches song titles, artists, albums, years and playlist names, including accent-insensitive matches and common typos. When the server supplies a matching scan identifier, the catalog refresh can skip reading unchanged albums’ tracks. Servers without that support require a full read.
 
-Pending playlist edits survive restart and catalog refresh. After an interrupted write, muswag checks the server before retrying. Review unresolved changes in **Library sync** or click **Review playlist edits** in the sidebar. **Save as copy** keeps a separate playlist and **Use server** discards your pending edit. During logout you can sync or explicitly discard remaining edits.
+Pending playlist edits survive restart and catalog refresh. After an interrupted write, muswag checks the server before retrying. Review unresolved changes in **Library sync** or click **Review pending changes** in the sidebar. **Save as copy** keeps a separate playlist and **Use server** discards your pending edit. **Sync and log out** waits for playlists, favorites and listens. If changes remain unresolved, muswag keeps you signed in. **Discard changes and log out** clears the reviewed local changes.
 
 ## Verification and preview limits
 
@@ -107,7 +132,7 @@ target/debug/muswag-e2e navidrome
 
 Replace `navidrome` with `gonic` or `lms` to run the same journey against another implementation. On Linux use `xvfb-run -a target/debug/muswag-e2e navidrome` with Mesa Vulkan installed. The runner captures frames through Rune’s inspector on both platforms. Rebuild both binaries after editing the app or the runner.
 
-The journey logs in, searches the synced catalog, plays through a transient stream failure, seeks while paused, then advances and queues a song. It checks playlist order directly on the server, edits offline, restarts, verifies cached artwork and checks that the server eventually receives the edit. A second profile imports the signed login, resyncs and stays signed out after logout and restart.
+The journey checks all three favorite tabs, edits from a second client and the number of page requests. It verifies that opening Home, artist and album pages leaves the catalog scan count unchanged. It then searches the synced catalog, plays through a transient stream failure, seeks while paused, advances and queues a song. It checks playlist order directly on the server, edits offline, restarts, verifies cached artwork and checks that the server eventually receives the edit. The runner retries a stale album after reconnecting, plays a 32-second track, verifies its play count directly on the server and checks both Home lists. A second profile imports the signed login, resyncs and stays signed out after logout and restart.
 
 Keep new assertions focused on user outcomes. Locate controls by accessible label or stable ID, wait for observable changes and derive drag positions from row bounds. The album screenshots check for the fixture artwork and the selected theme at different window sizes. They tolerate changes in typography and spacing. No images are retained after the run.
 

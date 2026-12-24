@@ -16,8 +16,25 @@ impl State {
         Ok(Some((p, &self.layouts[id])))
     }
     pub(super) fn page(&mut self, v: &View, start: usize) -> Result<Page> {
-        let mut page = Page::default();
+        let mut page = Page {
+            revision: self.row_revision(v)?,
+            ..Default::default()
+        };
         let data = match v {
+            View::Home => vec![],
+            View::Favorites(kind) => {
+                let (rows, total) = self.db.favorite_page(*kind, start, PAGE)?;
+                page.total = total;
+                page.rows = rows
+                    .into_iter()
+                    .map(if *kind == Media::Artist {
+                        Item::portrait
+                    } else {
+                        Item::from
+                    })
+                    .collect();
+                return Ok(page);
+            }
             View::Songs(sort) => {
                 let songs = self
                     .db
@@ -48,7 +65,10 @@ impl State {
             }
             View::Artist { id, name } => {
                 let (albums, own) = self.db.artist_albums(id)?;
-                let mut artist = self.db.artist_info(id)?.unwrap_or_default();
+                let mut artist = self.db.artist_info(id)?.unwrap_or_else(|| Record {
+                    id: id.clone(),
+                    ..Default::default()
+                });
                 if artist.title.is_empty() {
                     artist.title.clone_from(name);
                 }

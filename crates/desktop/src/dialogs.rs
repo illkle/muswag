@@ -20,7 +20,7 @@ pub enum Dialog {
     Logout,
 }
 enum Seed {
-    Selected(u64, Vec<std::ops::Range<u32>>),
+    Selected(crate::selection::SelectedRows),
     Songs(Vec<String>),
     Queued(Vec<u64>),
 }
@@ -51,10 +51,24 @@ impl<I> Model<I> {
             return false;
         };
         self.error.clear();
-        if self.prefs.interval != interval {
-            self.prefs.interval = interval;
-            self.save_preferences();
+        let mut values = [0; 4];
+        for (i, value) in values.iter_mut().enumerate() {
+            let (name, input) = &self.form.fields[i + 1];
+            let Ok(n) = input.trim().parse::<u32>() else {
+                self.error =
+                    format!("{name} cache time must be a whole number of minutes, 0 or greater.");
+                return false;
+            };
+            *value = n;
         }
+        self.prefs.interval = interval;
+        [
+            self.prefs.album_minutes,
+            self.prefs.artist_minutes,
+            self.prefs.home_minutes,
+            self.prefs.favorites_minutes,
+        ] = values;
+        self.save_preferences();
         true
     }
     pub fn current_playlist(&self) -> Option<&Playlist> {
@@ -98,6 +112,14 @@ impl<I> Model<I> {
                             "Sync automatically every",
                             (minutes / SYNC_UNITS[unit].1).to_string(),
                         ));
+                        for (name, minutes) in [
+                            ("Album", self.prefs.album_minutes),
+                            ("Artist", self.prefs.artist_minutes),
+                            ("Home", self.prefs.home_minutes),
+                            ("Favorites", self.prefs.favorites_minutes),
+                        ] {
+                            self.form.fields.push((name, minutes.to_string()));
+                        }
                         Sync
                     }
                     A::AudioCache => {
@@ -165,9 +187,7 @@ impl<I> Model<I> {
                 }
                 form.original = original;
                 form.seed = match a {
-                    A::CreateSelected => {
-                        Some(Seed::Selected(self.generation, self.selected.ranges()))
-                    }
+                    A::CreateSelected => Some(Seed::Selected(self.selected_rows())),
                     A::CreateWithSongs(ids) => Some(Seed::Songs(ids)),
                     A::CreateQueued(keys) => Some(Seed::Queued(keys)),
                     _ => None,
@@ -185,7 +205,10 @@ impl<I> Model<I> {
                 self.send(if matches!(a, A::SyncLogout) {
                     Request::SyncLogout
                 } else {
-                    Request::DiscardLogout(self.pending_changes.clone())
+                    Request::DiscardLogout(
+                        self.pending_changes.clone(),
+                        self.personal_pending.clone(),
+                    )
                 });
             }
             A::Cancel => {
@@ -267,17 +290,8 @@ impl<I> Model<I> {
                     }
                     p.public = self.form.public;
                     match self.form.seed.as_ref() {
-                        Some(Seed::Selected(generation, ranges)) => {
-                            if *generation != self.generation {
-                                self.error = "The selection changed. Select tracks again.".into();
-                                return;
-                            }
-                            self.send(Request::CreateSelected(
-                                p,
-                                self.view.clone(),
-                                ranges.clone(),
-                                self.prefs.album_order,
-                            ));
+                        Some(Seed::Selected(rows)) => {
+                            self.send(Request::CreateSelected(p, rows.clone()));
                         }
                         Some(Seed::Queued(keys)) => {
                             self.send(Request::CreateQueued(p, keys.clone()))
@@ -294,7 +308,11 @@ impl<I> Model<I> {
                     self.form = Form::default();
                 }
                 Some(Delete) => self.change(self.form.original.clone(), None),
-                Some(Logout) if !self.logging_out && self.pending_changes.is_empty() => {
+                Some(Logout)
+                    if !self.logging_out
+                        && self.pending_changes.is_empty()
+                        && self.personal_pending.is_empty() =>
+                {
                     self.send(Request::Logout)
                 }
                 Some(Logout) => (),

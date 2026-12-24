@@ -18,6 +18,11 @@ pub struct Faults {
     pub fail_stream: AtomicBool,
     pub rejected: AtomicUsize,
     pub covers: AtomicUsize,
+    pub catalog_reads: AtomicUsize,
+    pub album_lists: AtomicUsize,
+    pub favorite_reads: AtomicUsize,
+    pub album_reads: AtomicUsize,
+    pub artist_reads: AtomicUsize,
 }
 
 pub struct Network {
@@ -62,8 +67,18 @@ fn relay(mut socket: TcpStream, upstream: SocketAddr, state: &Faults) -> io::Res
     input.read_line(&mut request)?;
     let path = request.split_whitespace().nth(1).unwrap_or_default();
     let stream = path.starts_with("/rest/stream.");
-    if path.starts_with("/rest/getCoverArt.") {
-        state.covers.fetch_add(1, SeqCst);
+    // Count methods only. Never retain signed URLs, bodies or credentials.
+    let counter = match path.split('.').next() {
+        Some("/rest/getCoverArt") => Some(&state.covers),
+        Some("/rest/getArtists") => Some(&state.catalog_reads),
+        Some("/rest/getAlbumList2") => Some(&state.album_lists),
+        Some("/rest/getStarred2") => Some(&state.favorite_reads),
+        Some("/rest/getAlbum") => Some(&state.album_reads),
+        Some("/rest/getArtist") => Some(&state.artist_reads),
+        _ => None,
+    };
+    if let Some(counter) = counter {
+        counter.fetch_add(1, SeqCst);
     }
     let mut size = 0;
     loop {

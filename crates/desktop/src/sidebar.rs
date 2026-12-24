@@ -115,11 +115,11 @@ impl Music {
         if !m.progress.is_empty() {
             sidebar = sidebar.child(label(&m.progress, 12., DIM).px(8.))
         }
-        if !m.pending_changes.is_empty() {
+        if !m.pending_changes.is_empty() || !m.personal_pending.is_empty() {
             sidebar = sidebar.child(
                 sidebar_button("pending", A::SyncSettings)
                     .label("Changes pending")
-                    .child(label("Review playlist edits", 13., ACCENT)),
+                    .child(label("Review pending changes", 13., ACCENT)),
             )
         }
         sidebar.child(col().py(8.).child(footer)).child(
