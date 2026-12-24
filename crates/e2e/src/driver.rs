@@ -144,7 +144,10 @@ impl App {
     }
 
     pub fn quit(mut self) -> Result<()> {
-        self.rpc("quit", json!({"confirm":true}))?;
+        // Rune can exit before its inspector thread flushes the reply.
+        // Send a JSON-RPC notification and require a clean process exit.
+        let quit = json!({"jsonrpc":"2.0","method":"quit","params":{"confirm":true}});
+        writeln!(self.process.stdin.as_mut().unwrap(), "{quit}")?;
         until("clean exit", || {
             let Some(status) = self.process.try_wait()? else {
                 return Ok(false);
