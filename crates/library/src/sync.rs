@@ -122,6 +122,7 @@ impl Library {
             .query_map([started], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<HashSet<_>>>()?
         };
+        let retired = crate::search::cache_path(&tx)?;
         let previous = tx.total_changes();
         if let Some(unchanged) = unchanged {
             // Restrict deletion to albums that disappeared or whose complete
@@ -184,7 +185,7 @@ impl Library {
         }
         let changed = previous != tx.total_changes();
         if changed {
-            invalidate_song_order(&tx)?;
+            invalidate_catalog(&tx)?;
             tx.execute(
                 "DELETE FROM refresh_times WHERE resource LIKE 'album/%'
                 AND NOT EXISTS(SELECT 1 FROM albums WHERE id=substr(resource,7))",
@@ -225,14 +226,17 @@ impl Library {
         tx.commit()?;
         if changed {
             self.search_keys = Default::default();
+            crate::search::retire(retired);
         }
         Ok(changed || pruned || expired > 0)
     }
 }
 
-pub(crate) fn invalidate_song_order(db: &Connection) -> Result<()> {
+pub(crate) fn invalidate_catalog(db: &Connection) -> Result<()> {
+    // Logout clears state. The first catalog write may be a single album.
     db.execute_batch(
-        "DELETE FROM state WHERE key='songs_snapshot';
+        "INSERT OR IGNORE INTO state VALUES ('search_generation',random());
+         DELETE FROM state WHERE key='songs_snapshot';
          INSERT INTO state VALUES('catalog_revision',1)
              ON CONFLICT(key) DO UPDATE SET value=value+1;",
     )?;

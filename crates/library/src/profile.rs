@@ -58,7 +58,24 @@ impl Library {
             tx.pragma_update(None, "user_version", 9)?;
         }
         crate::sync::init_clock(&tx)?;
+        // Both full scans and album refreshes write the catalog. Invalidate
+        // the search index in the same transaction, on every connection.
+        for table in ["albums", "artists", "songs"] {
+            for event in ["insert", "update", "delete"] {
+                tx.execute_batch(&format!(
+                    "CREATE TRIGGER IF NOT EXISTS search_{table}_{event}
+                     AFTER {event} ON {table} BEGIN
+                         UPDATE state SET value=random() WHERE key='search_generation';
+                     END;"
+                ))?;
+            }
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO state VALUES ('search_generation',random())",
+            [],
+        )?;
         tx.commit()?;
+        crate::search::cleanup(&db);
         Ok(Self {
             db,
             search_keys: Default::default(),
@@ -70,7 +87,9 @@ impl Library {
 
     pub fn login(&mut self, auth: &Credentials) -> Result<()> {
         let tx = self.db.transaction()?;
-        if read_auth(&tx)?.is_some_and(|a| a.url != auth.url || a.username != auth.username) {
+        let switching =
+            read_auth(&tx)?.is_some_and(|a| a.url != auth.url || a.username != auth.username);
+        if switching {
             ensure!(
                 crate::catalog::pending(&tx)?.is_empty()
                     && crate::personal::pending(&tx, None)?.is_empty(),
@@ -81,6 +100,9 @@ impl Library {
         }
         save_auth(&tx, auth)?;
         tx.commit()?;
+        if switching {
+            crate::search::cleanup(&self.db);
+        }
         Ok(())
     }
     pub fn logout(&mut self) -> Result<()> {
@@ -109,6 +131,7 @@ impl Library {
         tx.execute("DELETE FROM credentials", [])?;
         self.search_keys = Default::default();
         tx.commit()?;
+        crate::search::cleanup(&self.db);
         Ok(())
     }
     pub fn load<T: serde::de::DeserializeOwned + Default>(&self, key: &str) -> Result<T> {

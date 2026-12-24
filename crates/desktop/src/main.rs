@@ -129,6 +129,17 @@ fn desktop_app() -> App<Music> {
         .capture_panic_location(true)
 }
 fn main() {
+    // Exit before initializing Rune, playback, updates or the session lock.
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|s| s == "--build-search-index") {
+        let Some(path) = args.next() else {
+            std::process::exit(2)
+        };
+        if muswag_library::Library::build_search_index(path.as_ref()).is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     let app = desktop_app();
     let handle = app.handle();
     app.prewarm_shaders([playing::SHADER.clone()])

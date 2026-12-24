@@ -297,10 +297,12 @@ impl Library {
             };
             result.catalog_changed = changed;
         }
+        let mut retired = None;
         if let Resource::Album(id) = r
             && let Some(album) = data.albums.first()
         {
             ensure!(id == &album.id, "Unexpected album");
+            retired = crate::search::cache_path(&tx)?;
             let Some(change) = crate::sync::replace_album(&tx, album, &data.songs, started)? else {
                 result.outdated = true;
                 return Ok(result);
@@ -308,7 +310,7 @@ impl Library {
             result.catalog_changed = change.changed;
             result.moved_from = change.moved_from;
             if change.changed {
-                crate::sync::invalidate_song_order(&tx)?;
+                crate::sync::invalidate_catalog(&tx)?;
             }
         }
         if full || matches!(r, Resource::Album(_) | Resource::Artist(_)) {
@@ -333,8 +335,9 @@ impl Library {
             params![r.key(), received_at],
         )?;
         tx.commit()?;
-        if result.catalog_changed {
+        if result.catalog_changed && matches!(r, Resource::Album(_)) {
             self.search_keys = Default::default();
+            crate::search::retire(retired);
         }
         Ok(result)
     }
