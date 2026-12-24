@@ -70,7 +70,15 @@ See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-li
 
 Click the server name to open the account menu. Use the gear beside **Sync library** to set the refresh interval. New profiles sync on first launch and default to a week between automatic refreshes. The refresh button beside Playlists checks playlists independently.
 
-Browsing, search and playlist edits work offline. Streaming requires the server. Search matches song titles, artists, albums, years and playlist names, including accent-insensitive matches and common typos. When the server supplies a matching scan identifier, the catalog refresh can skip reading unchanged albums’ tracks. Servers without that support require a full read.
+Browsing, search and playlist edits work offline. Streaming requires the server.
+
+Search combines titles, artists, albums and years. Exact titles come first. A match at the start of a word ranks above a match inside a word, so `radi` finds Radiohead ahead of Paradise. Albums lead matches of similar quality. Tracks matched only through an album already in the results are hidden.
+
+Search ignores case, accents and punctuation such as the slash in `AC/DC`. It allows one typo in words of four or more characters and leaves numbers such as release years unchanged. Russian transliteration and keyboard layout correction work per word, so both `kino live` and `rbyj live` can find live recordings by Кино. Initials such as `RHCP` also find Red Hot Chili Peppers alongside titles containing the abbreviation.
+
+The search thread reopens a local Tantivy index until the catalog changes. A short-lived helper builds a missing index and releases its memory when it exits. If the helper is unavailable, the search thread builds the index itself. A small in-memory index keeps playlist names current without rebuilding the catalog. Tantivy ranks both indexes together before applying the 20-result limit.
+
+When the server supplies a matching scan identifier, the catalog refresh can skip reading unchanged albums’ tracks. Servers without that support require a full read.
 
 Pending playlist edits survive restart and catalog refresh. After an interrupted write, muswag checks the server before retrying. Review unresolved changes in **Library sync** or click **Review playlist edits** in the sidebar. **Save as copy** keeps a separate playlist and **Use server** discards your pending edit. During logout you can sync or explicitly discard remaining edits.
 

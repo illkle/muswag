@@ -68,6 +68,7 @@ impl Library {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let retired = crate::search::cache_path(&tx)?;
         let previous = tx.total_changes();
         if let Some(unchanged) = unchanged {
             // Restrict deletion to albums that disappeared or whose complete
@@ -107,6 +108,13 @@ impl Library {
         upsert_songs(&tx, &catalog.songs)?;
         upsert_metadata(&tx, catalog)?;
         let changed = previous != tx.total_changes();
+        // Logout clears state. Seed the first generation for the new account.
+        if changed && retired.is_none() {
+            tx.execute(
+                "INSERT INTO state VALUES ('search_generation',random())",
+                [],
+            )?;
+        }
         if let Some(playlists) = playlists {
             replace_playlists(&tx, playlists)?;
         }
@@ -118,6 +126,7 @@ impl Library {
         tx.commit()?;
         if changed {
             self.search_keys = Default::default();
+            crate::search::retire(retired);
         }
         Ok(changed)
     }

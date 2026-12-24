@@ -1,5 +1,7 @@
 # Desktop benchmarks
 
+[Compare search latency and memory in the full Rune app](search-memory.md) across the Tantivy ranking changes and the earlier in-process prototype.
+
 [Compare GPUI and Rune](gpui-rune.md) for paired launch, navigation and memory measurements on the same catalogs.
 
 ## Electron and GPUI comparison

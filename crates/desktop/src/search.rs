@@ -141,7 +141,19 @@ impl SearchWorker {
             std::thread::Builder::new()
                 .name("library-search".into())
                 .spawn(move || {
-                    reader.prepare_search();
+                    reader.prepare_search_with(|db| {
+                        // The OS releases the writer's memory when the child
+                        // exits. A failed launch falls back to this thread.
+                        if !cfg!(test)
+                            && let Ok(exe) = std::env::current_exe()
+                        {
+                            let _ = std::process::Command::new(exe)
+                                .arg("--build-search-index")
+                                .arg(db)
+                                .stdin(std::process::Stdio::null())
+                                .status();
+                        }
+                    });
                     while let Ok((text, playlists)) = receive.recv_blocking() {
                         let result = reader.search_with_playlists(&text, &playlists);
                         if !receive.is_empty() {
