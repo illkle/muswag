@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    update-alternatives --install /usr/bin/muswag muswag /opt/muswag/muswag 100
+fi

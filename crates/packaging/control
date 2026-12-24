@@ -1,0 +1,10 @@
+Package: muswag
+Version: @VERSION@
+Architecture: amd64
+Maintainer: illkle <kelolov@gmail.com>
+Section: sound
+Priority: optional
+Depends: libc6, libgcc-s1, libfontconfig1, libxkbcommon0, libwayland-client0, libxcb1, libvulkan1, xdg-utils
+Recommends: mpv (>= 0.38)
+Homepage: https://github.com/illkle/muswag
+Description: Native music player for Subsonic servers
