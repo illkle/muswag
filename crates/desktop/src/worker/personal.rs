@@ -47,7 +47,7 @@ pub(super) struct Clock {
     key: Option<u64>,
     started: i64,
     heard: f64,
-    duration: f64,
+    pub(super) duration: f64,
     sent: bool,
     #[serde(skip)]
     last: Option<(Instant, f64)>,

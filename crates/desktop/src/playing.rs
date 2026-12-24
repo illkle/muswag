@@ -115,7 +115,7 @@ impl Indicator {
         self.suspend(playing);
         if playing {
             self.pause_lead = 0.;
-            self.transport.set([self.transport.get()[0], 0., 0., 0.]);
+            self.transport.set([self.transport.get()[0], 1., 1., 0.]);
         }
     }
 
@@ -139,8 +139,7 @@ impl Indicator {
             self.pause_lead = target;
             pause = target;
         }
-        // Limit the speed of the reveal, never the player. A cache hit and
-        // a slow download share the same path, even if mpv is already playing.
+        // Smooth a visible wait only. A quick seek or cache hit never resets the fill.
         let progress = if waiting { fraction.unwrap_or(0.) } else { 1. };
         let fill = progress.clamp(fill - dt / 0.30, fill + dt / 0.30);
         // Freeze both groups at their current radii. A new burst must not
@@ -176,7 +175,7 @@ impl Music {
             self.indicator.suspend(self.m.playing);
             return false;
         }
-        let waiting = self.m.playing && (self.m.buffering || self.m.recovering);
+        let waiting = self.m.playing && self.seek_bar.waiting;
         self.indicator
             .advance(now, self.m.playing, waiting, self.m.buffer_progress());
         // Live uniforms update the retained row. Rebuild once to disarm the
@@ -227,12 +226,12 @@ mod tests {
     }
 
     #[test]
-    fn instant_loads_still_sweep_for_300_ms() {
+    fn instant_loads_skip_the_wait_animation() {
         let mut indicator = Indicator::default();
         indicator.new_track(true);
-        for (time, fraction) in [(0., 0.), (0.15, 0.5), (0.29, 0.29 / 0.30), (0.30, 1.)] {
+        for time in [0., 0.15, 0.29, 0.30] {
             indicator.advance(time, true, false, None);
-            assert!((indicator.transport.get()[1] - fraction).abs() < 1e-5);
+            assert_eq!(indicator.transport.get()[1..3], [1., 1.]);
         }
         indicator.start_buffering(4.);
         indicator.advance(4., true, false, None);
@@ -244,10 +243,12 @@ mod tests {
     fn waiting_has_no_invented_progress() {
         let mut indicator = Indicator::default();
         indicator.new_track(true);
+        indicator.start_buffering(0.);
         for i in 0..10 {
             indicator.advance(i as f64 * 0.1, true, true, None);
-            assert_eq!(indicator.transport.get()[1..3], [0., 0.]);
+            assert_eq!(indicator.transport.get()[1], 0.);
         }
+        assert_eq!(indicator.transport.get()[2], 0.);
         for i in 10..16 {
             indicator.advance(i as f64 * 0.1, true, true, Some(0.4));
             assert!(indicator.transport.get()[1] <= 0.4);

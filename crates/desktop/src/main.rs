@@ -40,6 +40,7 @@ struct Music {
     icons: Icons<Pixels>,
     visible: bool,
     indicator: playing::Indicator,
+    seek_bar: player::SeekBar,
     palettes: RefCell<palette::Palettes>,
     playing_rows: RefCell<HashMap<usize, bool>>,
     meter: Cell<bool>,
@@ -101,6 +102,7 @@ impl Music {
             icons: Icons::new(make),
             visible: true,
             indicator: Default::default(),
+            seek_bar: Default::default(),
             palettes: Default::default(),
             playing_rows: RefCell::default(),
             meter: Cell::new(false),
@@ -114,7 +116,7 @@ impl Music {
 
 fn desktop_app() -> App<Music> {
     let app = App::new(AppSpec {
-        poll: Some(Music::poll_indicator),
+        poll: Some(Music::poll),
         min_size: Some((900., 600.)),
         ..AppSpec::new("muswag", (WIDTH, HEIGHT), || unreachable!(), Music::view)
     });

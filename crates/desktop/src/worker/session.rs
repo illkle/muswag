@@ -6,14 +6,13 @@ impl State {
         self.client.clone().context("Please sign in")
     }
     fn resize_cache(&self, mb: u32) {
-        let bytes = if self.client.is_some() {
-            u64::from(mb) * 1_000_000
+        let Some(cache) = &self.audio else { return };
+        let result = if self.client.is_some() {
+            cache.resize(u64::from(mb) * 1_000_000)
         } else {
-            0
+            cache.clear()
         };
-        if let Some(cache) = &self.audio
-            && cache.resize(bytes).is_err()
-        {
+        if result.is_err() {
             self.emit(Event::Error("Could not resize the audio cache".into()));
         }
     }
@@ -21,7 +20,7 @@ impl State {
         self.writes = Default::default();
         self.player = None;
         self.source = None;
-        self.next_source = None;
+        self.preloads.clear();
         self.prefetched = None;
         self.buffering = false;
         self.recovering = false;

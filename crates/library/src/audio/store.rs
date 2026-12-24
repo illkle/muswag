@@ -3,7 +3,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{self, Write},
+    io::{self, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -11,7 +11,7 @@ struct Download {
     file: File,
     key: String,
     reserved: u64,
-    written: u64,
+    cursor: u64,
 }
 
 // The index is disposable and independent of the catalog and its migrations.
@@ -22,6 +22,7 @@ pub(super) struct Store {
     limit: u64,
     clock: i64,
     pending: HashMap<u128, Download>,
+    pub protected: Vec<String>,
 }
 
 fn remove(path: &Path) -> io::Result<()> {
@@ -53,6 +54,11 @@ impl Store {
         if db.column_exists(None, "audio", "bands")? {
             db.execute_batch("ALTER TABLE audio DROP COLUMN bands")?;
         }
+        // A saved recording uses the same file. Pinning only changes which
+        // bytes count against automatic eviction, never the audio itself.
+        if !db.column_exists(None, "audio", "pinned")? {
+            db.execute_batch("ALTER TABLE audio ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")?;
+        }
         let clock = db.query_row("SELECT COALESCE(max(played),0) FROM audio", [], |r| {
             r.get(0)
         })?;
@@ -62,6 +68,7 @@ impl Store {
             clock,
             limit: 0,
             pending: HashMap::new(),
+            protected: Vec::new(),
         };
         store.reconcile()?;
         Ok(store)
@@ -103,47 +110,105 @@ impl Store {
         Ok(())
     }
 
+    pub fn enabled(&self) -> bool {
+        self.limit != 0
+    }
+
+    pub fn set_pinned(&self, key: &str, pinned: bool) -> Result<bool> {
+        let found = self.db.execute(
+            "UPDATE audio SET pinned=?2 WHERE key=?1",
+            params![key, pinned],
+        )? != 0;
+        if !pinned {
+            self.make_room(0, i64::MAX)?;
+        }
+        Ok(found)
+    }
+
+    pub fn clear(&mut self) -> Result<()> {
+        self.pending.clear();
+        self.db.execute("DELETE FROM audio", [])?;
+        self.limit = 0;
+        self.reconcile()
+    }
+
     pub fn resize(&mut self, limit: u64) -> Result<()> {
-        if limit < self.limit {
-            self.pending.clear();
+        if limit < self.limit && (limit == 0 || self.accounted_bytes()? > limit) {
+            // Preserve a growing foreground recording when it still fits.
+            // A smaller budget should not force an unnecessary reconnect.
+            let current = self.protected.first();
+            self.pending
+                .retain(|_, d| limit > 0 && current == Some(&d.key) && d.reserved <= limit);
             self.reconcile()?;
         }
         self.limit = limit;
         self.make_room(0, i64::MAX)
     }
 
+    fn accounted_bytes(&self) -> Result<u64> {
+        let used: u64 = self.db.query_row(
+            "SELECT COALESCE(sum(bytes),0) FROM audio WHERE pinned=0",
+            [],
+            |row| row.get::<_, i64>(0),
+        )? as u64;
+        Ok(used + self.pending.values().map(|d| d.reserved).sum::<u64>())
+    }
+
     fn make_room(&self, extra: u64, priority: i64) -> Result<()> {
-        let held: u64 = self.pending.values().map(|d| d.reserved).sum();
-        ensure!(
-            extra <= self.limit.saturating_sub(held),
-            "Track exceeds cache capacity"
-        );
-        let used: u64 =
-            self.db
-                .query_row("SELECT COALESCE(sum(bytes),0) FROM audio", [], |row| {
-                    row.get::<_, i64>(0)
-                })? as u64;
-        let mut over = (used + held + extra).saturating_sub(self.limit);
+        ensure!(extra <= self.limit, "Track exceeds cache capacity");
+        let mut over = self.accounted_bytes()?.saturating_sub(self.limit - extra);
         // Keep the most recent listen ahead of speculative prefetch. Older
         // tracks can still make room for the next track in a full cache.
-        let priority = if priority == 0 {
+        if over == 0 {
+            return Ok(());
+        }
+        let speculative = priority == 0;
+        let ceiling = if speculative {
             (self.clock - 1).max(0)
         } else {
             priority
         };
-        while over > 0 {
-            let (key, bytes): (String, u64) = self.db.query_row(
-                "SELECT key,bytes FROM audio WHERE played<=?1 ORDER BY played,rowid LIMIT 1",
-                [priority],
-                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)),
-            )?;
-            self.evict(&key)?;
+        // Plan first. A prefetch that cannot fit must not partially empty
+        // the cache or evict another member of the playback window.
+        let mut victims = Vec::new();
+        let mut stmt = self.db.prepare(
+            "SELECT key,bytes FROM audio WHERE pinned=0 AND played<=?1 ORDER BY played,rowid",
+        )?;
+        let rows = stmt.query_map([ceiling], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+        })?;
+        for row in rows {
+            let (key, bytes) = row?;
+            if speculative && self.protected.contains(&key) {
+                continue;
+            }
+            victims.push(key);
             over = over.saturating_sub(bytes);
+            if over == 0 {
+                break;
+            }
+        }
+        ensure!(over == 0, "Insufficient cache space");
+        drop(stmt);
+        for key in victims {
+            self.evict(&key)?;
         }
         Ok(())
     }
 
-    pub fn evict(&self, key: &str) -> Result<()> {
+    pub fn invalidate(&self, key: &str) -> Result<()> {
+        // A player failure alone must never delete a user-saved file.
+        if self
+            .db
+            .prepare("SELECT 1 FROM audio WHERE key=?1 AND pinned=0")?
+            .exists([key])?
+        {
+            self.evict(key)?;
+        }
+        Ok(())
+    }
+
+    fn evict(&self, key: &str) -> Result<()> {
         remove(&self.path(key, "media"))?;
         self.db.execute("DELETE FROM audio WHERE key=?1", [key])?;
         Ok(())
@@ -176,31 +241,41 @@ impl Store {
         Ok(Some(File::open(path)?))
     }
 
-    pub fn start(&mut self, token: u128, key: &str, bytes: Option<u64>, played: i64) -> Result<()> {
+    pub fn start(
+        &mut self,
+        token: u128,
+        key: &str,
+        bytes: Option<u64>,
+        played: i64,
+    ) -> Result<File> {
         ensure!(
             self.limit > 0 && !self.pending.values().any(|d| d.key == key),
             "Unavailable"
         );
         let reserved = bytes.unwrap_or(0);
         self.make_room(reserved, played)?;
-        let file = File::create(self.path(key, "part"))?;
+        let path = self.path(key, "part");
+        let file = File::create(&path)?;
+        let reader = File::open(&path).inspect_err(|_| {
+            let _ = remove(&path);
+        })?;
         self.pending.insert(
             token,
             Download {
                 file,
                 key: key.to_owned(),
                 reserved,
-                written: 0,
+                cursor: 0,
             },
         );
-        Ok(())
+        Ok(reader)
     }
 
-    pub fn append(&mut self, token: u128, data: &[u8], played: i64) -> Result<()> {
+    pub fn write(&mut self, token: u128, offset: u64, data: &[u8], played: i64) -> Result<()> {
         let Some(d) = self.pending.get(&token) else {
             anyhow::bail!("Cancelled")
         };
-        let written = d.written + data.len() as u64;
+        let written = offset + data.len() as u64;
         if written > d.reserved {
             // Chunked responses have no up-front length.
             let extra = (written - d.reserved)
@@ -211,21 +286,24 @@ impl Store {
             self.pending.get_mut(&token).unwrap().reserved += extra;
         }
         let d = self.pending.get_mut(&token).unwrap();
+        if d.cursor != offset {
+            d.file.seek(SeekFrom::Start(offset))?;
+        }
         d.file.write_all(data)?;
-        d.written = written;
+        d.cursor = written;
         Ok(())
     }
 
-    pub fn finish(&mut self, token: u128, complete: bool, played: i64) -> Result<bool> {
+    pub fn finish(&mut self, token: u128, length: Option<u64>, played: i64) -> Result<bool> {
         let Some(d) = self.pending.remove(&token) else {
             return Ok(false);
         };
         let part = self.path(&d.key, "part");
         drop(d.file);
-        if !complete || d.written == 0 {
+        let Some(length) = length.filter(|&n| n > 0 && size(&part) == Some(n)) else {
             remove(&part)?;
             return Ok(false);
-        }
+        };
         let media = self.path(&d.key, "media");
         if let Err(e) = fs::rename(&part, &media) {
             remove(&part)?;
@@ -233,7 +311,7 @@ impl Store {
         }
         if let Err(e) = self.db.execute(
             "INSERT INTO audio(key,bytes,played) VALUES (?1,?2,?3)",
-            params![d.key, d.written as i64, played],
+            params![d.key, length as i64, played],
         ) {
             remove(&media)?;
             return Err(e.into());
@@ -248,8 +326,8 @@ mod tests {
     fn insert(store: &mut Store, key: &str, played: bool) -> Result<()> {
         let priority = if played { store.listen(key)? } else { 0 };
         store.start(1, key, Some(10), priority)?;
-        store.append(1, &[42; 10], priority)?;
-        assert!(store.finish(1, true, priority)?);
+        store.write(1, 0, &[42; 10], priority)?;
+        assert!(store.finish(1, Some(10), priority)?);
         Ok(())
     }
 
@@ -301,15 +379,15 @@ mod tests {
         assert!(s.start(3, "next", Some(11), 0).is_err());
         assert!(s.lookup(&key)?.is_some());
         s.start(4, "first", Some(10), 0)?;
-        s.append(4, &[1; 5], 0)?;
+        s.write(4, 0, &[1; 5], 0)?;
         assert!(s.start(5, "next", Some(11), i64::MAX).is_err());
         s.resize(10)?;
-        assert!(!s.finish(4, true, 0)?);
+        assert!(!s.finish(4, Some(10), 0)?);
         assert!(s.lookup(&key)?.is_some());
         s.start(6, "unknown", None, i64::MAX)?;
-        s.append(6, &[0; 10], i64::MAX)?;
-        assert!(s.append(6, &[0], i64::MAX).is_err());
-        assert!(!s.finish(6, false, 0)?);
+        s.write(6, 0, &[0; 10], i64::MAX)?;
+        assert!(s.write(6, 10, &[0], i64::MAX).is_err());
+        assert!(!s.finish(6, None, 0)?);
         assert_eq!(fs::read_dir(&s.dir)?.count(), 0);
         Ok(())
     }

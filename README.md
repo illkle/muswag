@@ -50,13 +50,17 @@ For an isolated development profile, set `MUSWAG_HOME` to a new directory. This 
 
 ## Audio cache and visualizer
 
-Open the server menu and choose **Playback engine → Audio cache → Change**. The default limit is 1 GB (1,000 MB). Enter 0 to clear the files and disable disk caching. Changes apply immediately. Signing out clears cached audio.
+Open the server menu and choose **Playback engine → Audio cache → Change**. The default limit is 1 GB (1,000 MB). Enter 0 to clear the automatic cache and disable disk caching. Changes apply immediately. Signing out clears all local audio.
 
-A local loopback stream saves the bytes requested by mpv. Completed tracks can replay and seek offline. The native profile keeps recordings under `audio/`. The budget includes complete files and in-progress downloads. The separate `audio.sqlite` index stores opaque track keys, sizes and listen order. Startup removes abandoned downloads, files without an index entry and entries with missing or truncated audio. Eviction uses the least recent listen first. Prefetching a track does not count as a listen. Audio is stored in its original format without encryption.
+Muswag starts downloading the current recording while mpv starts up. A private loopback server gives mpv access to the growing file as soon as the first bytes arrive. Closing a player request or seeking leaves the download running. A seek into a missing section requests that section first if the server supports byte ranges. Otherwise playback waits for the original stream to reach it. Completed tracks can replay and seek offline. With disk caching disabled, insufficient space or unavailable storage, the loopback server can relay the stream directly.
+
+Muswag prepares up to two upcoming tracks. The first can start when the current recording is complete or has about 20 seconds of audio ahead. Preloading backs off when the lead drops below 8 seconds or playback stalls. The second follows when both earlier recordings are complete. Skipping ahead reuses the bytes already on disk. Leaving the playback queue window releases unfinished downloads.
+
+The native profile keeps recordings under `audio/` in their original format without encryption. The automatic budget includes completed recordings and space reserved for downloads. The separate `audio.sqlite` index stores opaque track keys, sizes, listen order and a flag for recordings excluded from automatic eviction. The library can pin a complete recording without copying it. Manual saving is not exposed in the player yet. Startup removes abandoned downloads, orphan files and entries with missing or truncated audio. Eviction uses the least recent listen first. Prefetching a track does not count as a listen.
 
 The playing row shows a soft gradient with three slowly orbiting areas of colour. Bass, mids and treble brighten and expand them independently. Two groups of six dots take turns spreading out from the centre and fading at the edge. The dots keep a steady rhythm even in silence. On pause, they ease from their current positions into two vertical bars. The gradient dims and stops moving.
 
-During buffering, a highlight circles the dots and the gradient moves without reacting to audio. The brighter part fills from left to right with the fraction downloaded when the length is known. When playback stalls, mpv reports the buffer fill needed to resume. If neither source has a measurement, only the dim background moves until the audio starts. The full sweep takes at least 300 ms, even on cache hits, without delaying playback.
+The seek bar shows played audio in the foreground and downloaded sections in a muted shade. Gaps show sections still missing after a seek. The mapping from file bytes to time is approximate for variable bitrate recordings. When the file size is unknown or disk caching is off, the bar uses mpv’s seekable time ranges if available. If playback has to wait for 250 ms, a soft highlight travels from left to right along the bar. It turns red during reconnection and stays still with reduced motion. Background downloads, quick seeks and cache hits skip the animation. The title and artist remain visible throughout.
 
 The artwork cache stores full covers and thumbnails together under a 512 MB limit per profile. It removes the least recently used covers first. When you view a cover after seven days, muswag shows the cached copy while it checks for a replacement. If the server is offline, the cached copy stays available. To remove all cached covers in this profile, open **Library sync → Cover cache → Clear cache**. Visible artwork downloads again on demand.
 
@@ -127,6 +131,14 @@ The headless Rune tests exercise keyboard and pointer input, selection, focus, s
 
 ```sh
 cargo test --locked -p muswag --features snap --bin muswag
+```
+
+The playback tests use a local server with controlled pauses, a silent WAV and mpv’s null output. They cover manual and automatic track changes, seeking while the original request is blocked and a connection closing before the end of a recording.
+
+```sh
+cargo test --locked -p muswag-library --lib audio::
+cargo test --locked -p muswag --lib worker::playback -- --ignored
+cargo test --locked -p muswag --features snap --bin muswag scene_tests:: -- --ignored --test-threads=1
 ```
 
 Rune debug builds also replay the scripts in `crates/desktop/scenes`. Use a disposable profile synced with a test server. Start in Songs with the queue closed. The detail script needs `MUSWAG_VIEW=albums` and the search scripts look for “cloud”.

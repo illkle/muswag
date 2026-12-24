@@ -8,14 +8,18 @@ impl Music {
         let previous_shuffle = self.m.shuffle;
         let had_source = self.m.queue_keys.len() > self.m.manual_len;
         let previous_track = self.m.now.as_ref().map(|item| item.key);
-        let mut started_buffering = false;
+        let transport = batch
+            .iter()
+            .any(|e| matches!(e, Event::Transport(_) | Event::Session(..)));
         // A playback tick changes only the transport. Keep the cached list and its artwork priorities.
         if batch.iter().any(|e| {
             !matches!(
                 e,
                 Event::Position(..)
                     | Event::SeekHandled(..)
-                    | Event::Player(Update::Position(_) | Update::CacheFill(_))
+                    | Event::Player(
+                        Update::Position(_) | Update::CacheFill(_) | Update::Buffered(_)
+                    )
             )
         }) {
             self.refresh_library();
@@ -36,17 +40,15 @@ impl Music {
             if let Event::Image(key, Some(_)) = &event {
                 self.palettes.get_mut().invalidate(key);
             }
-            let waiting = self.m.buffering || self.m.recovering;
             self.m.update(event, make);
-            started_buffering |= !waiting && (self.m.buffering || self.m.recovering);
         }
         // A cache hit can start and finish loading in a single event batch.
         let track_changed = previous_track != self.m.now.as_ref().map(|item| item.key);
         if track_changed {
             self.indicator.new_track(self.m.playing);
-        } else if started_buffering && self.m.playing {
-            self.indicator.start_buffering(tx.clock());
+            self.seek_bar = Default::default();
         }
+        self.seek_bar.update(&self.m, transport, tx);
         self.refresh_inputs(old, tx);
         self.scroll(tx);
         // Animate the replacement only when the worker delivers the new order.

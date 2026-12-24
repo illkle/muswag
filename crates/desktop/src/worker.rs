@@ -106,7 +106,7 @@ fn run(
     state.restore()?;
     if state.audio.is_none() {
         state.emit(Event::Error(
-            "Audio cache unavailable. Streaming directly from the server.".into(),
+            "Audio cache unavailable. Playing without disk storage.".into(),
         ));
     }
     state.handle(Request::Discover(None))?;
@@ -154,8 +154,8 @@ struct State {
     meter_ready: bool,
     audio: Option<audio::AudioCache>,
     source: Option<audio::Source>,
-    next_source: Option<audio::Source>,
-    prefetched: Option<u64>,
+    preloads: Vec<audio::Source>,
+    prefetched: Option<[Option<u64>; 2]>,
     queue_keys: Arc<[u64]>,
     buffering: bool,
     recovering: bool,
@@ -200,7 +200,7 @@ impl State {
             meter_ready: false,
             audio: None,
             source: None,
-            next_source: None,
+            preloads: Vec::new(),
             prefetched: None,
             queue_keys: Arc::default(),
             buffering: false,

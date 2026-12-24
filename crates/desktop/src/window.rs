@@ -10,12 +10,14 @@ impl Music {
         }
     }
 
-    pub(super) fn visibility(&mut self, visible: bool, _: &mut Tx) {
+    pub(super) fn visibility(&mut self, visible: bool, tx: &mut Tx) {
         self.visible = visible;
         // A hidden window might never get another frame.
         if !visible {
             self.indicator.suspend(self.m.playing);
             self.set_meter(false);
+        } else {
+            self.seek_bar.update(&self.m, true, tx);
         }
     }
 
@@ -155,10 +157,11 @@ impl Music {
         let content = rune::memo("library-content", version, || {
             self.library_content(l, show_glow)
         });
-        library = library
-            .child(content)
-            .child(self.top(l))
-            .child(self.player(l, h));
+        library = library.child(content).child(self.top(l)).child(self.player(
+            l,
+            h,
+            cx.is_reduced_motion(),
+        ));
         if m.search.visible() {
             library = library.child(self.results(l))
         }

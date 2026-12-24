@@ -1,4 +1,4 @@
-//! mpv's IPC stream carries the authenticated URL privately, never in argv.
+//! mpv receives the local playback URL over IPC, never in argv.
 pub(crate) mod meter;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -26,6 +26,8 @@ pub enum Update {
     Loaded,
     Buffering(bool),
     CacheFill(u8),
+    /// Seekable time intervals, in seconds, for streams with no local length.
+    Buffered(Vec<(f64, f64)>),
     Ended,
     Error,
     Exited,
@@ -97,6 +99,19 @@ impl Decoder {
                     .filter(|d| d.is_finite() && *d > 0.)
                     .map(Update::Duration),
                 "pause" => data.as_bool().map(Update::Pause),
+                "demuxer-cache-state" => {
+                    let ranges = data["seekable-ranges"].as_array()?;
+                    Some(Update::Buffered(
+                        ranges
+                            .iter()
+                            .filter_map(|r| {
+                                let start = r["start"].as_f64()?.max(0.);
+                                let end = r["end"].as_f64()?;
+                                (start < end).then_some((start, end))
+                            })
+                            .collect(),
+                    ))
+                }
                 "cache-buffering-state" => data
                     .as_u64()
                     .filter(|value| *value <= 100)
@@ -179,6 +194,12 @@ impl Player {
             "--no-ytdl",
             "--network-timeout=120",
             "--audio-display=no",
+            // Audio-only playback. Avoid reading megabytes to discover
+            // streams before decoding the first packet of e.g. a WAV.
+            "--demuxer-lavf-probesize=65536",
+            // End an interrupted local response promptly. Keeping its socket
+            // alive hides a short read until the 120 second network timeout.
+            "--http-header-fields=Connection: close",
             "--gapless-audio=weak",
             "--prefetch-playlist=yes",
         ])
@@ -215,6 +236,7 @@ impl Player {
             "pause",
             "paused-for-cache",
             "cache-buffering-state",
+            "demuxer-cache-state",
             "seeking",
         ]
         .iter()
@@ -258,7 +280,13 @@ impl Player {
         if paused {
             self.pause(true)?
         }
-        let request = json!({"request_id":self.generation,"command":["loadfile",url,"replace",-1,{"start":start.to_string()}]});
+        // An explicit start=0 can cause an unnecessary seek after probing.
+        let command = if start > 0. {
+            json!(["loadfile",url,"replace",-1,{"start":start.to_string()}])
+        } else {
+            json!(["loadfile", url, "replace"])
+        };
+        let request = json!({"request_id":self.generation,"command":command});
         writeln!(self.pipe, "{request}").context("mpv disconnected")?;
         if !paused {
             self.pause(false)?

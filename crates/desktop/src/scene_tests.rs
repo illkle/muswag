@@ -1301,7 +1301,7 @@ fn playing_row_transitions_on_gpu() {
         ren.render_runtime_to_offscreen(dev, &gpu.queue, &target, rt);
         target.read(dev)
     };
-    let empty = capture(&mut rt, 24);
+    let empty = capture(&mut rt, 36);
     let [x, y, w, h] = rt.presented("playing-wave-0").unwrap().0;
     let pixel = |frame: &[u8], dx: f32, dy: f32| {
         let start = 4 * ((y + dy) as usize * WIDTH as usize + (x + dx) as usize);
@@ -1370,12 +1370,12 @@ fn playing_row_transitions_on_gpu() {
             tx,
         )
     });
-    let sweeping = capture(&mut rt, 9);
+    let instant = capture(&mut rt, 9);
     assert!(rt.state.m.playing && !rt.state.m.buffering);
-    assert!((strip(&sweeping, 0.2) - strip(&resumed, 0.2)).abs() < 5.);
-    assert!(strip(&sweeping, 0.8) < strip(&resumed, 0.8) - 8.);
-    let full = capture(&mut rt, 12);
-    assert!(strip(&full, 0.8) > strip(&sweeping, 0.8) + 8.);
+    assert!(rt.presented("seek-wait").is_none());
+    for x in [0.2, 0.8] {
+        assert!((strip(&instant, x) - strip(&resumed, x)).abs() < 5.);
+    }
 
     // Measure the bright spokes away from the centre, where both
     // groups can overlap as one fades and the next begins.
@@ -1475,4 +1475,199 @@ fn hearts_do_not_trigger_the_underlying_row_or_tile() {
     draw(&mut rt);
     assert!(rt.state.m.starred(Media::Album, "0"));
     assert_eq!(rt.state.m.view, View::Albums);
+}
+
+#[test]
+fn paused_seek_bar_follows_the_file_without_playback_ticks() -> anyhow::Result<()> {
+    use muswag_library::{Client, Credentials, audio::AudioCache};
+    use std::{io::Write, time::Duration};
+    let dir = tempfile::tempdir()?;
+    let cache = AudioCache::open(dir.path())?;
+    cache.resize(131072)?;
+    let server = tiny_http::Server::http("127.0.0.1:0").map_err(anyhow::Error::from_boxed)?;
+    let url = format!("http://{}", server.server_addr());
+    let client = Client::new(Credentials::new(&url, "fixture", "fixture")?)?;
+    let source = cache.source(&client, "track", true)?;
+    let mut origin = server
+        .recv_timeout(Duration::from_secs(5))?
+        .unwrap()
+        .into_writer();
+    write!(
+        origin,
+        "HTTP/1.1 200 OK\r\nContent-Length: 131072\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut rt = scene();
+    rt.update(|s, tx| {
+        s.m.now = s.m.item(0).cloned();
+        s.m.duration = 200.;
+        s.m.playing = false;
+        s.m.download = Some(source.progress());
+        s.seek_bar.update(&s.m, true, tx);
+    });
+    draw(&mut rt);
+    assert!(rt.presented("downloaded-0").is_none());
+    let frames = rt.state.m.rendered_frames();
+    for (bytes, fraction) in [(32768, 0.25), (98304, 1.)] {
+        origin.write_all(&vec![0; bytes])?;
+        origin.flush()?;
+        let start = std::time::Instant::now();
+        while source.progress().fraction() != Some(fraction) {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for _ in 0..10 {
+            rt.frame(0.016);
+        }
+        let width = rt.presented("seek").unwrap().0[2];
+        let downloaded = rt.presented("downloaded-0").unwrap().0[2];
+        assert!((downloaded - fraction * width).abs() < 1.);
+        assert!(rt.presented("seek-wait").is_none());
+        assert_eq!(rt.state.m.rendered_frames(), frames);
+    }
+    Ok(())
+}
+
+#[test]
+fn seek_bar_preserves_gaps_and_sweeps_only_during_real_waits() {
+    let mut rt = scene();
+    rt.update(|s, tx| {
+        let mut current = s.m.item(0).unwrap().clone();
+        current.artist_id = "current".into();
+        s.m.now = Some(current);
+        s.m.duration = 120.;
+        s.m.pos = 45.;
+        s.events(
+            vec![
+                Event::Player(Update::Pause(false)),
+                Event::Player(Update::Buffered(vec![(90., 130.), (15., 60.), (-1., 20.)])),
+                Event::Player(Update::Buffering(true)),
+            ],
+            tx,
+        )
+    });
+    draw(&mut rt);
+    let [x, _, w, _] = rt.presented("seek").unwrap().0;
+    for (i, start, end) in [(0, 0., 0.5), (1, 0.75, 1.)] {
+        let [left, _, width, _] = rt.presented(&format!("downloaded-{i}")).unwrap().0;
+        assert!((left - x - w * start).abs() < 1. && (width - w * (end - start)).abs() < 1.);
+    }
+    assert!(rt.presented("seek-wait").is_none());
+    rt.frame(0.1);
+    rt.update(|s, tx| s.events(vec![Event::Player(Update::Buffering(false))], tx));
+    for _ in 0..20 {
+        rt.frame(0.016);
+    }
+    assert!(rt.presented("seek-wait").is_none());
+    rt.update(|s, tx| s.events(vec![Event::Player(Update::Buffering(true))], tx));
+    for _ in 0..20 {
+        rt.frame(0.016);
+    }
+    assert!(rt.presented("artist-0-current").is_some());
+    assert!(rt.animating());
+    let frames = rt.state.m.rendered_frames();
+    let thumb = rt.presented("seek-thumb").unwrap().0;
+    let [left, top, width, height] = rt.presented("seek-wait").unwrap().0;
+    assert!((left - x).abs() < 1. && (width - w).abs() < 1. && height == 4.);
+    let mut previous = rt.presented("seek-sweep").unwrap().0[0];
+    let mut wraps = 0;
+    for _ in 0..94 {
+        rt.frame(1. / 60.);
+        let [pos, y, span, h] = rt.presented("seek-sweep").unwrap().0;
+        assert_eq!(rt.presented("seek-thumb").unwrap().0, thumb);
+        assert_eq!((y, h), (top, height));
+        if pos < previous {
+            // The highlight only wraps once it has reached the far edge.
+            assert!(previous > x + 0.97 * w && pos + span < x + 0.03 * w);
+            wraps += 1;
+        }
+        previous = pos;
+    }
+    assert_eq!(wraps, 1);
+    assert_eq!(rt.state.m.rendered_frames(), frames);
+
+    // Keep the drag target clear until the user lets go.
+    let y = top + height / 2.;
+    rt.pointer_down(x + w * 0.4, y);
+    rt.pointer_move(x + w * 0.7, y);
+    draw(&mut rt);
+    assert!(rt.presented("seek-wait").is_none());
+    let [pos, _, size, _] = rt.presented("seek-thumb").unwrap().0;
+    assert!((pos + size / 2. - (x + w * 0.7)).abs() < 1.);
+    rt.pointer_up(x + w * 0.7, y);
+    draw(&mut rt);
+    assert!(rt.presented("seek-wait").is_some());
+
+    rt.set_system_reduced_motion(true);
+    draw(&mut rt);
+    let still = rt.presented("seek-sweep").unwrap().0;
+    rt.frame(0.3);
+    assert_eq!(rt.presented("seek-sweep").unwrap().0, still);
+    assert!(!rt.animating());
+    rt.update(|s, tx| s.events(vec![Event::Player(Update::Buffering(false))], tx));
+    draw(&mut rt);
+    assert!(rt.presented("seek-wait").is_none());
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn seek_highlight_crosses_played_and_buffered_audio_without_leaving_the_rail() {
+    use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
+    let gpu = Gpu::headless();
+    let dev = &gpu.device;
+    let mut ren = Renderer::new(dev, OFFSCREEN_FORMAT);
+    let target = Offscreen::new(dev, WIDTH as u32, HEIGHT as u32);
+    let mut rt = scene();
+    rt.update(|s, tx| {
+        s.m.now = s.m.item(0).cloned();
+        s.m.duration = 120.;
+        s.m.pos = 45.;
+        s.events(
+            vec![
+                Event::Player(Update::Pause(false)),
+                Event::Player(Update::Buffered(vec![(0., 72.), (90., 120.)])),
+                Event::Player(Update::Buffering(true)),
+            ],
+            tx,
+        )
+    });
+    for _ in 0..20 {
+        rt.frame(1. / 60.);
+    }
+    let [x, y, w, h] = rt.presented("seek-wait").unwrap().0;
+    let mut capture = |rt: &mut Runtime<Music>, at: f32| {
+        for _ in 0..95 {
+            rt.frame(1. / 60.);
+            let [left, _, width, _] = rt.presented("seek-sweep").unwrap().0;
+            if (left + 0.64 * width - (x + at * w)).abs() < 0.01 * w {
+                ren.render_runtime_to_offscreen(dev, &gpu.queue, &target, rt);
+                return target.read(dev);
+            }
+        }
+        panic!("highlight never reached {at}");
+    };
+    for theme in [Theme::Dark, Theme::Light] {
+        rt.update(|s, _| s.m.prefs.theme = theme);
+        let start = capture(&mut rt, 0.2);
+        let middle = capture(&mut rt, 0.5);
+        let end = capture(&mut rt, 0.84);
+        let pixel = |frame: &[u8], x: f32, y: f32| {
+            frame[4 * ((y as usize) * (WIDTH as usize) + x as usize)]
+        };
+        let sample = |frame: &[u8], t: f32| pixel(frame, x + w * t, y + h / 2.);
+        assert!(sample(&start, 0.2).abs_diff(sample(&middle, 0.2)) > 15);
+        assert!(sample(&start, 0.5).abs_diff(sample(&middle, 0.5)) > 35);
+        assert!(sample(&start, 0.84).abs_diff(sample(&end, 0.84)) > 35);
+        assert!(sample(&start, 0.5).abs_diff(sample(&start, 0.68)) > 24);
+        assert!(sample(&start, 0.5).abs_diff(sample(&start, 0.84)) < 3);
+        // No animated marker above/below the four-pixel line or over the times.
+        for i in x as usize - 24..(x + w) as usize + 24 {
+            for j in y as usize - 6..(y + h) as usize + 6 {
+                let (i, j) = (i as f32, j as f32);
+                if !(x..x + w).contains(&i) || !(y..y + h).contains(&j) {
+                    assert_eq!(pixel(&start, i, j), pixel(&middle, i, j));
+                    assert_eq!(pixel(&start, i, j), pixel(&end, i, j));
+                }
+            }
+        }
+    }
 }

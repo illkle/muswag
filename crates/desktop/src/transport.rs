@@ -13,6 +13,33 @@ impl<I> Model<I> {
             .map(|n| f32::from(n) / 100.)
             .or_else(|| self.download.as_ref()?.fraction())
     }
+    /// mpv can provide time ranges even when the server omits the file
+    /// size or disk caching is off. Ranges may overlap or arrive unsorted.
+    pub fn buffered_ranges(&self) -> Vec<(f32, f32)> {
+        if self.duration <= 0. {
+            return vec![];
+        }
+        let fraction = |t: f64| (t / self.duration).clamp(0., 1.) as f32;
+        let mut ranges: Vec<_> = self
+            .buffered
+            .iter()
+            .map(|&(a, b)| (fraction(a), fraction(b)))
+            .filter(|(a, b)| a < b)
+            .collect();
+        ranges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged: Vec<(f32, f32)> = Vec::new();
+        for (start, end) in ranges {
+            if let Some(last) = merged.last_mut()
+                && last.1 >= start
+            {
+                last.1 = last.1.max(end);
+            } else {
+                merged.push((start, end));
+            }
+        }
+        merged
+    }
+
     pub fn set_meter_visible(&self, visible: bool) {
         self.send(Request::Meter(visible))
     }
@@ -57,6 +84,9 @@ impl<I> Model<I> {
         }
         if changed || !t.buffering || t.recovering {
             self.cache_fill = None;
+        }
+        if changed || t.recovering || t.download.is_none() && !t.playing {
+            self.buffered.clear();
         }
         self.download = t.download;
         if changed || self.duration <= 0. {
@@ -107,6 +137,7 @@ impl<I> Model<I> {
             }
             // mpv can send the first fill level just before paused-for-cache.
             Update::CacheFill(n) => self.cache_fill = (n < 100 || self.buffering).then_some(n),
+            Update::Buffered(ranges) => self.buffered = ranges,
             Update::Loaded => self.recovering = false,
             Update::Pause(p) => self.playing = !p && self.now.is_some(),
             _ => (),

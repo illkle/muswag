@@ -74,7 +74,10 @@ fn server() -> Result<()> {
     let mut mpv = player::Player::start("null", move |u| {
         let _ = send.send(u);
     })?;
-    mpv.load(&client.stream(&long.id)?, 1.)?;
+    let audio = audio::AudioCache::open(dir.path())?;
+    audio.resize(100_000_000)?;
+    let source = audio.source(&client, &long.id, true)?;
+    mpv.load(&source.url, 1.)?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
     let mut seek = false;
     loop {
@@ -95,6 +98,22 @@ fn server() -> Result<()> {
     }
     drop(mpv);
     if _fixture.is_some() {
+        let progress = source.progress();
+        while !progress.finished() {
+            anyhow::ensure!(
+                std::time::Instant::now() < deadline,
+                "audio did not finish caching"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(progress.fraction(), Some(1.));
+        assert!(
+            dir.path()
+                .join("audio")
+                .read_dir()?
+                .flatten()
+                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "media"))
+        );
         annotations(&mut db, &client, &data)?;
     }
     let song = &data.songs[0].id;

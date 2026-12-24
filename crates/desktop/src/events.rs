@@ -279,6 +279,7 @@ impl<I> Model<I> {
         self.now = None;
         self.pending_seek = None;
         self.download = None;
+        self.buffered.clear();
         self.cache_fill = None;
         self.duration = 0.;
         self.url = url;

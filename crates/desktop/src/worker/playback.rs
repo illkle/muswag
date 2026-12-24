@@ -78,6 +78,8 @@ impl State {
     }
 
     pub(super) fn transport(&mut self) -> Result<()> {
+        // Source refreshes and queue extensions also change the lookahead.
+        self.prefetch()?;
         if self
             .queue_keys
             .iter()
@@ -104,16 +106,6 @@ impl State {
         })));
         Ok(())
     }
-    fn stream(&self, id: &str, current: bool) -> Result<(String, Option<audio::Source>)> {
-        let client = self.client()?;
-        if let Some(cache) = &self.audio {
-            let source = cache.source(&client, id, current)?;
-            Ok((source.url.clone(), Some(source)))
-        } else {
-            Ok((client.stream(id)?, None))
-        }
-    }
-
     pub(super) fn sync_meter(&mut self) {
         let enabled = self.meter_visible
             && self.playing
@@ -134,25 +126,41 @@ impl State {
         self.emit(Event::Position(self.position, bands));
     }
 
-    pub(super) fn prefetch(&mut self) -> Result<()> {
+    fn prefetch(&mut self) -> Result<()> {
         if self.player.is_none() || self.queue.current.is_none() {
+            self.source = None;
+            self.preloads.clear();
+            self.prefetched = None;
             return Ok(());
         }
-        let next = self.queue.upcoming().first();
-        let key = next.map(|i| i.key);
-        if key != self.prefetched {
-            let (url, source) = if let Some(i) = next {
-                let (url, source) = self.stream(&i.id, false)?;
-                (Some(url), source)
-            } else {
-                (None, None)
-            };
-            if let Some(p) = &mut self.player {
-                p.prefetch(url.as_deref())?
-            }
-            self.next_source = source;
-            self.prefetched = key;
+        let upcoming = self.queue.upcoming();
+        let keys = std::array::from_fn(|i| upcoming.get(i).map(|item| item.key));
+        if self.prefetched == Some(keys) {
+            return Ok(());
         }
+        // Acquire the new window before releasing the old one. Promotion,
+        // reordering and repeated songs all retain their in-flight files.
+        let client = self.client()?;
+        let cache = self
+            .audio
+            .as_ref()
+            .context("Local audio server unavailable")?;
+        let current = self
+            .source
+            .as_ref()
+            .context("Missing current audio source")?;
+        let sources = upcoming
+            .iter()
+            .take(2)
+            .map(|item| cache.source(&client, &item.id, false))
+            .collect::<Result<Vec<_>>>()?;
+        cache.preload(current, &sources);
+        self.preloads = sources;
+        if keys[0] != self.prefetched.and_then(|k| k[0]) {
+            let url = self.preloads.first().map(|s| s.url.as_str());
+            self.player.as_mut().unwrap().prefetch(url)?;
+        }
+        self.prefetched = Some(keys);
         Ok(())
     }
     pub(super) fn restart_player(&mut self) -> Result<()> {
@@ -187,8 +195,6 @@ impl State {
         self.personal.clock.break_run();
         self.seek = Default::default();
         self.prefetched = None;
-        self.source = None;
-        self.next_source = None;
         if let Some(player) = &mut self.player {
             player.set_meter(false)?;
         }
@@ -199,8 +205,21 @@ impl State {
             self.buffering = false;
             return Ok(());
         };
-        let (url, source) = self.stream(&current.id, true)?;
-        self.source = source;
+        let client = self.client()?;
+        // Overlap the first network round trip with starting mpv.
+        if self.audio.is_none() {
+            self.audio =
+                Some(audio::AudioCache::streaming().context("Local audio server unavailable")?);
+        }
+        let source = self
+            .audio
+            .as_ref()
+            .unwrap()
+            .source(&client, &current.id, true)?;
+        let url = source.url.clone();
+        // Previous can put the old current recording back in the window.
+        // Keep its lease through prefetch so it can be reused there too.
+        let _previous = self.source.replace(source);
         if self.player.is_none() {
             self.session += 1;
             let tx = self.tx.clone();
@@ -234,8 +253,6 @@ impl State {
         if stream_error && let Some(source) = &self.source {
             source.invalidate();
         }
-        self.source = None;
-        self.next_source = None;
         self.player = None;
         self.session += 1;
         let failed_twice = self.attempt.retried;
@@ -276,7 +293,7 @@ impl State {
     pub(super) fn playback(&mut self, u: Update) -> Result<()> {
         if !matches!(
             u,
-            Update::Position(_) | Update::CacheFill(_) | Update::Duration(_)
+            Update::Position(_) | Update::CacheFill(_) | Update::Buffered(_) | Update::Duration(_)
         ) {
             self.personal.clock.break_run();
         }
@@ -292,6 +309,9 @@ impl State {
                 };
                 if success {
                     self.seek.confirmed = target;
+                    if let Some(source) = &self.source {
+                        source.seeking(true);
+                    }
                 } else if self.seek.pending.is_empty() {
                     self.seek.hold_paused = false;
                     self.set_position(self.seek.confirmed)?;
@@ -313,6 +333,9 @@ impl State {
                     && let Some(source) = &self.source
                 {
                     source.listen();
+                    if !self.buffering {
+                        source.playhead(pos, self.personal.clock.duration);
+                    }
                 }
                 self.emit_position();
                 if self.last_save.elapsed() > Duration::from_secs(3) {
@@ -321,7 +344,15 @@ impl State {
                 }
                 return Ok(());
             }
-            Update::CacheFill(_) => {
+            Update::Buffered(_)
+                if self
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| s.progress().fraction().is_some()) =>
+            {
+                return Ok(());
+            }
+            Update::CacheFill(_) | Update::Buffered(_) => {
                 self.emit(Event::Player(u));
                 return Ok(());
             }
@@ -333,12 +364,28 @@ impl State {
                     self.emit(Event::Unplayable(item.id.clone(), false));
                 }
             }
-            Update::Buffering(value) => self.buffering = value,
+            Update::Buffering(value) => {
+                self.buffering = value;
+                if let Some(source) = &self.source {
+                    if value {
+                        source.stalled();
+                    } else {
+                        source.seeking(false);
+                    }
+                }
+            }
+            Update::Ended
+                if self.source.as_ref().is_some_and(audio::Source::interrupted)
+                    && (self.personal.clock.duration <= 0.
+                        || self.position + 0.5 < self.personal.clock.duration) =>
+            {
+                return self.recover(true);
+            }
             Update::Ended => {
                 self.seek = Default::default();
                 if !self.queue.advance() {
                     self.source = None;
-                    self.next_source = None;
+                    self.preloads.clear();
                     self.player = None;
                     self.playing = false;
                     self.buffering = false;
@@ -353,8 +400,8 @@ impl State {
                 self.refresh_source(false)?;
                 self.position = 0.;
                 let next = self.queue.current.as_ref().map(|o| o.key);
-                if next.is_some() && next == self.prefetched.take() {
-                    self.source = self.next_source.take();
+                if next.is_some() && next == self.prefetched.take().and_then(|keys| keys[0]) {
+                    self.source = (!self.preloads.is_empty()).then(|| self.preloads.remove(0));
                     self.buffering = true;
                     self.sync_meter();
                     self.emit_position();
@@ -379,6 +426,9 @@ impl State {
         if let Some(p) = &mut self.player {
             self.personal.clock.break_run();
             p.seek(seconds)?;
+            if let Some(source) = &self.source {
+                source.playhead(seconds, self.personal.clock.duration);
+            }
             if self.seek.pending.is_empty() {
                 self.seek.confirmed = self.position;
             }
@@ -554,6 +604,8 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    mod streaming;
+
     use super::super::tests::state;
     use super::*;
 
