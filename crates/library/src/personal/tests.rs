@@ -9,6 +9,64 @@ fn snapshot(rows: Value) -> Result<Update> {
 }
 
 #[test]
+fn favorite_dates_sort_effective_stars_by_instant_and_keep_unknown_dates_last() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Library::open(dir.path(), None)?;
+    let stars = snapshot(serde_json::json!({"song":[
+        {"id":"a", "title":"First", "starred":"2024-07-26T01:00:00+02:00"},
+        {"id":"b", "title":"Zoë", "starred":"2024-07-25T23:00:00.010Z"},
+        {"id":"c", "title":"Other", "starred":"2024-07-25T23:00:00.010Z"},
+        {"id":"d", "title":"Undated"},
+        {"id":"e", "title":"Last", "starred":"2024-07-29"},
+        {"id":"f", "title":"Partial date", "starred":"2024"}
+    ]}))?;
+    db.apply_personal(&Resource::Favorites, stars, 1)?;
+    let sorted = |descending| {
+        db.favorite_index(
+            FavoriteOrder::SongsByDate { descending },
+            db.filtered_revision()?,
+        )
+    };
+    let newest = sorted(true)?;
+    assert_eq!(newest.ids(), ["e", "b", "c", "a", "d", "f"]);
+    assert_eq!(newest.position("zoe"), 1);
+    assert_eq!(newest.position("missing"), newest.ids().len());
+    assert_eq!(sorted(false)?.ids(), ["a", "b", "c", "e", "d", "f"]);
+    let records = db.favorite_records(Media::Song, newest.ids())?;
+    assert_eq!(records[0].1.as_deref(), Some("2024-07-29"));
+    assert!(records[4..].iter().all(|(_, date)| date.is_none()));
+    db.want_star(Media::Song, "b", false)?;
+    db.want_star(Media::Song, "pending", true)?;
+    assert!(!newest.matches(
+        FavoriteOrder::SongsByDate { descending: true },
+        db.filtered_revision()?
+    ));
+    assert_eq!(sorted(true)?.ids(), ["pending", "e", "c", "a", "d", "f"]);
+    Ok(())
+}
+
+#[test]
+fn oldest_favorite_edit_only_counts_outstanding_revisions() -> Result<()> {
+    use std::time::{Duration, UNIX_EPOCH};
+    let dir = tempfile::tempdir()?;
+    let db = Library::open(dir.path(), None)?;
+    db.want_star(Media::Song, "a", true)?;
+    db.db.execute(
+        "UPDATE favorite_edits SET changed='2025-01-01T00:00:00.250Z'",
+        [],
+    )?;
+    db.want_star(Media::Album, "b", true)?;
+    let first = UNIX_EPOCH + Duration::from_millis(1_735_689_600_250);
+    assert_eq!(db.personal_pending(None)?.oldest_edit, Some(first));
+    db.want_star(Media::Song, "a", false)?;
+    assert!(db.personal_pending(None)?.oldest_edit.unwrap() > first);
+    db.want_star(Media::Album, "b", false)?;
+    db.reconcile_stars()?;
+    assert!(db.personal_pending(None)?.oldest_edit.is_none());
+    Ok(())
+}
+
+#[test]
 fn delayed_album_cannot_undo_a_new_scan_or_resurrect_a_deletion() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut db = Library::open(dir.path(), None)?;
@@ -467,6 +525,21 @@ fn large_favorite_pages() -> Result<()> {
         assert_eq!(db.queued_source(key, 49_900..50_000)?.len(), 100);
     }
     eprintln!("reuse and page 100 IDs, mean {:?}", start.elapsed() / 100);
+    for descending in [true, false] {
+        let start = Instant::now();
+        let index = db.favorite_index(
+            FavoriteOrder::SongsByDate { descending },
+            db.filtered_revision()?,
+        )?;
+        assert_eq!(index.ids().len(), 50_000);
+        let last = db.favorite_records(Media::Song, &index.ids()[49_900..])?;
+        assert_eq!(last[99].0.id, "49999");
+        assert_eq!(last[99].1.as_deref(), Some("2026-01-01"));
+        eprintln!(
+            "50k sort by favorite date and read last page {:?}",
+            start.elapsed()
+        );
+    }
     for offset in [0, 25_000, 49_900] {
         let start = Instant::now();
         for _ in 0..20 {
@@ -720,7 +793,7 @@ fn filtered_favorites_include_remote_records_and_reorder_after_a_rename() -> Res
     assert_eq!(first.ids(), ["t", "s"]);
     assert_eq!(first.position("zoe"), 1);
     assert_eq!(
-        db.favorite_records(Media::Song, first.ids())?[1].title,
+        db.favorite_records(Media::Song, first.ids())?[1].0.title,
         "Zoë"
     );
     assert_eq!(

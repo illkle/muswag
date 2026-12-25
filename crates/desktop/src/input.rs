@@ -5,6 +5,7 @@ impl Music {
         use muswag_library::player::Update;
         tx.instant();
         let old = self.m.dialog;
+        let oldest_edit = self.oldest_edit();
         let previous_shuffle = self.m.shuffle;
         let had_source = self.m.queue_keys.len() > self.m.manual_len;
         let previous_track = self.m.now.as_ref().map(|item| item.key);
@@ -45,6 +46,9 @@ impl Music {
                 self.palettes.get_mut().invalidate(key);
             }
             self.m.update(event, make);
+        }
+        if self.oldest_edit() != oldest_edit {
+            self.update_pending_badge(tx);
         }
         if self.m.settings.is_none() {
             self.settings_menu = None;

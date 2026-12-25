@@ -327,14 +327,7 @@ fn selected_rows_use_the_order_captured_before_the_worker_runs() -> Result<()> {
     };
     assert_eq!(
         state
-            .selected_groups(
-                &View::Songs {
-                    order,
-                    favorites: false
-                },
-                ranges,
-                AlbumOrder::Year
-            )?
+            .selected_groups(&View::Songs(SongList::All(order)), ranges, AlbumOrder::Year)?
             .1,
         ["c", "a"]
     );
@@ -403,10 +396,7 @@ fn visible_favorites_are_captured_before_the_worker_or_dialog_can_reorder_them()
     let (worker, requests) = test_worker();
     let mut model = Model::<()>::with_worker(worker);
     model.online = true;
-    model.view = View::Songs {
-        order: SongOrder::default(),
-        favorites: true,
-    };
+    model.view = View::Songs(SongList::Favorites(SongOrder::default()));
     model.set_page(0, state.page(&model.view, 0)?);
     let clicked = model.item(0).unwrap().id.clone();
     model.act(Action::Select(0, false, false));
@@ -450,10 +440,7 @@ fn unloaded_ranges_reject_a_changed_list_without_partial_additions() -> Result<(
     };
     writer.replace(&snapshot)?;
     for v in [
-        View::Songs {
-            order: SongOrder::default(),
-            favorites: true,
-        },
+        View::Songs(SongList::Favorites(SongOrder::default())),
         View::songs(),
     ] {
         let (worker, requests) = test_worker();
@@ -480,7 +467,7 @@ fn unloaded_ranges_reject_a_changed_list_without_partial_additions() -> Result<(
 #[test]
 fn filters_keep_catalog_order_across_pages_sort_changes_and_ranges() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let (mut state, _) = state(dir.path())?;
+    let (mut state, events) = state(dir.path())?;
     let rows = (0..180)
         .map(|i| Record {
             id: format!("{i:03}"),
@@ -545,14 +532,36 @@ fn filters_keep_catalog_order_across_pages_sort_changes_and_ranges() -> Result<(
             );
             check(
                 &mut state,
-                View::Songs {
-                    order,
-                    favorites: true,
-                },
+                View::Songs(SongList::Favorites(order)),
                 all.into_iter().filter(favorite).collect(),
             )?;
         }
     }
+    // Local stars all use UTC timestamps. The database's favorite range
+    // provides the expected newest-first sequence, including ties.
+    let list = SongList::ByDateAdded { descending: true };
+    let view = View::Songs(list);
+    let latest = state.db.favorite_range(Media::Song, 0..180)?;
+    let page = state.page(&view, 0)?;
+    assert!(page.rows.iter().all(|row| row.date_added.len() == 10));
+    let first_echo = page
+        .rows
+        .iter()
+        .position(|r| r.title.starts_with("Écho"))
+        .unwrap();
+    state.handle(Request::Find(7, list, "echo".into()))?;
+    assert!(matches!(events.try_recv(), Ok(Event::Jump(7, i)) if i == first_echo));
+    check(&mut state, view.clone(), latest.clone())?;
+    state.start_source(
+        view,
+        PlayFrom::Row {
+            index: PAGE - 1,
+            id: latest[PAGE - 1].clone(),
+        },
+    )?;
+    assert_eq!(state.queue.current.as_ref().unwrap().id, latest[PAGE - 1]);
+    assert_eq!(state.queue.upcoming()[0].id, latest[PAGE]);
+
     for order in [
         AlbumOrder::Artist,
         AlbumOrder::ArtistDesc,

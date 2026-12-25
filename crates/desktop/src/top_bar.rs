@@ -140,7 +140,8 @@ impl Music {
         // Keep only the thumb moving. Replacing a filtered virtual list and
         // resizing the window should never animate all of the library rows.
         let previous = self.filter_width.get();
-        if reduced_motion || (previous != all && previous != favorites) {
+        let same_section = self.filter_kind.replace(Some(kind)) == Some(kind);
+        if !same_section || reduced_motion || (previous != all && previous != favorites) {
             self.filter_offset.snap(offset);
             self.filter_width.snap(width);
         } else {
@@ -253,11 +254,13 @@ impl Music {
         let mut leading = line().w(side);
         if let Some((kind, on)) = m.view.library_filter() {
             leading = leading.child(self.favorites_filter(kind, on, side, reduced_motion));
+        } else {
+            self.filter_kind.set(None);
         }
         let trailing = line().w(side).justify_end();
         let trailing = match m.view {
             View::Albums { .. } => trailing.child(self.album_order(side < 166.)),
-            View::Songs { .. } => trailing.child(self.shuffle_button(side < 122.)),
+            View::Songs(_) => trailing.child(self.shuffle_button(side < 122.)),
             _ => trailing,
         };
         line()
@@ -267,7 +270,22 @@ impl Music {
             .px(l.gutter)
             .window_drag()
             .wheel_passes_below()
-            .fill(rgb(BG))
+            // Hold the shade behind the floating controls, then fade it to
+            // zero before the first row. Keep the covers visible on scroll.
+            .child(
+                el().absolute(0., 0.)
+                    .size(l.main, TOP + CONTENT_INSET)
+                    .linear_gradient(
+                        std::f32::consts::PI,
+                        [
+                            (0., rgb(BG)),
+                            (0.34, rgb(BG).alpha(0.96)),
+                            (0.64, rgb(BG).alpha(0.78)),
+                            (0.82, rgb(BG).alpha(0.38)),
+                            (1., rgb(BG).alpha(0.)),
+                        ],
+                    ),
+            )
             .child(leading)
             .child(self.search_field(l.search))
             .child(trailing)
@@ -288,7 +306,14 @@ impl Music {
                 .px(9.)
                 .gap(11.)
                 .child(self.art(item, 38.))
-                .child(info(item, false).grow(1.).shrink());
+                .child(
+                    col()
+                        .min_w(0.)
+                        .grow(1.)
+                        .shrink()
+                        .child(row_title(&item.title, false))
+                        .child(label(&item.artist, 13., DIM)),
+                );
             list = list.child(if selected {
                 hit.fill(rgb(SELECT))
                     .child(self.icon(CaretRightFill, NAV_INK))

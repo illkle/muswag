@@ -111,7 +111,7 @@ impl<I> Model<I> {
         let mut ids = Vec::new();
         for &i in &self.selected.rows {
             let start = match self.view {
-                View::Songs { .. } | View::Albums { .. } => i / PAGE * PAGE,
+                View::Songs(_) | View::Albums { .. } => i / PAGE * PAGE,
                 _ => 0,
             };
             let Some(row) = self.pages.get(&start).and_then(|page| page.get(i - start)) else {

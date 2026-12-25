@@ -69,10 +69,8 @@ impl State {
             PlayFrom::Row { index, id } => (Some(*index), Some(id.as_str()), self.queue.shuffled),
         };
         let (source, index) = match &view {
-            View::Songs {
-                favorites: true, ..
-            } => (SourceRef::Favorites, index),
-            View::Songs { order: sort, .. } => (SourceRef::Songs(*sort), index),
+            View::Songs(SongList::All(sort)) => (SourceRef::Songs(*sort), index),
+            View::Songs(_) => (SourceRef::Favorites, index),
             View::Playlist { id, .. } => {
                 // The header starts at the first playable entry in the snapshot.
                 // A row activation, including row 0, must honor the clicked ID.
@@ -109,20 +107,15 @@ impl State {
                 return Ok(());
             }
         };
-        let snapshot = if let View::Songs {
-            order,
-            favorites: true,
-        } = view
-        {
-            // Freeze precisely the order shown by the filter. Existing saved
-            // queues keep their source kind and their original snapshot.
-            let index = self
-                .personal
-                .filtered(&self.db, FavoriteOrder::Songs(order))?;
-            self.db.snapshot_ids(index.ids())?
-        } else {
-            self.snapshot(&source)?
-        };
+        let snapshot =
+            if let Some((Media::Song, order)) = view.favorite_order(self.prefs.album_order) {
+                // Freeze precisely the order shown by the filter. Existing saved
+                // queues keep their source kind and their original snapshot.
+                let index = self.personal.filtered(&self.db, order)?;
+                self.db.snapshot_ids(index.ids())?
+            } else {
+                self.snapshot(&source)?
+            };
         let index = if let (Some(id), Some(i)) = (expected, index) {
             if self
                 .db
@@ -634,10 +627,7 @@ mod tests {
                 field: SongField::Title,
                 descending: true,
             };
-            let view = View::Songs {
-                order,
-                favorites: true,
-            };
+            let view = View::Songs(SongList::Favorites(order));
             let sorted = s.db.song_ids(order, std::iter::once(0..180).collect())?;
             assert_ne!(sorted, s.db.favorite_range(Media::Song, 0..180)?);
             let mut original = sorted.clone();
@@ -710,10 +700,7 @@ mod tests {
         for i in 0..250 {
             s.db.want_star(Media::Song, &format!("{i:03}"), true)?;
         }
-        let view = View::Songs {
-            order: SongOrder::default(),
-            favorites: true,
-        };
+        let view = View::Songs(SongList::Favorites(SongOrder::default()));
         let id = s.db.favorite_range(Media::Song, 75..76)?.remove(0);
         let index = 75;
         s.db.want_star(Media::Song, "newer", true)?;

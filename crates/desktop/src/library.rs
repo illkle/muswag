@@ -81,9 +81,7 @@ impl Music {
         }
         let favorites = |title| (Heart, title, "Use the heart to save your favorites here.");
         let (icon, title, caption) = match m.view {
-            View::Songs {
-                favorites: true, ..
-            } => favorites("No favorite songs yet"),
+            View::Songs(list) if list.favorites() => favorites("No favorite songs yet"),
             View::Albums { favorites: true } => favorites("No favorite albums yet"),
             View::Artists { favorites: true } => favorites("No favorite artists yet"),
             View::Playlist { .. } => (
@@ -100,7 +98,7 @@ impl Music {
                 "No listening history",
                 "Albums you play will appear here.",
             ),
-            View::Albums { .. } | View::Songs { .. } | View::Artists { .. } => (
+            View::Albums { .. } | View::Songs(_) | View::Artists { .. } => (
                 MusicNotes,
                 "Your library is empty",
                 "Sync your server to check for new music.",
@@ -131,7 +129,7 @@ impl Music {
         if !m.view.favorites()
             && matches!(
                 m.view,
-                View::Songs { .. } | View::Albums { .. } | View::Artists { .. }
+                View::Songs(_) | View::Albums { .. } | View::Artists { .. }
             )
         {
             state = state
@@ -153,17 +151,8 @@ impl Music {
         if m.total == 0 && !matches!(m.view, View::Playlist { .. }) {
             return bar;
         }
-        let sort = |field: SongField| {
-            let (key, name) = match field {
-                SongField::Title => ("title", "Title"),
-                SongField::Artist => ("artist", "Artist"),
-                SongField::Album => ("album", "Album"),
-            };
-            if !matches!(m.view, View::Songs { .. }) {
-                return weight(name, 12., DIM, 520.);
-            }
-            let arrow = m.sort_icon(field);
-            let mut cell = click(key, A::Sort(field)).h(28.).gap(3.).child(weight(
+        let sortable = |key: &'static str, name: &'static str, action: A, arrow: Option<Icon>| {
+            let mut cell = click(key, action).label(name).h(28.).gap(3.).child(weight(
                 name,
                 12.,
                 if arrow.is_some() { INK } else { DIM },
@@ -174,11 +163,55 @@ impl Music {
             }
             cell
         };
+        let sort = |field: SongField| {
+            let (key, name) = match field {
+                SongField::Title => ("title", "Title"),
+                SongField::Artist => ("artist", "Artist"),
+                SongField::Album => ("album", "Album"),
+            };
+            if !matches!(m.view, View::Songs(_)) {
+                return weight(name, 12., DIM, 520.);
+            }
+            sortable(key, name, A::Sort(field), m.sort_icon(field))
+        };
+        let date = || {
+            let arrow = match m.view {
+                View::Songs(SongList::ByDateAdded { descending }) => {
+                    Some(if descending { CaretDown } else { CaretUp })
+                }
+                _ => None,
+            };
+            sortable(
+                "date-added",
+                if l.short_date() {
+                    "Added"
+                } else {
+                    "Date added"
+                },
+                A::SortByDateAdded,
+                arrow,
+            )
+            .label("Date added")
+            .help(if arrow == Some(CaretDown) {
+                "Sort by date added to Favorites · oldest first"
+            } else {
+                "Sort by date added to Favorites · newest first"
+            })
+        };
         let mut headers = line()
             .gap(12.)
-            .px(8.)
-            .h(COLUMNS - 6.)
-            .child(line().w(32.).center().child(figure("#", DIM)));
+            .pl(8.)
+            .pr(8. + l.plays_inset())
+            .h(COLUMNS - 6.);
+        if !l.short_date() || l.list >= 380. {
+            headers = headers.child(
+                line()
+                    .key("number-column")
+                    .w(32.)
+                    .center()
+                    .child(figure("#", DIM)),
+            );
+        }
         let detail = matches!(m.view, View::Album { .. });
         if detail {
             headers = headers.child(weight("Title", 12., DIM, 520.).w(l.title));
@@ -190,8 +223,14 @@ impl Music {
                 );
             }
         } else {
-            let mut title = line().w(l.title).gap(6.).child(sort(SongField::Title));
-            if matches!(m.view, View::Songs { .. }) {
+            let title = if l.short_date() {
+                line().grow(1.)
+            } else {
+                headers = headers.child(el().key("cover-column").w(40.));
+                line().w(l.title)
+            };
+            let mut title = title.gap(6.).child(sort(SongField::Title));
+            if matches!(m.view, View::Songs(_)) {
                 title = title
                     .child(label("/", 12., QUIET))
                     .child(sort(SongField::Artist));
@@ -201,9 +240,17 @@ impl Music {
                         .child(sort(SongField::Album))
                 }
             }
-            headers = headers.child(el().w(40.)).child(title);
+            headers = headers.child(title.key("title-column"));
             if l.album > 0. {
-                headers = headers.child(line().w(l.album).child(sort(SongField::Album)));
+                headers = headers.child(
+                    line()
+                        .key("album-column")
+                        .w(l.album)
+                        .child(sort(SongField::Album)),
+                );
+            }
+            if l.date_added > 0. {
+                headers = headers.child(line().key("date-column").w(l.date_added).child(date()));
             }
         }
         headers = headers
@@ -220,6 +267,25 @@ impl Music {
         .child(popovers::divider())
         .pb(5.)
     }
+
+    fn media_row(height: f32) -> El {
+        line()
+            .hover_group()
+            .h(height)
+            .px(6.)
+            .gap(12.)
+            .radius(8.)
+            .hover_fill(rgb(HOVER))
+    }
+
+    fn media_info(&self, it: &Item, size: f32, playing: bool) -> El {
+        line()
+            .gap(12.)
+            .min_w(0.)
+            .child(self.art(it, size).key("track-art"))
+            .child(track_info(it, playing).key("track-info").grow(1.).shrink())
+    }
+
     pub(super) fn track(&self, i: usize, l: Layout, use_shader: bool) -> El {
         let outer = col().key(format!("row-{i}")).w_full().h(ROW).padding(2.);
         let Some(it) = self.m.item(i) else {
@@ -234,13 +300,20 @@ impl Music {
         } else {
             i + 1
         };
-        let mut song = line()
-            .hover_group()
+        // Keep hover active beneath selection. Removing the hover fill while
+        // Rune animates a keyboard selection starts the row again at BG.
+        let mut song = Self::media_row(ROW - 4.)
             .w_full()
-            .h(ROW - 4.)
-            .px(6.)
-            .gap(12.)
-            .radius(8.);
+            .pr(6. + l.plays_inset())
+            .child(
+                el().key("track-selection")
+                    .absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .radius(8.)
+                    .fill(rgb(SELECT))
+                    .opacity(if selected { 1. } else { 0. }),
+            );
         if !selected && self.m.selected.cursor == Some(i) {
             song = song.border(1., rgb(QUIET));
         }
@@ -309,12 +382,22 @@ impl Music {
                 song = song.child(credits.w(l.album));
             }
         } else {
-            song = song
-                .child(self.art(it, 40.).key("track-art"))
-                .child(track_info(it, playing).key("track-info").w(l.title));
+            song = song.child(self.media_info(it, 40., playing).w(40. + 12. + l.title));
             if l.album > 0. {
                 let album = link(&it.album, &it.album_id, false, 14., row_metadata(playing));
                 song = song.child(line().key("track-album").w(l.album).child(album));
+            }
+            if l.date_added > 0. {
+                let compact = l.short_date();
+                song = song.child(
+                    label(
+                        it.favorite_date(compact),
+                        if compact { 12. } else { 13. },
+                        row_metadata(playing),
+                    )
+                    .key("favorite-date")
+                    .w(l.date_added),
+                );
             }
         }
         song = song
@@ -335,21 +418,20 @@ impl Music {
                 .key("play-count"),
             );
         }
+        if selected {
+            song = song.child(
+                el().absolute(0., 12.)
+                    .size(3., ROW - 28.)
+                    .radius(1.5)
+                    .fill(rgb(INK)),
+            );
+        }
         let outer = outer
             .label(format!("{} by {}", it.title, it.artist))
             .role("option")
             .a11y_selected(selected)
             .data(DropTarget::Row(i))
-            .child(if selected {
-                song.fill(rgb(SELECT)).child(
-                    el().absolute(0., 12.)
-                        .size(3., ROW - 28.)
-                        .radius(1.5)
-                        .fill(rgb(INK)),
-                )
-            } else {
-                song.hover_fill(rgb(HOVER))
-            });
+            .child(song);
         self.draggable(outer, Source::Rows(i))
     }
 }

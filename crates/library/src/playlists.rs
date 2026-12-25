@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::SystemTime;
 
 /// A server error response is distinct from losing a connection during a
 /// mutation. Only a definite refusal permits a new create without inspection.
@@ -105,6 +106,10 @@ struct Attempt {
 pub struct Outbox {
     #[serde(flatten)]
     pub change: Change,
+    /// Time of the first unacknowledged edit. Retries and re-keying a new
+    /// playlist must not restart the notification delay.
+    #[serde(default = "SystemTime::now")]
+    pub queued_at: SystemTime,
     #[serde(default)]
     ops: Vec<Operation>,
     #[serde(default)]
@@ -158,6 +163,7 @@ impl Outbox {
     fn new(change: Change) -> Self {
         Self {
             change,
+            queued_at: SystemTime::now(),
             ops: vec![],
             attempt: None,
             issue: None,
@@ -526,6 +532,30 @@ mod tests {
     }
 
     #[test]
+    fn older_edits_get_a_single_reminder_deadline_without_reordering_the_queue() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Library::open(dir.path(), None)?;
+        db.stage(&edit(Some(playlist("a")), Some(playlist("ab"))))?;
+        let mut next = playlist("cd");
+        next.id = "q".into();
+        db.enqueue_edit(edit(None, Some(next)), None)?;
+        let changes = db.pending()?;
+        let known = db.outbox("q")?.unwrap().queued_at;
+        drop(db);
+
+        let opened = SystemTime::now();
+        let db = Library::open(dir.path(), None)?;
+        let assigned = db.outbox("p")?.unwrap().queued_at;
+        assert!(assigned >= opened);
+        drop(db);
+        let db = Library::open(dir.path(), None)?;
+        assert_eq!(db.pending()?, changes);
+        assert_eq!(db.outbox("p")?.unwrap().queued_at, assigned);
+        assert_eq!(db.outbox("q")?.unwrap().queued_at, known);
+        Ok(())
+    }
+
+    #[test]
     fn newer_edits_survive_an_interrupted_write_refresh_and_restart() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut db = Library::open(dir.path(), None)?;
@@ -537,6 +567,7 @@ mod tests {
             Some(Operation::Insert(2, vec!["a".into()])),
         )?;
         let mut draft = db.outbox("p")?.unwrap();
+        let queued_at = draft.queued_at;
         assert!(matches!(draft.plan(listing(&[base]))?, Plan::Write(_)));
         db.save_outbox("p", &draft)?;
         db.enqueue_edit(
@@ -549,6 +580,7 @@ mod tests {
         let mut db = Library::open(dir.path(), None)?;
         assert_eq!(db.playlists()?, std::slice::from_ref(&second));
         let mut draft = db.outbox("p")?.unwrap();
+        assert_eq!(draft.queued_at, queued_at);
         let Plan::Write(write) = draft.plan(listing(std::slice::from_ref(&first)))? else {
             panic!()
         };

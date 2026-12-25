@@ -87,7 +87,7 @@ impl State {
     pub(super) fn row_revision(&self, view: &View) -> Result<i64> {
         match view {
             _ if view.favorites() => self.db.filtered_revision(),
-            View::Songs { .. } | View::Albums { .. } => self.db.load("catalog_revision"),
+            View::Songs(_) | View::Albums { .. } => self.db.load("catalog_revision"),
             _ => Ok(0),
         }
     }
@@ -223,7 +223,7 @@ impl State {
                 }
                 (Media::Album, ids)
             }
-            View::Songs { order: sort, .. } => (Media::Song, self.db.song_ids(*sort, ranges)?),
+            View::Songs(SongList::All(sort)) => (Media::Song, self.db.song_ids(*sort, ranges)?),
             _ => bail!("The list changed. Select the rows again"),
         };
         ensure!(

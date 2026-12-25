@@ -16,7 +16,7 @@ mod transport;
 mod worker;
 
 pub use actions::Action;
-pub use browsing::View;
+pub use browsing::{SongList, View};
 pub use dialogs::{Dialog, Form};
 pub use icons::*;
 pub use image::RgbaImage;
@@ -121,6 +121,7 @@ pub struct Model<I> {
     worker: Worker,
     pub view: View,
     song_order: SongOrder,
+    favorite_date_descending: Option<bool>,
     pub search: Search,
     pub total: usize,
     pub back: Vec<View>,
@@ -141,6 +142,7 @@ pub struct Model<I> {
     pub form: Form,
     pub entries: Arc<[Playlist]>,
     pub pending_changes: Vec<Change>,
+    pub oldest_playlist_edit: Option<std::time::SystemTime>,
     pub personal_pending: muswag_library::personal::Pending,
     pub playlist_issues: HashMap<String, String>,
     pub logging_out: bool,
@@ -242,6 +244,7 @@ impl<I> Model<I> {
             failures: Default::default(),
             search: Search::default(),
             song_order: SongOrder::default(),
+            favorite_date_descending: None,
             view: if std::env::var("MUSWAG_VIEW").as_deref() == Ok("albums") {
                 View::Albums { favorites: false }
             } else {
@@ -266,6 +269,7 @@ impl<I> Model<I> {
             form: Form::default(),
             entries: Arc::default(),
             pending_changes: vec![],
+            oldest_playlist_edit: None,
             personal_pending: Default::default(),
             playlist_issues: Default::default(),
             logging_out: false,

@@ -306,7 +306,7 @@ impl Music {
             }
             item = item
                 .child(self.art(it, 40.).key(format!("queue-cover-{}", it.key)))
-                .child(info(it, section == 0).grow(1.).shrink());
+                .child(track_info(it, section == 0).grow(1.).shrink());
             if section != 0 {
                 item = item.hover_group().data(DropTarget::Queued(it.key)).child(
                     line()

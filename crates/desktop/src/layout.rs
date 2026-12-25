@@ -20,6 +20,10 @@ pub const QUEUE: f32 = 288.;
 pub const NAV: f32 = 208.;
 pub const TOP: f32 = 60.;
 pub const PLAYER: f32 = 98.;
+pub const CONTENT_INSET: f32 = 8.;
+// The number is centered in a 32pt play target. Align the last digit of
+// the play count to the mirrored edge of a one-digit track number.
+pub const PLAYS_INSET: f32 = 12.;
 pub const TILE_CAPTION: f32 = 56.;
 pub const COLUMNS: f32 = 42.;
 pub const INDEX_WIDTH: f32 = 216.;
@@ -36,6 +40,7 @@ pub struct Layout {
     pub tile: f32,
     pub title: f32,
     pub album: f32,
+    pub date_added: f32,
     pub search: f32,
     pub search_x: f32,
     pub player_inset: f32,
@@ -46,14 +51,14 @@ impl Layout {
         let main = width - NAV - if queue { QUEUE } else { 0. };
         let gutter = if main < 560. { 16. } else { 28. };
         // Both cover tiles and rows have an 8pt inset inside the hit area.
-        let list = (main - 2. * (gutter - 8.)).max(1.);
+        let list = (main - 2. * (gutter - CONTENT_INSET)).max(1.);
         let cols = ((list / 180.) as usize).max(1);
         let tile = list / cols as f32;
         // Two margins, number, heart and time, including their 12pt gaps.
         // On narrow layouts put the credits below the title and drop the album link.
         let mut available = list - 16. - (32. + 28. + 48.) - 3. * 12.;
         if list >= 500. {
-            available -= 44. + 12.;
+            available -= 44. + 12. + PLAYS_INSET;
         }
         if !detail {
             available -= 40. + 12.;
@@ -78,6 +83,7 @@ impl Layout {
             tile,
             title,
             album,
+            date_added: 0.,
             player_inset: ((main - 1100.) / 2.).max(gutter),
             search,
             search_x: (main - search) / 2.,
@@ -88,8 +94,16 @@ impl Layout {
         (self.cols, self.tile + TILE_CAPTION)
     }
 
+    pub fn short_date(self) -> bool {
+        self.date_added > 0. && self.album == 0.
+    }
+
     pub fn show_plays(self) -> bool {
         self.list >= 500.
+    }
+
+    pub fn plays_inset(self) -> f32 {
+        if self.show_plays() { PLAYS_INSET } else { 0. }
     }
 
     pub fn index_width(self) -> f32 {
@@ -106,7 +120,7 @@ impl Layout {
     }
 
     pub fn hero_height(self) -> f32 {
-        self.hero_size().max(144.) + 40.
+        self.hero_size().max(144.) + CONTENT_INSET + 20.
     }
 }
 
@@ -121,6 +135,23 @@ impl<I> Model<I> {
         if matches!(self.view, View::Album { .. }) && !self.show_credits && layout.album > 0. {
             layout.title += layout.album + 12.;
             layout.album = 0.;
+        }
+        if matches!(self.view, View::Songs(list) if list.favorites()) {
+            if layout.list >= 620. {
+                layout.date_added = 108.;
+                let reserved = layout.date_added + 12.;
+                layout.title -= reserved * 0.55;
+                layout.album -= reserved * 0.45;
+            } else {
+                // In a narrow table keep the date and group the album sort
+                // with Title and Artist, as on compact Songs.
+                layout.date_added = 62.;
+                if layout.album > 0. {
+                    layout.title += layout.album + 12.;
+                    layout.album = 0.;
+                }
+                layout.title -= layout.date_added + 12.;
+            }
         }
         if self.view.tile_grid() {
             let width = [130., 170., 240., 300.][self.prefs.tile_size.min(3)];

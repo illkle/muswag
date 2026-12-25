@@ -1,13 +1,14 @@
-//! Favorites are a filter over the catalog order. Keep just the ordered IDs
-//! and song lookup keys for one sort per list, even for a very large library.
+//! Keep just the ordered favorite IDs and song lookup keys for one sort per list,
+//! even for a very large library.
 use super::{Library, Media, Record, Result};
-use crate::{AlbumOrder, SongOrder, songs::sort_key};
+use crate::{AlbumOrder, SongField, SongOrder, songs::sort_key};
 use std::cmp::Ordering;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FavoriteOrder {
     Albums(AlbumOrder),
     Songs(SongOrder),
+    SongsByDate { descending: bool },
 }
 
 pub struct FavoriteIndex {
@@ -24,6 +25,14 @@ impl FavoriteIndex {
 
     pub fn position(&self, prefix: &str) -> usize {
         let mut key = sort_key(prefix);
+        if matches!(self.order, FavoriteOrder::SongsByDate { .. }) {
+            // In chronological order the matching titles need not be adjacent.
+            return self
+                .keys
+                .iter()
+                .position(|k| k.starts_with(&key))
+                .unwrap_or(self.ids.len());
+        }
         if matches!(self.order, FavoriteOrder::Songs(song) if song.descending) {
             key.push(char::MAX);
             self.keys.partition_point(|k| k > &key)
@@ -63,6 +72,27 @@ impl Library {
             keys: vec![],
         };
         match order {
+            FavoriteOrder::SongsByDate { descending } => {
+                // The effective star includes offline edits. Compare instants,
+                // including fractional seconds and server offsets. Unknown
+                // dates go last in either direction, with a stable tie break.
+                let direction = if descending { "DESC" } else { "ASC" };
+                let mut stmt = self.db.prepare_cached(&format!(
+                    "SELECT f.id,s.title_key,i.data FROM favorite_order f
+                     LEFT JOIN songs s ON s.id=f.id
+                     LEFT JOIN favorite_info i ON s.id IS NULL AND i.kind=f.kind AND i.id=f.id
+                     WHERE f.kind='song'
+                     ORDER BY CASE WHEN f.starred GLOB '????-??-??*' THEN julianday(f.starred) END
+                         {direction} NULLS LAST,f.id"
+                ))?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    index.ids.push(row.get(0)?);
+                    index
+                        .keys
+                        .push(song_key(row, SongField::Title)?.unwrap_or_default());
+                }
+            }
             FavoriteOrder::Songs(sort) => {
                 // A server can return a favorite before its next catalog scan.
                 // Recreate the same key from its saved record in that case.
@@ -78,12 +108,7 @@ impl Library {
                 let mut missing = vec![];
                 while let Some(row) = rows.next()? {
                     let id = row.get::<_, String>(0)?;
-                    let key = if let Some(k) = row.get::<_, Option<String>>(1)? {
-                        k
-                    } else if let Some(data) = row.get::<_, Option<String>>(2)? {
-                        let song: Record = serde_json::from_str(&data)?;
-                        song.song_sort_key(sort.field)
-                    } else {
+                    let Some(key) = song_key(row, sort.field)? else {
                         missing.push(id);
                         continue;
                     };
@@ -142,16 +167,35 @@ impl Library {
         Ok(index)
     }
 
-    pub fn favorite_records(&self, kind: Media, ids: &[String]) -> Result<Vec<Record>> {
+    pub fn favorite_records(
+        &self,
+        kind: Media,
+        ids: &[String],
+    ) -> Result<Vec<(Record, Option<String>)>> {
         let mut query = self.db.prepare_cached(&format!(
             "SELECT ?1,coalesce((SELECT data FROM {} WHERE id=?1),
-             (SELECT data FROM favorite_info WHERE kind=?2 AND id=?1))",
+             (SELECT data FROM favorite_info WHERE kind=?2 AND id=?1)),
+             (SELECT CASE WHEN length(starred)=10 THEN date(starred) ELSE date(starred,'localtime') END
+              FROM favorite_order WHERE ?2='song' AND kind=?2 AND id=?1 AND starred GLOB '????-??-??*')",
             kind.table()
         ))?;
         let mut records = Vec::with_capacity(ids.len());
         for id in ids {
-            records.push(query.query_row([id.as_str(), kind.key()], super::favorite_record)?);
+            records.push(query.query_row([id.as_str(), kind.key()], |row| {
+                Ok((super::favorite_record(row)?, row.get(2)?))
+            })?);
         }
         Ok(records)
     }
+}
+
+fn song_key(row: &rusqlite::Row<'_>, field: SongField) -> Result<Option<String>> {
+    if let Some(key) = row.get::<_, Option<String>>(1)? {
+        return Ok(Some(key));
+    }
+    let Some(data) = row.get::<_, Option<String>>(2)? else {
+        return Ok(None);
+    };
+    let song: Record = serde_json::from_str(&data)?;
+    Ok(Some(song.song_sort_key(field)))
 }

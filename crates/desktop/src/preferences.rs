@@ -70,15 +70,28 @@ impl Music {
                 active = page;
             }
         }
+        // A short final section reaches the bottom before its heading can
+        // reach the top. Follow the actual viewport, including zoom and errors.
+        if let Some(bottom) = cx.window_layout_with("settings-scroll", |[_, y, _, h]| y + h)
+            && cx.window_layout_with(Section::ServerSync.anchor(), move |[_, y, _, h]| {
+                y + h <= bottom + 1.
+            }) == Some(true)
+        {
+            // In tall windows Playback and Server & sync can share the
+            // same final position. Honor the clicked link if both fit.
+            active = if cx.window_layout_with(section.anchor(), |r| r[1] >= -1.) == Some(true) {
+                section
+            } else {
+                Section::ServerSync
+            };
+        }
         let mut content = col().gap(14.);
         for (page, key, title, icon) in SECTIONS {
             let mut item = self
                 .sidebar_link(key, icon, title, page == active, A::Settings(page))
                 .focusable(true)
                 .disabled(m.logging_out);
-            if page == Section::ServerSync
-                && (!m.pending_changes.is_empty() || !m.personal_pending.is_empty())
-            {
+            if page == Section::ServerSync && self.pending_badge.visible() {
                 item = item
                     .child(el().grow(1.))
                     .child(el().size(6., 6.).radius(3.).fill(rgb(INK)));
@@ -89,9 +102,8 @@ impl Music {
                 .pt(23.)
                 .gap(22.)
                 .child(weight(title, 22., INK, 660.).window_drag());
-            // Leave room to land on the final heading even in a tall window.
             if page == Section::ServerSync {
-                section = section.min_h(height).pb(26.);
+                section = section.pb(26.);
             }
             let block = col().gap(if compact { 12. } else { 15. });
             let fields = match page {

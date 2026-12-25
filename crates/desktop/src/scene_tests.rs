@@ -1,4 +1,5 @@
 //! Headless Rune interactions. Most scenes use a disconnected model.
+mod interactions;
 mod profile;
 use super::*;
 use muswag_library::player::{BAND_COUNT, Update};
@@ -111,10 +112,7 @@ fn track_arrows_glide_at_the_viewport_edge() {
 fn keyboard_starts_at_the_first_visible_track_below_each_header() {
     for view in [
         View::songs(),
-        View::Songs {
-            order: SongOrder::default(),
-            favorites: true,
-        },
+        View::Songs(SongList::Favorites(SongOrder::default())),
         View::Album {
             id: "album".into(),
             name: "Release".into(),
@@ -1023,8 +1021,18 @@ fn artist_sections_open_the_correct_album_and_restore_scroll() {
     draw(&mut rt);
     assert!(rt.presented("artist-header").is_some());
     assert!(rt.presented("artist-albums").is_some());
-    assert!(rt.presented("appears-on").is_some());
     assert!(rt.presented("artist-list").is_none());
+    // Both headers are virtual. Scroll past the partial last row of own albums.
+    rt.update(|s, tx| {
+        let l = s.layout.get();
+        let y = l.hero_height() + ARTIST_SECTION + 57_usize.div_ceil(l.cols) as f32 * l.grid().1;
+        tx.scroll_to_instant("viewport", 0., y);
+    });
+    draw(&mut rt);
+    let [x, y, _, h] = rt.presented("appears-on").unwrap().0;
+    let first = rt.presented("tile-57").unwrap().0;
+    assert!((y - TOP).abs() <= 1.);
+    assert_eq!([first[0], first[1]], [x, y + h]);
     rt.update(|s, tx| {
         s.scroll(tx);
         tx.scroll_to_instant("viewport", 0., 10000.);
@@ -1852,6 +1860,7 @@ fn home_shelves_scroll_independently_and_open_the_visible_album() {
         let shelf = format!("home-shelf-{list}");
         let other = format!("home-shelf-{}", 1 - list);
         let [left, _, w, _] = rt.presented(&shelf).unwrap().0;
+        assert_eq!(left, NAV);
         assert!((left + w - WIDTH).abs() < 1.);
         let (x, y) = rt.find(&shelf).unwrap();
         rt.pointer_move(x, y);
@@ -2152,6 +2161,10 @@ fn play_counts_are_the_rightmost_column_with_aligned_headers() {
         assert!(edge("track-time") < edge("play-count"));
         assert_eq!(edge("track-time"), edge("time-column"));
         assert_eq!(edge("play-count"), edge("plays-column"));
+        let [x, _, w, _] = rt.presented("row-0").unwrap().0;
+        let [nx, _, nw, _] = rt.presented("row-number-0").unwrap().0;
+        // A tabular digit is 8pt wide at the row's 12pt font size.
+        assert_eq!(nx + nw / 2. - 4. - x, x + w - edge("play-count"));
     }
 }
 
@@ -2207,14 +2220,8 @@ fn song_sort_and_filter_follow_history_and_the_shortcut() {
         field: SongField::Artist,
         descending: false,
     };
-    let filtered = View::Songs {
-        order,
-        favorites: true,
-    };
-    let full = View::Songs {
-        order,
-        favorites: false,
-    };
+    let filtered = View::Songs(SongList::Favorites(order));
+    let full = View::Songs(SongList::All(order));
     assert_eq!(rt.state.m.view, full);
     rt.click("favorites-filter");
     draw(&mut rt);

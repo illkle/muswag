@@ -41,10 +41,15 @@ impl View {
     pub(super) fn favorite_order(&self, albums: AlbumOrder) -> Option<(Media, FavoriteOrder)> {
         match self {
             View::Albums { favorites: true } => Some((Media::Album, FavoriteOrder::Albums(albums))),
-            View::Songs {
-                order,
-                favorites: true,
-            } => Some((Media::Song, FavoriteOrder::Songs(*order))),
+            View::Songs(SongList::Favorites(order)) => {
+                Some((Media::Song, FavoriteOrder::Songs(*order)))
+            }
+            View::Songs(SongList::ByDateAdded { descending }) => Some((
+                Media::Song,
+                FavoriteOrder::SongsByDate {
+                    descending: *descending,
+                },
+            )),
             _ => None,
         }
     }
@@ -58,7 +63,7 @@ impl Personal {
     ) -> Result<&FavoriteIndex> {
         let revision = db.filtered_revision()?;
         let cache = match order {
-            FavoriteOrder::Songs(_) => &mut self.favorite_songs,
+            FavoriteOrder::Songs(_) | FavoriteOrder::SongsByDate { .. } => &mut self.favorite_songs,
             FavoriteOrder::Albums(_) => &mut self.favorite_albums,
         };
         if cache

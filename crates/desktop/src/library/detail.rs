@@ -42,55 +42,57 @@ impl Music {
         }
     }
 
-    fn release_button(&self, node: El, cover: &Item, main: bool) -> El {
+    fn release_button(&self, key: impl Into<String>, action: A, cover: &Item, play: bool) -> El {
         let colors = self.display_palette(cover);
-        let node = node.radius(7.);
-        if colors == palette::NEUTRAL {
-            return if main {
-                primary(node)
-            } else {
-                secondary(node).border(1., rgb(TRACK))
-            };
-        }
+        let colors = if play { colors.for_play() } else { colors };
+        // Tint the existing gradient throughout the hover, including its
+        // first frame. Replacing the fill fades the gradient out underneath.
+        let motion = rune::Curve::tween(0.16, rune::Easing::EASE_OUT);
         let [edge, face] = colors.button_colors(theme::light());
-        let angle = 112_f32.to_radians();
         let tint = Color::srgb(colors.accents[0]);
-        if main {
-            node.linear_gradient(angle, [(0., edge), (1., face)])
-                .border_gradient(1., Color::WHITE.alpha(0.28), face.alpha(0.10))
-                .shadow(3., 12., tint.alpha(0.16))
-                .hover_fill(edge.mix(rgb(PRIMARY), 0.12))
-                .press_fill(face.mix(rgb(BG), 0.025))
+        // Keep white labels readable even on a bright cover during hover.
+        let tint = if theme::light() {
+            tint
         } else {
-            let base = rgb(BG);
-            node.linear_gradient(
-                angle,
-                [(0., base.mix(tint, 0.078)), (1., base.mix(tint, 0.028))],
+            tint.brightness(0.5 / tint.luminance().max(0.5))
+        };
+        let base = rgb(PANEL);
+        let strength = if play { 1.65 } else { 1. };
+        button_action(line().key(key.into()), action)
+            .radius(7.)
+            .hover_motion(motion, motion)
+            .gradient(
+                base.mix(tint, 0.065 * strength),
+                base.mix(tint, 0.024 * strength),
             )
-            .border_linear_gradient(1., angle, [(0., edge.alpha(0.83)), (1., face.alpha(0.54))])
-            .hover_fill(base.mix(tint, 0.15))
-            .press_fill(base.mix(tint, 0.055))
-        }
+            .box_shadow(rune::Shadow {
+                inset: true,
+                y: 1.,
+                blur: 9.,
+                color: tint.alpha(0.13 * strength),
+                ..Default::default()
+            })
+            .border_gradient(1., edge.alpha(0.38 * strength), face.alpha(0.22 * strength))
+            .hover(tint.alpha(0.16))
+            .press(tint.alpha(0.07))
     }
 
     fn hero_actions(&self, it: &Item, cover: &Item, compact: bool) -> El {
         let m = &self.m;
         let size = if compact { 34. } else { 40. };
-        let action = |key, action, icon, title, main| {
-            let node = click(key, action);
-            let ink = if main { BG } else { INK };
+        let action = |key, action, icon, title, play| {
             let b = self
-                .release_button(node, cover, main)
+                .release_button(key, action, cover, play)
                 .h(size)
                 .center()
                 .gap(7.)
                 .disabled(m.total == 0)
                 .opacity(if m.total == 0 { 0.5 } else { 1. })
-                .child(self.icon(icon, ink));
+                .child(self.icon(icon, INK));
             if compact {
                 b.w(size)
             } else {
-                b.px(21.).child(weight(title, 14., ink, 590.))
+                b.px(21.).child(weight(title, 14., INK, 590.))
             }
         };
         let mut buttons = line()
@@ -147,7 +149,7 @@ impl Music {
             w if w < 820. => 36.,
             _ => 44.,
         };
-        let art = self.hero_art(it, n).shadow(
+        let art = self.hero_art(it, n).key("hero-art").self_start().shadow(
             7.,
             22.,
             Color::BLACK.alpha(if theme::light() { 0.13 } else { 0.35 }),
@@ -203,7 +205,9 @@ impl Music {
         };
         line()
             .h(l.hero_height())
-            .px(8.)
+            .px(CONTENT_INSET)
+            .pt(CONTENT_INSET)
+            .pb(20.)
             .gap(if small { 16. } else { 28. })
             .child(self.artwork_glow(glow, [n, l.hero_height() / 2.], [n / l.list, 0.5]))
             .child(content)
@@ -212,36 +216,51 @@ impl Music {
 
     pub(crate) fn artist_page(&self, l: Layout) -> El {
         let m = &self.m;
-        let mut page = self.viewport(l.gutter - 8.);
+        let mut page = self.viewport(l.gutter - CONTENT_INSET);
         if let Some(artist) = &m.detail {
             page = page.child(self.hero(artist, l).key("artist-header"));
-            for (key, title, range) in [
-                ("artist-albums", "Albums", 0..artist.own_albums),
-                ("appears-on", "Appears on", artist.own_albums..m.total),
-            ] {
-                if range.is_empty() {
-                    continue;
-                }
-                let start = range.start;
-                page = page
-                    .child(
-                        line()
-                            .key(key)
-                            .h(ARTIST_SECTION)
-                            .pl(8.)
-                            .child(weight(title, 21., INK, 640.)),
-                    )
-                    .child(
-                        col()
-                            .key(format!("{key}-grid"))
-                            .virtual_grid(
-                                range.len(),
-                                (l.tile, l.tile + TILE_CAPTION),
-                                move |_: &Self, i| format!("tile-{}", start + i).into(),
-                                move |s, i| s.tile(start + i, l.tile),
-                            )
-                            .virtual_rows_version(m.generation),
-                    );
+            // Keep a single virtual grid when restoring a scrolled artist.
+            // Each section starts a new row even after a partial album row.
+            use rune::{GridSection, GridSectionItem::*};
+            let own = artist.own_albums.min(m.total);
+            let sections = [
+                ("artist-albums", "Albums", own),
+                ("appears-on", "Appears on", m.total - own),
+            ];
+            let section_at = move |i: usize| sections[i + usize::from(own == 0)];
+            let index_of = move |section, index| if section == 0 { index } else { own + index };
+            if m.total > 0 {
+                page = page.child(
+                    col()
+                        .key("artist-records")
+                        .w_full()
+                        .virtual_grid_sections(
+                            sections
+                                .into_iter()
+                                .filter(|s| s.2 > 0)
+                                .map(|(_, _, n)| GridSection::new(n).header_height(ARTIST_SECTION)),
+                            (l.tile, l.tile + TILE_CAPTION),
+                            move |_: &Self, item| match item {
+                                Header(i) => section_at(i).0.into(),
+                                Tile { section, index } => {
+                                    format!("tile-{}", index_of(section, index)).into()
+                                }
+                            },
+                            move |s, item| match item {
+                                Header(i) => {
+                                    let (key, title, _) = section_at(i);
+                                    line()
+                                        .key(key)
+                                        .h(ARTIST_SECTION)
+                                        .pl(CONTENT_INSET)
+                                        .child(weight(title, 21., INK, 640.))
+                                }
+                                Tile { section, index } => s.tile(index_of(section, index), l.tile),
+                            },
+                        )
+                        .virtual_grid_cols(l.cols)
+                        .virtual_rows_version(m.generation),
+                );
             }
         } else {
             page = page.child(self.empty_library());
@@ -288,7 +307,7 @@ impl Music {
                         );
                     }
                     if active {
-                        entry = entry.fill(rgb(SELECT));
+                        entry = entry.fill(rgb(SELECT)).hover_fill(rgb(SELECT));
                     }
                     entry
                 },
@@ -296,13 +315,14 @@ impl Music {
             .virtual_rows_version(self.revision);
         col()
             .key("artist-list")
-            .mt(TOP)
-            .mb(PLAYER)
             .w(l.index_width() - 1.)
             .px(if narrow { 8. } else { 12. })
             .scroll(ScrollSpec::default())
+            .scroll_margin(PLAYER)
+            .child(el().h(TOP + CONTENT_INSET))
             .child(index)
-            .scroll_bar_styled(bar_style())
+            .pb(PLAYER + CONTENT_INSET)
+            .scroll_bar_styled(bar_style().track_offset(TOP, 0.))
     }
 
     pub(crate) fn discography(&self, l: Layout, use_shader: bool) -> El {
@@ -366,6 +386,10 @@ impl Music {
             .child(
                 col()
                     .key("discography")
+                    // Give the releases their own paint layer. When they arrive
+                    // after the artist index, Rune can otherwise reuse stale
+                    // virtual row positions from the other scroll viewport.
+                    .cache()
                     .grow(1.)
                     .min_w(0.)
                     .child(tracks.pb(PLAYER).scroll_bar_styled(library_bar())),
@@ -378,12 +402,12 @@ impl Music {
             let compact = l.list < 460.;
             let n = if compact { 96. } else { 120. };
             let play = self
-                .release_button(click(format!("release-{i}"), A::Activate(i)), album, true)
+                .release_button(format!("release-{i}"), A::Activate(i), album, true)
                 .size(78., 32.)
                 .center()
                 .gap(6.)
-                .child(self.icon(PlayFill, BG))
-                .child(weight("Play", 14., BG, 550.));
+                .child(self.icon(PlayFill, INK))
+                .child(weight("Play", 14., INK, 550.));
             let caption = &album.release_info;
             let mut release = col().grow(1.).min_w(0.).gap(6.).child(
                 weight(&album.title, if compact { 17. } else { 21. }, INK, 650.)

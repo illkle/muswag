@@ -73,7 +73,8 @@ See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-li
 ## Controls
 
 - In Home, scroll **Recently played** and **Frequently played** independently with a horizontal swipe, a mouse wheel or a drag. Play counts appear in **Frequently played**.
-- In Albums, Artists or Songs, select **Favorites** to keep only starred items. Select **All** to show everything. The artist index and discography stay together. Albums and Songs keep the current sort order. With keyboard focus on the filter, use the arrow keys to switch.
+- In Albums, Artists or Songs, select **Favorites** to keep only starred items. Select **All** to show everything. The artist index and discography stay together. With keyboard focus on the filter, use the arrow keys to switch.
+- In **Favorite songs**, click **Date added** (**Added** in narrow windows) for the most recently starred songs first. Click again for the oldest first. Songs without a known date come last in both directions. **All** keeps the regular song order.
 - Hover over an album cover or focus its heart with Tab to add or remove a favorite. In a narrow window the heart beside **All** stands for **Favorites**.
 - Click Title, Artist or Album to sort. Type in Songs to jump to a prefix. Double-click a track, click its play icon or press Enter to play. Space pauses or resumes.
 - Use Shift and Command or Ctrl for selection. Command or Ctrl with the arrow keys moves the cursor without changing the selection. Command or Ctrl with Enter toggles the current row. Add Shift to that shortcut to enqueue the selection.
@@ -91,7 +92,7 @@ Click the server name in the sidebar or press Command or Ctrl with comma. Scroll
 
 **General → Favorites in sidebar** lets you add or hide **Favorite albums**, **Favorite artists** and **Favorite songs** independently. Only the song shortcut is on by default. Each shortcut opens the corresponding section with its filter on.
 
-Both light and dark themes automatically use album artwork for the Play gradient, the Shuffle outline and highlights on the current track and playback progress bar. Green tones are skipped when choosing accents. The artwork itself keeps its original colours.
+Both light and dark themes use different shades from the album artwork for the Play and Shuffle buttons. The current track and playback progress bar also use colours from the cover. Green tones are skipped when choosing accents. The artwork itself keeps its original colours.
 
 Changes save automatically. Text fields apply after a short pause or when you leave the field. Invalid input leaves the last valid value in place. Choose **Reset to defaults** in the sidebar and confirm with **Reset settings**. All settings will be reset except for your account, queue, and album display preferences. Use Escape or **Back to library** to return.
 
@@ -128,7 +129,7 @@ For tracks longer than 30 seconds, muswag submits a listen after half the durati
 
 You can retry an explicitly rejected listen in **Settings → Server & sync**. If the server may have received a submission but its response was lost, muswag keeps the local entry and skips automatic resubmission to avoid duplicates. Choose **Keep local** to acknowledge it without sending it again.
 
-Pending playlist edits survive restart and catalog refresh. After an interrupted write, muswag checks the server before retrying. Review unresolved changes in **Settings → Server & sync** or click **Review pending changes** in the sidebar. **Save as copy** keeps a separate playlist and **Use server** discards your pending edit. **Sync and log out** waits for playlists, favorites and listens. If changes remain unresolved, muswag keeps you signed in. **Discard changes and log out** clears the reviewed local changes.
+Pending playlist edits survive restart and catalog refresh. After an interrupted write, muswag checks the server before retrying. A dot appears on **Settings** when a playlist or favorite edit has been waiting to sync for a minute. You can review pending changes and listens at any time in **Settings → Server & sync**. **Save as copy** keeps a separate playlist and **Use server** discards your pending edit. **Sync and log out** waits for playlists, favorites and listens. If changes remain unresolved, muswag keeps you signed in. **Discard changes and log out** clears the reviewed local changes.
 
 ### Search
 

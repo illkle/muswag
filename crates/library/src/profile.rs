@@ -57,6 +57,13 @@ impl Library {
             upgrade_personal_data(&tx)?;
             tx.pragma_update(None, "user_version", 9)?;
         }
+        // Older clients saved playlist edits without a timestamp. Start the
+        // reminder delay once and preserve both the journal and rowid order.
+        tx.execute(
+            "UPDATE edits SET data=json_set(data,'$.queued_at',json(?1))
+             WHERE json_extract(data,'$.queued_at') IS NULL",
+            [serde_json::to_string(&std::time::SystemTime::now())?],
+        )?;
         crate::sync::init_clock(&tx)?;
         // Both full scans and album refreshes write the catalog. Invalidate
         // the search index in the same transaction, on every connection.

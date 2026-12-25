@@ -41,6 +41,25 @@ impl Palette {
         self
     }
 
+    // Shuffle uses the primary accent. Keep Play in the same palette, using
+    // another swatch or a different tone if the cover has just one hue.
+    pub(super) fn for_play(mut self) -> Self {
+        let [first, second, _] = self.accents;
+        let next = if first == second || self == NEUTRAL {
+            2
+        } else {
+            1
+        };
+        self.accents.swap(0, next);
+        if self.accents[0] == first {
+            // Removing green swatches can leave just one usable colour.
+            let rgb = Rgb::from_u32(first);
+            let lift = |v: u8| v + (255 - v) / 4;
+            self.accents[0] = Rgb::new(lift(rgb.red), lift(rgb.green), lift(rgb.blue)).as_u32();
+        }
+        self
+    }
+
     /// Two related stops with enough contrast for a dark glyph in dark mode
     /// and a white one in light mode. Bound luminance in linear light so the
     /// same contrast holds between stops as well as at the ends.
@@ -239,6 +258,27 @@ mod tests {
                 .iter()
                 .all(|c| c.red > c.green)
         );
+    }
+
+    #[test]
+    fn play_uses_a_different_allowed_cover_accent_from_shuffle() {
+        for (accents, play) in [
+            ([0xd83920, 0xe7a352, 0x7358dc], 0xe7a352),
+            ([0xd83920, 0x2dad21, 0x7358dc], 0x7358dc),
+            ([0x2dad21, 0xd83920, 0x7358dc], 0x7358dc),
+            ([0x2dad21; 3], NEUTRAL.accents[2]),
+        ] {
+            let palette = Palette { accents, ..NEUTRAL }.for_display();
+            assert_eq!(palette.for_play().accents[0], play);
+            assert_ne!(palette.accents[0], play);
+        }
+        let single = Palette {
+            accents: [0x2dad21, 0x1265d8, 0x44c844],
+            ..NEUTRAL
+        }
+        .for_display();
+        let blue = Rgb::from_u32(single.for_play().accents[0]);
+        assert!(blue.blue > blue.green && blue.blue > 0xd8);
     }
 
     #[test]

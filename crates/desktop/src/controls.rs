@@ -30,7 +30,7 @@ impl<I> Model<I> {
     }
     pub fn sort_icon(&self, field: SongField) -> Option<Icon> {
         match &self.view {
-            View::Songs { order: sort, .. } if sort.field == field => {
+            View::Songs(SongList::All(sort) | SongList::Favorites(sort)) if sort.field == field => {
                 Some(if sort.descending { CaretDown } else { CaretUp })
             }
             _ => None,

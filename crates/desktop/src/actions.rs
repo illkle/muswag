@@ -11,6 +11,7 @@ pub enum Action {
     FocusSearch,
     ClearSearch,
     Sort(SongField),
+    SortByDateAdded,
     AlbumMenu,
     AlbumOrder(AlbumOrder),
     TileSize(usize),
@@ -174,6 +175,7 @@ impl<I> Model<I> {
                 self.save_preferences();
             }
             Action::Sort(col) => self.sort_songs(col),
+            Action::SortByDateAdded => self.sort_by_date_added(),
             Action::Select(i, shift, toggle) => self.select_row(i, shift, toggle),
             Action::Activate(i) => self.activate(i),
             Action::Add => self.add(None, QueueGap::Enqueue),
@@ -277,19 +279,14 @@ impl<I> Model<I> {
                 self.scroll = Some(i);
             }
             _ if key.chars().count() == 1 || key == "backspace" => match &self.view {
-                View::Songs { order, favorites } if key != "backspace" => {
+                View::Songs(list) if key != "backspace" => {
                     if !typing {
                         self.prefix.clear()
                     }
                     self.prefix.push_str(key);
                     self.last_key = Instant::now();
                     self.find_id += 1;
-                    self.send(Request::Find(
-                        self.find_id,
-                        *order,
-                        *favorites,
-                        self.prefix.clone(),
-                    ));
+                    self.send(Request::Find(self.find_id, *list, self.prefix.clone()));
                 }
                 _ => return false,
             },

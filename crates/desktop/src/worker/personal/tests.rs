@@ -494,10 +494,7 @@ fn restored_timeouts_are_independent_and_force_bypasses_cache() -> Result<()> {
     state.handle(Request::OpenPersonal(View::Home, false))?;
     assert_eq!(state.personal.running.len(), 2);
     state.handle(Request::OpenPersonal(
-        View::Songs {
-            order: SongOrder::default(),
-            favorites: true,
-        },
+        View::Songs(SongList::Favorites(SongOrder::default())),
         true,
     ))?;
     assert!(state.personal.running.contains(&Resource::Favorites));

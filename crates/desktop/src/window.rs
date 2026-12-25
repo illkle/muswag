@@ -18,6 +18,7 @@ impl Music {
             self.set_meter(false);
         } else {
             self.seek_bar.update(&self.m, true, tx);
+            self.update_pending_badge(tx);
         }
     }
 
@@ -77,7 +78,7 @@ impl Music {
             View::Artist { .. } => return self.artist_page(l),
             _ => (),
         }
-        let mut page = self.viewport(l.gutter - 8.);
+        let mut page = self.viewport(l.gutter - CONTENT_INSET);
         if !m.view.tile_grid() && !matches!(m.view, View::Artists { .. }) {
             page = page.child(self.heading(l));
         }
@@ -154,23 +155,9 @@ impl Music {
         let content = rune::memo("library-content", version, || {
             self.library_content(l, h, use_shader)
         });
-        let fade = el()
-            .key("player-fade")
-            .absolute(0., h - PLAYER - 44.)
-            .size(l.main, PLAYER + 44.)
-            .linear_gradient(
-                std::f32::consts::PI,
-                [
-                    (0., rgb(BG).alpha(0.)),
-                    (0.25, rgb(BG).alpha(0.50)),
-                    (0.41, rgb(BG)),
-                    (1., rgb(BG)),
-                ],
-            );
         library = library
             .child(content)
             .child(self.top(l, cx.is_reduced_motion()))
-            .child(fade)
             .child(self.player(l, h, cx.is_reduced_motion()));
         if m.search.visible() {
             library = library.child(self.results(l))
@@ -229,15 +216,18 @@ impl Music {
         } else {
             app
         };
-        let app = if let Some((title, [x, y])) = &self.dragging {
+        let app = if let Some(drag) = &self.dragging {
+            let [x, y] = drag.point;
+            let x = if drag.playlist.is_some() {
+                NAV + 10.
+            } else {
+                (x / zoom + 12.).min(width - 254.)
+            };
             let y = y / zoom;
             app.child(
-                label(title, 14., INK)
+                label(&drag.title, 14., INK)
                     .key("drag-preview")
-                    .absolute(
-                        (x / zoom + 12.).min(width - 254.),
-                        if y + 52. > h { y - 48. } else { y + 12. },
-                    )
+                    .absolute(x, if y + 52. > h { y - 48. } else { y + 12. })
                     .max_w(248.)
                     .px(12.)
                     .py(8.)

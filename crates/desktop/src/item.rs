@@ -19,6 +19,8 @@ pub struct Item {
     pub time: String,
     pub key: u64,
     pub year: String,
+    /// Local calendar date of the effective song favorite, in YYYY-MM-DD form.
+    pub date_added: String,
     pub track: Option<usize>,
     pub seconds: f64,
 }
@@ -61,7 +63,46 @@ impl From<Record> for Item {
         }
     }
 }
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+pub(crate) fn date_parts(date: &str) -> (&str, Option<&'static str>, Option<u8>) {
+    let mut parts = date.split('-');
+    let year = parts.next().unwrap_or_default();
+    let month = parts
+        .next()
+        .and_then(|n| n.parse::<usize>().ok())
+        .and_then(|m| m.checked_sub(1))
+        .and_then(|i| MONTHS.get(i).copied());
+    let day = parts.next().and_then(|d| d.parse().ok());
+    (year, month, day)
+}
+
 impl Item {
+    pub fn favorite_date(&self, compact: bool) -> String {
+        let (year, Some(month), Some(day)) = date_parts(&self.date_added) else {
+            return "–".into();
+        };
+        let month = &month[..3];
+        if compact && let Ok(year) = year.parse::<u16>() {
+            format!("{month} {day} ’{:02}", year % 100)
+        } else {
+            format!("{month} {day}, {year}")
+        }
+    }
+
     pub fn discography(&self, favorites: bool) -> View {
         View::Discography {
             id: self.id.clone(),
@@ -89,9 +130,8 @@ impl Item {
         } else {
             &self.album
         };
-        name.trim()
-            .chars()
-            .next()
+        name.chars()
+            .find(|c| c.is_alphanumeric())
             .unwrap_or('♪')
             .to_uppercase()
             .collect()

@@ -12,7 +12,7 @@ mod sync;
 mod tests;
 
 use crate::covers;
-use crate::{Art, Item, PAGE, Preferences, View, time};
+use crate::{Art, Item, PAGE, Preferences, SongList, View, time};
 use anyhow::{Context, Result, bail, ensure};
 use async_channel::{Receiver, Sender, unbounded};
 pub use messages::{Control, Event, Page, PlayFrom, Request, Transport};
@@ -330,13 +330,17 @@ impl State {
                     .collect();
                 self.emit(Event::FavoriteArtists(session, artists));
             }
-            Request::Find(g, sort, favorites, text) => {
-                let index = if favorites {
-                    self.personal
+            Request::Find(g, list, text) => {
+                let index = match list {
+                    SongList::All(sort) => self.db.song_position(sort, &text)? as usize,
+                    SongList::Favorites(sort) => self
+                        .personal
                         .filtered(&self.db, FavoriteOrder::Songs(sort))?
-                        .position(&text)
-                } else {
-                    self.db.song_position(sort, &text)? as usize
+                        .position(&text),
+                    SongList::ByDateAdded { descending } => self
+                        .personal
+                        .filtered(&self.db, FavoriteOrder::SongsByDate { descending })?
+                        .position(&text),
                 };
                 self.emit(Event::Jump(g, index))
             }

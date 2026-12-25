@@ -205,6 +205,7 @@ fn playback(app: &mut App, faults: &Faults) -> Result<()> {
 }
 
 fn playlists(mut app: App, profile: &Path, faults: &Faults, client: &Client) -> Result<()> {
+    let db = muswag_library::Library::open(profile, None)?;
     // Query the server directly, independent of the app's local and pending edits.
     let mut songs = client.sync(|_| {})?.songs;
     songs.sort_by_key(|song| song.track);
@@ -233,7 +234,7 @@ fn playlists(mut app: App, profile: &Path, faults: &Faults, client: &Client) -> 
     app.click("submit")?;
     until("playlist on server", || order(&[1, 2, 3]))?;
     until("created playlist acknowledgement", || {
-        Ok(app.find("label:Changes pending")?.is_none())
+        Ok(db.pending()?.is_empty())
     })?;
     app.click("playlist-0")?;
     app.wait("id:delete")?;
@@ -252,17 +253,20 @@ fn playlists(mut app: App, profile: &Path, faults: &Faults, client: &Client) -> 
     app.input(json!([{"type":"drag","x":x,"y":y,"dx":end_x-x,"dy":end_y-y,"dur":0.2}]))?;
     until("dragged order on server", || order(&[3, 1, 2]))?;
     println!("Passed playlist creation and drag reorder");
-    let pending = "label:'Changes pending'";
-    until("server acknowledgement", || {
-        Ok(app.find(pending)?.is_none())
-    })?;
+    until("server acknowledgement", || Ok(db.pending()?.is_empty()))?;
+    // The server can acknowledge the edit before the refreshed page is presented.
+    app.wait("id:row-1 label:'Song 1 by Local Artist'")?;
     let before = faults.rejected.load(SeqCst);
     faults.offline.store(true, SeqCst);
     app.input(json!([{"type":"secondary-click","key":"row-1"}]))?;
     app.click("remove-tracks")?;
     until("offline edit", || {
-        Ok(app.find(pending)?.is_some() && faults.rejected.load(SeqCst) > before)
+        Ok(!db.pending()?.is_empty() && faults.rejected.load(SeqCst) > before)
     })?;
+    ensure!(
+        app.find("id:pending-dot")?.is_none(),
+        "fresh edits should be silent"
+    );
     ensure!(order(&[3, 1, 2])?, "server changed during outage");
     app.quit()?;
 
@@ -301,7 +305,7 @@ fn playlists(mut app: App, profile: &Path, faults: &Faults, client: &Client) -> 
     })?;
     faults.offline.store(false, SeqCst);
     until("offline edit reconciled", || {
-        Ok(app.find(pending)?.is_none() && order(&[3, 2])?)
+        Ok(db.pending()?.is_empty() && order(&[3, 2])?)
     })?;
     app.input(json!([{"type":"key","name":"r","cmd":true,"shift":true}]))?;
     until("fresh album after manual retry", || {
@@ -401,6 +405,11 @@ fn favorites(app: &mut App, faults: &Faults, client: &Client, profile: &Path) ->
     );
     app.click("favorite-Songs")?;
     app.wait("id:row-0 label:'Song 1 by Local Artist'")?;
+    for _ in 0..2 {
+        app.click("date-added")?;
+        app.wait("id:favorite-date")?;
+        app.wait("id:row-0 label:'Song 1 by Local Artist'")?;
+    }
     app.click("track-star-0")?;
     until("song favorite removed", || {
         Ok(app.find("id:row-0")?.is_none() && db.personal_pending(None)?.is_empty())

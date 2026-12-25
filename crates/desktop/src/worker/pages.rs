@@ -29,13 +29,16 @@ impl State {
                 .db
                 .favorite_records(kind, &ids[start..(start + PAGE).min(ids.len())])?
                 .into_iter()
-                .map(Item::from)
+                .map(|(record, date)| Item {
+                    date_added: date.unwrap_or_default(),
+                    ..Item::from(record)
+                })
                 .collect();
             return Ok(page);
         }
         let data = match v {
             View::Home => vec![],
-            View::Songs { order: sort, .. } => {
+            View::Songs(SongList::All(sort)) => {
                 let songs = self
                     .db
                     .song_page(
@@ -49,6 +52,7 @@ impl State {
                 page.total = self.song_count.unwrap_or_default() as usize;
                 songs.songs
             }
+            View::Songs(_) => unreachable!("favorite pages loaded above"),
             View::Albums { .. } => {
                 let (albums, total) = self.db.albums(self.prefs.album_order, start, PAGE)?;
                 page.total = total;
@@ -177,33 +181,10 @@ impl State {
     }
 }
 fn display_release(date: &str) -> String {
-    const MONTHS: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
-    let mut parts = date.split('-');
-    let year = parts.next().unwrap_or_default();
-    let Some(month) = parts
-        .next()
-        .and_then(|n| n.parse::<usize>().ok())
-        .and_then(|m| m.checked_sub(1))
-        .and_then(|i| MONTHS.get(i))
-    else {
-        return year.into();
-    };
-    match parts.next().and_then(|d| d.parse::<u8>().ok()) {
-        Some(day) => format!("{year} {month} {day}"),
-        None => format!("{year} {month}"),
+    match crate::item::date_parts(date) {
+        (year, Some(month), Some(day)) => format!("{year} {month} {day}"),
+        (year, Some(month), None) => format!("{year} {month}"),
+        (year, None, _) => year.into(),
     }
 }
 fn metadata(a: &Record, include_track_count: bool) -> String {

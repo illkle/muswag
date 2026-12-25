@@ -45,7 +45,10 @@ impl<I> Model<I> {
                 }
             }
             Event::PlaylistRenamed(old, new) => self.rename_playlist(old, new),
-            Event::PlaylistIssues(issues) => self.playlist_issues = issues,
+            Event::PlaylistIssues(issues, oldest) => {
+                self.playlist_issues = issues;
+                self.oldest_playlist_edit = oldest;
+            }
             Event::LoggingOut(active) => self.logging_out = active,
             Event::Stats(counts, home) => {
                 for (kind, values) in counts {
@@ -281,12 +284,15 @@ impl<I> Model<I> {
 
     fn start_session(&mut self, url: String, user: String) -> Vec<I> {
         self.personal_pending = Default::default();
+        self.oldest_playlist_edit = None;
+        self.pending_changes.clear();
         self.stars.clear();
         self.star_intents.clear();
         self.counts.clear();
         self.home = Default::default();
         self.favorite_artists.clear();
         self.song_order = SongOrder::default();
+        self.favorite_date_descending = None;
         self.failures.clear();
         self.playlist_comments = true;
         self.unplayable.clear();

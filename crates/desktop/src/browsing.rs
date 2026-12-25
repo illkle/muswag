@@ -4,13 +4,25 @@ use super::*;
 // Enough for the top-level views and a few recent details, at most 600 rows.
 const RECENT_VIEWS: usize = 6;
 
+/// Date added belongs to a favorite, so it cannot become a catalog sort
+/// or be written into a saved all-songs queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SongList {
+    All(SongOrder),
+    Favorites(SongOrder),
+    ByDateAdded { descending: bool },
+}
+
+impl SongList {
+    pub fn favorites(self) -> bool {
+        !matches!(self, Self::All(_))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
     Home,
-    Songs {
-        order: SongOrder,
-        favorites: bool,
-    },
+    Songs(SongList),
     Albums {
         favorites: bool,
     },
@@ -37,14 +49,11 @@ pub enum View {
 }
 impl View {
     pub fn songs() -> Self {
-        Self::Songs {
-            order: SongOrder::default(),
-            favorites: false,
-        }
+        Self::Songs(SongList::All(SongOrder::default()))
     }
     pub fn library_filter(&self) -> Option<(Media, bool)> {
         Some(match *self {
-            Self::Songs { favorites, .. } => (Media::Song, favorites),
+            Self::Songs(list) => (Media::Song, list.favorites()),
             Self::Albums { favorites } => (Media::Album, favorites),
             Self::Artists { favorites } | Self::Discography { favorites, .. } => {
                 (Media::Artist, favorites)
@@ -61,10 +70,8 @@ impl View {
     pub fn name(&self) -> &str {
         match self {
             Self::Home => "Home",
-            Self::Songs {
-                favorites: true, ..
-            } => "Favorite songs",
-            Self::Songs { .. } => "Songs",
+            Self::Songs(SongList::All(_)) => "Songs",
+            Self::Songs(_) => "Favorite songs",
             Self::Albums { .. } => "Albums",
             Self::Artists { .. } => "Artists",
             Self::Artist { name, .. }
@@ -85,10 +92,13 @@ impl<I> Model<I> {
     }
     pub fn library_view(&self, kind: Media, favorites: bool) -> View {
         match kind {
-            Media::Song => View::Songs {
-                order: self.song_order,
-                favorites,
-            },
+            Media::Song => View::Songs(if !favorites {
+                SongList::All(self.song_order)
+            } else if let Some(descending) = self.favorite_date_descending {
+                SongList::ByDateAdded { descending }
+            } else {
+                SongList::Favorites(self.song_order)
+            }),
             Media::Album => View::Albums { favorites },
             Media::Artist => match &self.view {
                 View::Discography { id, name, .. } => View::Discography {
@@ -124,7 +134,7 @@ impl<I> Model<I> {
             return None;
         }
         let start = match self.view {
-            View::Albums { .. } | View::Songs { .. } | View::Playlist { .. } => i / PAGE * PAGE,
+            View::Albums { .. } | View::Songs(_) | View::Playlist { .. } => i / PAGE * PAGE,
             _ => 0,
         };
         if let Some(page) = self.pages.get(&start) {
@@ -155,12 +165,33 @@ impl<I> Model<I> {
             self.show(self.view.clone())
         }
     }
+    fn reorder_songs(&mut self, list: SongList) {
+        // Keep the headers and scrollbar in place during the worker round trip.
+        // Only the order changes. Rows from the previous sort are no longer valid.
+        let total = self.total;
+        self.open(View::Songs(list));
+        if self.loading {
+            self.total = total;
+        }
+    }
     pub(super) fn sort_songs(&mut self, col: SongField) {
-        if let View::Songs { order, favorites } = self.view {
-            self.open(View::Songs {
-                order: order.select(col),
-                favorites,
-            })
+        if let View::Songs(list) = self.view {
+            self.reorder_songs(match list {
+                SongList::All(order) => SongList::All(order.select(col)),
+                SongList::Favorites(order) => SongList::Favorites(order.select(col)),
+                SongList::ByDateAdded { .. } => SongList::Favorites(SongOrder {
+                    field: col,
+                    descending: false,
+                }),
+            });
+        }
+    }
+    pub(super) fn sort_by_date_added(&mut self) {
+        if let View::Songs(list) = self.view
+            && list.favorites()
+        {
+            let descending = !matches!(list, SongList::ByDateAdded { descending: true });
+            self.reorder_songs(SongList::ByDateAdded { descending });
         }
     }
     pub(super) fn navigate(&mut self, view: View) {
@@ -268,8 +299,17 @@ impl<I> Model<I> {
         self.releases.clear();
         self.playlist_art.clear();
         let view = match &view {
-            View::Songs { order, .. } => {
-                self.song_order = *order;
+            View::Songs(list) => {
+                match *list {
+                    SongList::All(order) => self.song_order = order,
+                    SongList::Favorites(order) => {
+                        self.song_order = order;
+                        self.favorite_date_descending = None;
+                    }
+                    SongList::ByDateAdded { descending } => {
+                        self.favorite_date_descending = Some(descending);
+                    }
+                }
                 view
             }
             View::Artists { favorites } | View::Discography { favorites, .. } => {
@@ -411,7 +451,7 @@ impl<I> Model<I> {
             // Warm the first viewport even when the OS has suspended presentation.
             for row in data.rows.iter().take(if self.view.tile_grid() {
                 8
-            } else if matches!(self.view, View::Songs { .. }) {
+            } else if matches!(self.view, View::Songs(_)) {
                 12
             } else {
                 0

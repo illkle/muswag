@@ -40,13 +40,7 @@ fn song_headers_toggle_direction_and_find_uses_the_visible_order() {
     ] {
         m.act(Action::Sort(field));
         let expected = SongOrder { field, descending };
-        assert_eq!(
-            m.view,
-            View::Songs {
-                order: expected,
-                favorites: false
-            }
-        );
+        assert_eq!(m.view, View::Songs(SongList::All(expected)));
         assert_eq!(
             m.sort_icon(field),
             Some(if descending {
@@ -56,11 +50,11 @@ fn song_headers_toggle_direction_and_find_uses_the_visible_order() {
             })
         );
         assert!(
-            matches!(requests.try_recv(), Ok(Request::Page(_, View::Songs {order, favorites: false}, 0)) if order == expected)
+            matches!(requests.try_recv(), Ok(Request::Page(_, View::Songs(SongList::All(order)), 0)) if order == expected)
         );
         assert!(m.key("x", false, false));
         assert!(
-            matches!(requests.try_recv(), Ok(Request::Find(_, order, false, text)) if order == expected && text == "x")
+            matches!(requests.try_recv(), Ok(Request::Find(_, SongList::All(order), text)) if order == expected && text == "x")
         );
     }
 }
@@ -212,14 +206,7 @@ fn initial_page_is_requested_once_and_history_does_not_restore_stale_rows() {
     m.update(Event::Library(Arc::default(), vec![], vec![]), |_| ());
     assert!(matches!(
         requests.try_recv(),
-        Ok(Request::Page(
-            0,
-            View::Songs {
-                favorites: false,
-                ..
-            },
-            0
-        ))
+        Ok(Request::Page(0, View::Songs(SongList::All(_)), 0))
     ));
     assert!(requests.is_empty());
     let page = |id: &str| {
@@ -677,10 +664,9 @@ fn heart_sends_the_rendered_intent_and_preserves_a_second_click() {
 #[test]
 fn favorite_date_change_invalidates_pages_and_play_carries_id() {
     let (mut m, requests) = model();
-    m.act(Action::Open(View::Songs {
-        order: SongOrder::default(),
-        favorites: true,
-    }));
+    m.act(Action::Open(View::Songs(SongList::Favorites(
+        SongOrder::default(),
+    ))));
     while requests.try_recv().is_ok() {}
     m.update(
         Event::Page(
@@ -700,7 +686,7 @@ fn favorite_date_change_invalidates_pages_and_play_carries_id() {
     m.stars.entry(Media::Song).or_default().insert("a".into());
     m.act(Action::Activate(0));
     assert!(
-        matches!(requests.try_recv(),Ok(Request::Control(Control::Start(View::Songs {favorites: true,..}, PlayFrom::Row {index:0,id}))) if id=="a")
+        matches!(requests.try_recv(),Ok(Request::Control(Control::Start(View::Songs(SongList::Favorites(_)), PlayFrom::Row {index:0,id}))) if id=="a")
     );
     let previous = m.generation;
     m.update(
@@ -710,14 +696,7 @@ fn favorite_date_change_invalidates_pages_and_play_carries_id() {
     assert!(m.generation > previous);
     assert!(matches!(
         requests.try_recv(),
-        Ok(Request::Page(
-            _,
-            View::Songs {
-                favorites: true,
-                ..
-            },
-            0
-        ))
+        Ok(Request::Page(_, View::Songs(SongList::Favorites(_)), 0))
     ));
 }
 

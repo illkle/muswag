@@ -41,6 +41,15 @@ impl Music {
         let d = el().size(n, n).radius(radius).fill(rgb(SELECT)).center();
         if let Some(pic) = self.m.artwork(it, n > 60.) {
             d.pixels_fit(pic, rune::SurfaceFit::Fill)
+        } else if it.portrait {
+            // Keep the avatar distinct from the selected artist's background,
+            // including while a portrait is loading.
+            d.fill(rgb(PANEL)).border(1., rgb(TRACK)).child(weight(
+                it.initial(),
+                (n * 0.4).clamp(14., 64.),
+                NAV_INK,
+                550.,
+            ))
         } else if !self.m.cover_id(it).is_empty() && !self.m.cover_failed(it) {
             d
         } else if n >= 100. && !it.portrait {
@@ -248,12 +257,6 @@ pub(super) fn track_info(it: &Item, active: bool) -> El {
         .child(row_title(&it.title, active))
         .child(row_credits(it, 13., row_metadata(active)))
 }
-pub(super) fn info(it: &Item, active: bool) -> El {
-    col()
-        .min_w(0.)
-        .child(row_title(&it.title, active))
-        .child(label(&it.artist, 13., DIM))
-}
 pub(super) fn primary(node: El) -> El {
     node.fill(rgb(PRIMARY))
         .hover_fill(rgb(theme::PRIMARY_HOVER))
@@ -265,14 +268,15 @@ pub(super) fn secondary(node: El) -> El {
         .press_fill(rgb(BORDER))
 }
 pub(super) fn click(key: impl Into<String>, a: A) -> El {
-    let node = line().key(key.into()).role("button").focusable(true);
+    button_action(line().key(key.into()).radius(9.).hover_fill(rgb(HOVER)), a)
+}
+pub(super) fn button_action(node: El, a: A) -> El {
+    let node = node.role("button").focusable(true);
     let node = if let Some(hint) = commands::hint(&a) {
         node.help(hint).label(hint)
     } else {
         node
     };
-    node.radius(9.)
-        .cursor(Cursor::Pointer)
-        .hover_fill(rgb(HOVER))
+    node.cursor(Cursor::Pointer)
         .on_press(move |s: &mut Music, tx: &mut Tx| s.act(a.clone(), tx))
 }

@@ -1,5 +1,11 @@
 use super::*;
 
+pub(super) struct Drag {
+    pub title: String,
+    pub point: [f32; 2],
+    pub playlist: Option<String>,
+}
+
 #[derive(Clone)]
 pub(super) enum DropTarget {
     Queue(usize),
@@ -26,6 +32,7 @@ impl Music {
                 if d.cancelled() || generation != s.m.generation {
                     s.dragging = None;
                     s.marker = None;
+                    tx.instant();
                     return;
                 }
                 match d.phase {
@@ -41,10 +48,15 @@ impl Music {
                         if dropping {
                             s.dragging = None;
                         } else {
-                            if let Some((_, point)) = &mut s.dragging {
-                                *point = [x, y];
+                            if let Some(drag) = &mut s.dragging {
+                                drag.point = [x, y];
+                                drag.playlist = None;
                             } else {
-                                s.dragging = Some((s.drag_title(&source), [x, y]));
+                                s.dragging = Some(Drag {
+                                    title: s.drag_title(&source),
+                                    point: [x, y],
+                                    playlist: None,
+                                });
                             }
                             s.scroll_drag(x, y, tx);
                         }
@@ -113,8 +125,14 @@ impl Music {
                                             s.queue_drop(&source, QueueGap::Enqueue)
                                         }
                                     }
-                                    DropTarget::Playlist(id) if dropping => {
-                                        s.add_to(&source, Some(id.clone()))
+                                    DropTarget::Playlist(id)
+                                        if !matches!(source, Source::Playlist(_)) =>
+                                    {
+                                        if dropping {
+                                            s.add_to(&source, Some(id.clone()))
+                                        } else if let Some(drag) = &mut s.dragging {
+                                            drag.playlist = Some(id.clone());
+                                        }
                                     }
                                     _ => continue,
                                 }

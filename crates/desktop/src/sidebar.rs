@@ -1,4 +1,27 @@
 use super::*;
+use std::time::{Duration, SystemTime};
+
+#[derive(Default)]
+pub(super) enum PendingBadge {
+    #[default]
+    Hidden,
+    Waiting(f64),
+    Visible,
+}
+
+impl PendingBadge {
+    pub fn poll(&mut self, now: f64) -> bool {
+        if matches!(self, Self::Waiting(at) if now >= *at) {
+            *self = Self::Visible;
+            return true;
+        }
+        false
+    }
+
+    pub fn visible(&self) -> bool {
+        matches!(self, Self::Visible)
+    }
+}
 
 fn sidebar_button(key: impl Into<String>, action: A) -> El {
     click(key, action).focusable(false)
@@ -20,6 +43,33 @@ pub(super) fn sidebar_frame(header: El, links: El) -> El {
 }
 
 impl Music {
+    // Automatic listen submissions stay in Server & sync. Only explicit
+    // playlist and favorite edits need a delayed reminder in the library.
+    pub(super) fn oldest_edit(&self) -> Option<SystemTime> {
+        self.m
+            .oldest_playlist_edit
+            .into_iter()
+            .chain(self.m.personal_pending.oldest_edit)
+            .min()
+    }
+
+    pub(super) fn update_pending_badge(&mut self, tx: &mut Tx) {
+        self.pending_badge = match self.oldest_edit() {
+            None => PendingBadge::Hidden,
+            Some(since) => {
+                let delay =
+                    Duration::from_secs(60).saturating_sub(since.elapsed().unwrap_or_default());
+                if delay.is_zero() {
+                    PendingBadge::Visible
+                } else {
+                    let at = tx.clock() + delay.as_secs_f64();
+                    tx.wake_at(at);
+                    PendingBadge::Waiting(at)
+                }
+            }
+        };
+    }
+
     pub(super) fn sidebar_link(
         &self,
         key: impl Into<String>,
@@ -107,22 +157,30 @@ impl Music {
         for (i, p) in m.entries.iter().enumerate() {
             let (id, name) = (&p.id, &p.name);
             let on = matches!(&m.view,View::Playlist{id:k,..} if k==id);
-            playlists = playlists.child(
-                self.draggable(
-                    self.sidebar_link(
-                        format!("playlist-{i}"),
-                        if on { PlaylistFill } else { Playlist },
-                        name,
-                        on,
-                        A::Open(View::Playlist {
-                            id: id.clone(),
-                            name: name.clone(),
-                        }),
-                    )
-                    .data(DropTarget::Playlist(id.clone())),
-                    Source::Playlist(id.clone()),
-                ),
-            )
+            let mut link = self.sidebar_link(
+                format!("playlist-{i}"),
+                if on { PlaylistFill } else { Playlist },
+                name,
+                on,
+                A::Open(View::Playlist {
+                    id: id.clone(),
+                    name: name.clone(),
+                }),
+            );
+            if !p.readonly {
+                link = link.data(DropTarget::Playlist(id.clone()));
+                if self.dragging.as_ref().and_then(|d| d.playlist.as_ref()) == Some(id) {
+                    link = link.fill(rgb(SELECT)).hover_fill(rgb(SELECT)).child(
+                        el().key("playlist-drop")
+                            .absolute(0., 0.)
+                            .w_full()
+                            .h_full()
+                            .radius(9.)
+                            .border(1.5, rgb(INK).alpha(0.85)),
+                    );
+                }
+            }
+            playlists = playlists.child(self.draggable(link, Source::Playlist(id.clone())));
         }
         let mut server = col().grow(1.).min_w(0.).child(weight(
             if m.server.is_empty() {
@@ -136,6 +194,21 @@ impl Music {
         ));
         if !m.username.is_empty() {
             server = server.child(label(&m.username, 12., DIM));
+        }
+        let mut gear = el()
+            .size(19., 19.)
+            .child(self.icon_at(GearSix, NAV_INK, 19.));
+        if self.pending_badge.visible() {
+            gear = gear.child(
+                el().key("pending-dot")
+                    .label("Changes pending")
+                    .help("Unsynced changes in Server & sync")
+                    .absolute(12., -4.)
+                    .size(11., 11.)
+                    .radius(5.5)
+                    .fill(rgb(INK))
+                    .border(2., rgb(SIDE)),
+            );
         }
         let footer = sidebar_button("server", A::Settings(Section::General))
             .label(if m.server.is_empty() {
@@ -155,7 +228,7 @@ impl Music {
                     .child(self.icon_at(HardDrives, INK, 18.)),
             )
             .child(server)
-            .child(self.icon_at(GearSix, NAV_INK, 19.));
+            .child(gear);
         let mut sidebar = sidebar_frame(history, links)
             .child(popovers::divider().mx(10.).mt(12.).mb(10.))
             .child(head)
@@ -170,17 +243,6 @@ impl Music {
             );
         if !m.progress.is_empty() {
             sidebar = sidebar.child(label(&m.progress, 12., DIM).px(10.).py(8.))
-        }
-        if !m.pending_changes.is_empty() || !m.personal_pending.is_empty() {
-            sidebar = sidebar.child(
-                sidebar_button("pending", A::Settings(Section::ServerSync))
-                    .label("Changes pending")
-                    .h(38.)
-                    .gap(6.)
-                    .px(6.)
-                    .child(self.icon(WarningCircle, INK))
-                    .child(label("Review pending changes", 13., INK).shrink()),
-            )
         }
         sidebar
             .child(popovers::divider().mx(10.))

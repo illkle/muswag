@@ -45,7 +45,7 @@ struct Music {
     playing_rows: RefCell<HashMap<usize, bool>>,
     meter: Cell<bool>,
     m: Model<Pixels>,
-    dragging: Option<(String, [f32; 2])>,
+    dragging: Option<drag::Drag>,
     marker: Option<[f32; 3]>,
     revision: u64,
     zoom: Cell<f32>,
@@ -54,9 +54,11 @@ struct Music {
     shuffle_opacity: rune::Live<f32>,
     filter_offset: rune::Live<[f32; 2]>,
     filter_width: rune::Live<f32>,
+    filter_kind: Cell<Option<Media>>,
     target: Source,
     fields: Vec<TextEdit>,
     pending_setting: Option<(usize, f64)>,
+    pending_badge: sidebar::PendingBadge,
     settings_menu: Option<preferences::Menu>,
     custom_intervals: [bool; AUDIO_LIMIT],
     search: TextEdit,
@@ -102,9 +104,11 @@ impl Music {
             shuffle_opacity: rune::Live::new(0.),
             filter_offset: rune::Live::new([0., 0.]),
             filter_width: rune::Live::new(0.),
+            filter_kind: Cell::new(None),
             target: Source::Rows(0),
             fields: vec![],
             pending_setting: None,
+            pending_badge: Default::default(),
             settings_menu: None,
             custom_intervals: [false; AUDIO_LIMIT],
             search: TextEdit::new(""),
@@ -130,7 +134,8 @@ fn desktop_app() -> App<Music> {
             if s.pending_setting.is_some_and(|(_, due)| now >= due) {
                 s.flush_setting();
             }
-            s.poll(now, tx)
+            let badge_changed = s.pending_badge.poll(now);
+            s.poll(now, tx) || badge_changed
         }),
         min_size: Some((900., 600.)),
         ..AppSpec::new("muswag", (WIDTH, HEIGHT), || unreachable!(), Music::view)

@@ -2,6 +2,7 @@
 //! remain distinguishable from a request that never reached the server.
 use super::refresh::advance_version;
 use super::*;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug)]
 pub struct Edit {
@@ -93,6 +94,7 @@ pub fn not_sent(error: &anyhow::Error) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pending {
     pub edits: i64,
+    pub oldest_edit: Option<SystemTime>,
     pub listens: i64,
     pub issues: Vec<Issue>,
     last_edit: i64,
@@ -115,10 +117,11 @@ pub(super) const PENDING_LISTENS: &str = "SELECT count(*),coalesce(max(seq),0) F
      WHERE delivery='pending' OR delivery='uncertain' OR delivery='rejected'";
 
 pub(crate) fn pending(db: &rusqlite::Connection, sending: Option<i64>) -> Result<Pending> {
-    let (edits, last_edit) = db.query_row(
-        "SELECT count(*),coalesce(max(revision),0) FROM favorite_edits",
+    let (edits, last_edit, oldest) = db.query_row(
+        "SELECT count(*),coalesce(max(revision),0),unixepoch(min(changed),'subsec')
+         FROM favorite_edits",
         [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<f64>>(2)?)),
     )?;
     let (listens, last_listen) =
         db.query_row(PENDING_LISTENS, [], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -165,6 +168,9 @@ pub(crate) fn pending(db: &rusqlite::Connection, sending: Option<i64>) -> Result
     }
     Ok(Pending {
         edits,
+        oldest_edit: oldest
+            .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
+            .map(|age| UNIX_EPOCH + age),
         listens,
         issues,
         last_edit,

@@ -161,6 +161,57 @@ fn context_menu_creates_a_playlist_with_the_selected_tracks_in_display_order() -
 }
 
 #[test]
+fn dropping_a_song_adds_it_only_to_the_highlighted_playlist() -> Result<()> {
+    use muswag_library::{Record, Snapshot};
+    let (profile, mut db) = Profile::new()?;
+    db.replace(&Snapshot {
+        songs: vec![Record {
+            id: "track".into(),
+            title: "Song".into(),
+            ..Default::default()
+        }],
+        playlists: ["A", "B"]
+            .map(|name| Playlist {
+                id: name.into(),
+                name: name.into(),
+                ..Default::default()
+            })
+            .to_vec(),
+        ..Default::default()
+    })?;
+    db.prepare_search();
+    drop(db);
+    let (mut rt, events) = profile.launch()?;
+    wait(&mut rt, &events, |m| {
+        m.item(0).is_some() && m.entries.len() == 2
+    })?;
+    let target = rt.state.m.entries[1].id.clone();
+    let (x, y) = rt.find("row-0").unwrap();
+    rt.pointer_down(x, y);
+    for id in ["playlist-0", "playlist-1"] {
+        let (x, y) = rt.find(id).unwrap();
+        rt.pointer_move(x, y);
+        draw(&mut rt);
+        assert_eq!(
+            rt.presented("playlist-drop").unwrap().0,
+            rt.presented(id).unwrap().0
+        );
+    }
+    let (x, y) = rt.find("playlist-1").unwrap();
+    rt.pointer_up(x, y);
+    wait(&mut rt, &events, |m| !m.pending_changes.is_empty())?;
+    assert!(rt.presented("playlist-drop").is_none());
+    drop(rt);
+    let db = Library::open(profile.dir.path(), None)?;
+    let pending = db.pending()?;
+    assert_eq!(pending.len(), 1);
+    let saved = pending[0].local.as_ref().unwrap();
+    assert_eq!(saved.id, target);
+    assert_eq!(saved.songs, ["track"]);
+    Ok(())
+}
+
+#[test]
 fn connection_check_can_recover_without_a_library_sync() -> Result<()> {
     let (profile, db) = Profile::new()?;
     drop(db);
@@ -332,16 +383,23 @@ fn conflict_buttons_preserve_the_server_playlist_and_only_copy_on_request() -> R
     for copy in [false, true] {
         let (profile, mut db) = Profile::new()?;
         let (remote, local) = conflict(&mut db)?;
+        let mut draft = db.outbox("p")?.unwrap();
+        draft.queued_at = SystemTime::now() - Duration::from_secs(75);
+        db.save_outbox("p", &draft)?;
         drop(db);
 
         let (mut rt, events) = profile.launch()?;
         assert_eq!(rt.state.m.pending_changes.len(), 1);
+        assert!(rt.presented("pending-dot").is_some());
         rt.update(|s, tx| s.act(A::Settings(Section::ServerSync), tx));
         draw(&mut rt);
         rt.click(if copy { "copy-0" } else { "discard-0" });
         wait(&mut rt, &events, |m| {
             m.pending_changes.iter().all(|c| c.id() != "p")
         })?;
+        rt.click("back-to-library");
+        draw(&mut rt);
+        assert!(rt.presented("pending-dot").is_none());
         drop(rt);
         let db = Library::open(profile.dir.path(), None)?;
         assert!(db.playlists()?.contains(&remote));

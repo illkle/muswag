@@ -2,6 +2,7 @@
 // never the live queue of local edits. Playback and browsing remain available.
 use super::*;
 use muswag_library::playlists::{Operation, Plan, Remote};
+use std::time::SystemTime;
 
 #[derive(Default)]
 pub(super) struct Writes {
@@ -21,17 +22,22 @@ struct Retry {
 impl State {
     pub(super) fn schedule_edits(&mut self) -> Result<()> {
         let mut issues = HashMap::new();
+        let mut oldest: Option<SystemTime> = None;
         let pending = self.db.pending()?;
         self.writes.queued = !pending.is_empty() || self.writes.logout;
         for edit in pending {
             let id = edit.id();
-            if let Some(issue) = self.db.outbox(id)?.and_then(|b| b.issue) {
+            let Some(outbox) = self.db.outbox(id)? else {
+                continue;
+            };
+            oldest = Some(oldest.map_or(outbox.queued_at, |time| time.min(outbox.queued_at)));
+            if let Some(issue) = outbox.issue {
                 issues.insert(id.into(), issue);
             } else if let Some(retry) = self.writes.pauses.get(id) {
                 issues.insert(id.into(), retry.message.clone());
             }
         }
-        self.emit(Event::PlaylistIssues(issues));
+        self.emit(Event::PlaylistIssues(issues, oldest));
         Ok(())
     }
 
