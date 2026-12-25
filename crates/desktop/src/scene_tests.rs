@@ -1754,6 +1754,85 @@ fn playing_row_transitions_on_gpu() {
 }
 
 #[test]
+fn returning_to_home_during_playback_keeps_both_single_album_shelves() {
+    let mut rt = scene_size((960., 660.));
+    rt.update(|s, tx| {
+        s.m.prefs.theme = Theme::Light;
+        s.m.view = View::Album {
+            id: "album".into(),
+            name: "Fixture".into(),
+        };
+        let album = Item {
+            id: "album".into(),
+            title: "Fixture".into(),
+            artist: "Local Artist".into(),
+            cover: "cover".into(),
+            ..Default::default()
+        };
+        s.m.detail = Some(album.clone());
+        s.m.home = [vec![album.clone()], vec![album]];
+        s.m.now = s.m.item(3).cloned();
+        s.events(vec![Event::Player(Update::Pause(false))], tx);
+    });
+    rt.set_shader_status(&playing::SHADER, rune::ShaderStatus::Ready);
+    draw(&mut rt);
+    assert!(rt.presented("play-status-3").is_some());
+    rt.click("Home");
+    rt.frame(0.016);
+    rt.pointer_move(1., 1.);
+    draw(&mut rt);
+    for i in 1..=4 {
+        rt.update(|s, tx| s.events(vec![Event::Position(i as f64, [0.; BAND_COUNT])], tx));
+        draw(&mut rt);
+        for key in ["home-0-0", "home-1-0"] {
+            assert!(rt.presented(key).is_some());
+        }
+    }
+}
+
+#[test]
+fn home_reclamps_both_shelves_when_history_shrinks() {
+    let mut rt = scene_size((960., 660.));
+    let update = |n: usize| {
+        Event::Stats(
+            Default::default(),
+            std::array::from_fn(|_| {
+                (0..n)
+                    .map(|j| Item {
+                        id: j.to_string(),
+                        title: format!("Album {j}"),
+                        cover: format!("cover-{j}"),
+                        ..Default::default()
+                    })
+                    .collect()
+            }),
+        )
+    };
+    rt.update(|s, tx| s.events(vec![update(20)], tx));
+    rt.click("Home");
+    draw(&mut rt);
+    for i in 0..2 {
+        assert!(rt.presented(&format!("home-{i}-19")).is_none());
+    }
+    rt.update(|_, tx| {
+        for i in 0..2 {
+            tx.scroll_to_instant(format!("home-shelf-{i}"), 10000., 0.);
+        }
+    });
+    draw(&mut rt);
+    for i in 0..2 {
+        assert!(rt.state.home_offsets[i] > 0.);
+        assert!(rt.presented(&format!("home-{i}-19")).is_some());
+    }
+    rt.update(|s, tx| s.events(vec![update(1)], tx));
+    draw(&mut rt);
+    for i in 0..2 {
+        assert_eq!(rt.state.home_offsets[i], 0.);
+        assert!(rt.presented(&format!("home-{i}-0")).is_some());
+    }
+}
+
+#[test]
 fn home_shelves_scroll_independently_and_open_the_visible_album() {
     for list in 0..2 {
         let mut rt = scene();

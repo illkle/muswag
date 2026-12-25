@@ -150,37 +150,43 @@ impl Music {
         } else {
             per_col as f32 * step + 4.
         };
-        let items = row()
-            .key(format!("home-columns-{list}"))
-            .gap(gap)
-            .virtual_cols(
-                count,
-                cell,
-                move |_: &Self, col| format!("home-column-{list}-{col}").into(),
-                move |s: &Self, c| {
-                    let start = c * per_col;
-                    let albums = &s.m.home[list];
-                    if recent {
-                        s.recent(start, &albums[start], cell)
-                    } else {
-                        let mut column = col().w(cell).gap(4.);
-                        for (i, it) in albums.iter().enumerate().skip(start).take(per_col) {
-                            column = column.child(s.frequent(i, it, cell, step));
-                        }
-                        column
+        // Home requests only 20 albums per shelf. Stable columns avoid reusing
+        // virtual list paint data when switching from a playing album to Home.
+        // Keep one spare column on either side without fetching distant covers.
+        let stride = cell + gap;
+        let first = (self.home_offsets[list] / stride) as usize;
+        let render = first.saturating_sub(1)..=first + (width / stride).ceil() as usize + 1;
+        let mut items = row().key(format!("home-columns-{list}")).gap(gap);
+        for (c, chunk) in albums.chunks(per_col).enumerate() {
+            let mut column = col()
+                .key(format!("home-column-{list}-{c}"))
+                .size(cell, shelf_height)
+                .gap(4.);
+            if render.contains(&c) {
+                let start = c * per_col;
+                if recent {
+                    column = column.child(self.recent(start, &chunk[0], cell));
+                } else {
+                    for (i, it) in chunk.iter().enumerate() {
+                        column = column.child(self.frequent(start + i, it, cell, step));
                     }
-                },
-            )
-            .virtual_rows_version(self.revision);
+                }
+            }
+            items = items.child(column);
+        }
         row()
             .key(format!("home-shelf-{list}"))
             .size(width, shelf_height)
             .scroll_x()
             .scroll_x_wheel(true)
             .scroll_mouse_drag(true)
-            .on_scroll_offset({
-                let offset = self.home_offsets[list].clone();
-                move |pos| offset.set(pos.offset[0])
+            .on_scroll_offset_state(move |s: &mut Self, pos, tx| {
+                s.home_offsets[list] = pos.offset[0];
+                if (pos.offset[0] / stride) as usize != first {
+                    s.refresh_library();
+                } else {
+                    tx.live_only();
+                }
             })
             .child(items)
             .scroll_bar_styled(bar_style().horizontal())

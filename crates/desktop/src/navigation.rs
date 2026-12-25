@@ -48,8 +48,8 @@ impl History {
 impl Music {
     pub(super) fn restore_inner_lists(&self, tx: &mut Tx) {
         if self.m.view == View::Home {
-            for (list, offset) in self.home_offsets.iter().enumerate() {
-                tx.scroll_to_instant(format!("home-shelf-{list}"), offset.get(), 0.);
+            for (list, offset) in self.home_offsets.into_iter().enumerate() {
+                tx.scroll_to_instant(format!("home-shelf-{list}"), offset, 0.);
             }
         } else if let View::Discography { id, favorites, .. } = &self.m.view
             && let Some(i) = self

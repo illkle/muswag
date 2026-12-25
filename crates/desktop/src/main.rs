@@ -63,7 +63,7 @@ struct Music {
     seeking: Option<(u64, f64)>,
     history: navigation::History,
     offset: Rc<Cell<rune::ScrollPos>>,
-    home_offsets: [Rc<Cell<f32>>; 2],
+    home_offsets: [f32; 2],
     queue_offset: Rc<Cell<rune::ScrollPos>>,
     layout: Cell<Layout>,
     updates: updates::Status,
