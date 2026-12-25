@@ -147,25 +147,37 @@ impl Music {
             rail = rail.child(self.seek_track());
         }
         let waiting = !volume && self.seek_bar.waiting && self.seeking.is_none();
-        // Leave contrast for the sweep over the already played portion too.
-        let played = if waiting {
-            rgb(INK).mix(rgb(DIM), 0.38)
+        let colors = if volume || waiting {
+            palette::NEUTRAL
         } else {
-            rgb(INK)
+            self.playing_palette()
+        };
+        let progress_fill = el().h_full().radius(2.).w_frac(progress);
+        let progress_fill = if waiting {
+            // Leave contrast for the sweep over the already played portion too.
+            progress_fill.fill(rgb(INK).mix(rgb(DIM), 0.38))
+        } else if colors != palette::NEUTRAL {
+            // Echo the cover on the playhead. Keep it brighter than the
+            // buffer in dark mode, and darker than the buffer in light mode.
+            let light = theme::light();
+            let [edge, face] = colors.button_colors(light);
+            let accent = |c: Color| c.mix(rgb(INK), if light { 0.18 } else { 0.36 });
+            progress_fill.linear_gradient(
+                std::f32::consts::FRAC_PI_2,
+                [(0., accent(edge)), (1., accent(face))],
+            )
+        } else {
+            progress_fill.fill(rgb(INK))
         };
         rail = rail.child(
-            el().h_full()
-                .radius(2.)
-                .w_frac(progress)
-                .fill(played)
-                .child(
-                    el().key(if volume { "volume-thumb" } else { "seek-thumb" })
-                        .pin(None, Some(-4.), Some(-6.), None)
-                        .size(12., 12.)
-                        .radius(6.)
-                        .fill(rgb(INK))
-                        .group_opacity(0., 1.),
-                ),
+            progress_fill.child(
+                el().key(if volume { "volume-thumb" } else { "seek-thumb" })
+                    .pin(None, Some(-4.), Some(-6.), None)
+                    .size(12., 12.)
+                    .radius(6.)
+                    .fill(rgb(INK))
+                    .group_opacity(0., 1.),
+            ),
         );
         if waiting {
             rail = rail.child(self.wait_sweep(reduced));
@@ -209,41 +221,47 @@ impl Music {
             d.grow(1.).disabled(m.duration <= 0.)
         }
     }
-    pub(super) fn player(&self, l: Layout, h: f32, reduced: bool) -> El {
-        let m = &self.m;
-        let time_width = if m.duration >= 3600. { 58. } else { 36. };
-        let width = l.main - 2. * l.player_inset;
-        let compact = width < 420.;
-        let button_size = if compact { 26. } else { 32. };
-        let gap = if compact { 2. } else { 4. };
-        let controls_width = 5. * button_size + 4. * gap + 8.;
-        let side = (width - 18. - controls_width) / 2.;
-        let mut current = line().w(side).gap(10.).min_w(0.);
-        if let Some(it) = &m.now {
-            current = current
-                .key("now-playing")
-                .label(format!("{} by {}", it.title, it.artist))
-                .child(self.draggable(self.art(it, 40.), Source::Track(it.id.clone())))
-                .child(
-                    self.draggable(
-                        col()
-                            .grow(1.)
-                            .shrink()
-                            .min_w(0.)
-                            .child(label(&it.title, 14., INK))
-                            .child(credits(it, 12.)),
-                        Source::Track(it.id.clone()),
-                    ),
-                );
-            if side >= 152. {
-                current = current.child(self.heart("now-star", Media::Song, it));
-            }
+
+    fn current_track(&self, width: f32, size: f32) -> El {
+        let mut current = line()
+            .w(width)
+            .gap(if size < 40. { 6. } else { 12. })
+            .min_w(0.);
+        let Some(it) = &self.m.now else {
+            return current
+                .child(record(size))
+                .child(label("Nothing playing", 14., DIM).shrink());
+        };
+        let title_size = if width < 150. {
+            13.
+        } else if size < 48. {
+            14.
         } else {
-            current = current
-                .child(self.icon(MusicNotes, DIM))
-                .child(label("Nothing playing", 14., DIM).shrink())
+            15.
+        };
+        let details = col()
+            .min_w(0.)
+            .shrink()
+            .gap(1.)
+            .child(weight(&it.title, title_size, INK, 570.).help(&it.title))
+            .child(credits(it, 13.));
+        current = current
+            .key("now-playing")
+            .label(format!("{} by {}", it.title, it.artist))
+            .child(self.draggable(
+                self.art(it, size).key("now-cover"),
+                Source::Track(it.id.clone()),
+            ))
+            .child(self.draggable(details, Source::Track(it.id.clone())));
+        if width >= 188. {
+            current = current.child(self.heart("now-star", Media::Song, it));
         }
-        let mut controls = line().gap(gap);
+        current
+    }
+
+    fn controls(&self, size: f32, gap: f32) -> El {
+        let m = &self.m;
+        let mut controls = line().gap(gap).center();
         for (j, (icon, c, a)) in m.transport().into_iter().enumerate() {
             let disabled = match j {
                 0 => m.now.is_none() && m.source_name.is_empty() && !m.shuffle,
@@ -251,81 +269,139 @@ impl Music {
                 2 => m.now.is_none() && m.upcoming.is_empty(),
                 _ => m.upcoming.is_empty(),
             };
-            let button = click(format!("control-{j}"), a)
-                .size(button_size, button_size)
-                .disabled(disabled)
-                .opacity(if disabled { 0.5 } else { 1. })
-                .center()
-                .child(self.icon(icon, c));
-            controls = controls.child(if j == 2 {
-                primary(button).radius(16.).mx(4.)
+            let n = if j == 2 { size + 6. } else { size };
+            let icon_size = if size < 30. {
+                15.
+            } else if j == 2 {
+                20.
             } else {
-                button
-            })
-        }
-        let mut volume = line().w(side).gap(5.).justify_end().child(
-            click("mute", A::Mute)
-                .size(30., 30.)
+                18.
+            };
+            let button = click(format!("control-{j}"), a)
+                .size(n, n)
+                .disabled(disabled)
+                .opacity(if disabled { 0.45 } else { 1. })
                 .center()
-                .child(self.icon(m.volume_icon(), INK)),
-        );
-        if width >= 552. {
-            volume = volume.child(self.slider(true, reduced))
+                .child(self.icon_at(icon, c, icon_size));
+            controls = controls.child(match j {
+                0 if m.shuffle => button.fill(rgb(SELECT)).a11y_selected(true).child(
+                    el().absolute(size / 2. - 1.5, size - 5.)
+                        .size(3., 3.)
+                        .radius(1.5)
+                        .fill(rgb(INK)),
+                ),
+                2 => primary(button).radius(n / 2.),
+                _ => button,
+            });
         }
+        let open = m.prefs.queue_open;
         let toggle = click("toggle", A::ShowQueue)
-            .size(30., 30.)
+            .size(size, size)
             .center()
-            .child(self.icon(if m.prefs.queue_open { QueueFill } else { Queue }, INK));
-        volume = volume.child(if m.prefs.queue_open {
+            .a11y_selected(open)
+            .child(self.icon_at(
+                if open { QueueFill } else { Queue },
+                if open { INK } else { NAV_INK },
+                if size < 30. { 16. } else { 19. },
+            ));
+        controls.child(if open {
             toggle.fill(rgb(SELECT))
         } else {
             toggle
-        });
-        col()
+        })
+    }
+
+    fn timeline(&self, reduced: bool) -> El {
+        let m = &self.m;
+        let time_width = if m.duration >= 3600. { 54. } else { 34. };
+        let stamp = |t| {
+            if m.now.is_some() {
+                time(t)
+            } else {
+                "–:––".into()
+            }
+        };
+        line()
+            .gap(8.)
+            .child(
+                line()
+                    .w(time_width)
+                    .justify_end()
+                    .child(figure(stamp(self.elapsed()), DIM).key("elapsed")),
+            )
+            .child(self.slider(false, reduced))
+            .child(figure(stamp(m.duration), DIM).w(time_width))
+    }
+
+    pub(super) fn player(&self, l: Layout, h: f32, reduced: bool) -> El {
+        let width = l.main - 2. * l.player_inset;
+        let tight = width < 440.;
+        let stacked = width < 700.;
+        let inset = if tight { 9. } else { 14. };
+        let inside = width - 2. * inset;
+        let (size, gap) = if tight { (26., 1.) } else { (32., 7.) };
+        let mut panel = col()
             .key("player")
             // Catch hover and clicks in the gaps while keeping the library scrollable.
             .on_press(|_: &mut Self| {})
             .role("group")
             .wheel_passes_below()
-            .absolute(l.player_inset, h - 83.)
-            .size(width, 78.)
-            .radius(11.)
+            .absolute(l.player_inset, h - PLAYER + 4.)
+            .size(width, 80.)
+            .radius(17.)
             .fill(rgb(PANEL))
-            .border(1., rgb(BORDER))
-            .padding(9.)
-            .gap(4.)
-            .child(
-                line()
-                    .h(40.)
-                    .child(current)
-                    .child(controls.child(el().w(button_size)))
-                    .child(volume),
+            .border(1., rgb(TRACK))
+            .shadow(
+                4.,
+                22.,
+                Color::BLACK.alpha(if theme::light() { 0.12 } else { 0.38 }),
             )
-            .child(
+            .px(inset)
+            .justify_center()
+            .gap(6.);
+        if let Some(it) = &self.m.now {
+            panel = panel.child(self.artwork_glow(it, [240., 98.], [0., 0.42]).radius(17.));
+        }
+        let controls = self.controls(size, gap);
+        let mut volume = line().gap(5.).justify_end().child(
+            click("mute", A::Mute)
+                .size(size, size)
+                .center()
+                .child(self.icon_at(self.m.volume_icon(), NAV_INK, 18.)),
+        );
+        let slider = width >= 552.;
+        if slider {
+            volume = volume.child(self.slider(true, reduced));
+        }
+
+        if stacked {
+            // Reserve controls first, then give every remaining point to the title.
+            let controls_width = 5. * size + 6. + 4. * gap;
+            let right = size + if slider { 117. } else { 0. };
+            let current = self.current_track(
+                inside - controls_width - right - 12.,
+                if tight { 34. } else { 42. },
+            );
+            panel
+                .child(line().gap(6.).child(current).child(controls).child(volume))
+                .child(self.timeline(reduced))
+        } else {
+            // Round the insets before sizing the rail so its two ends and
+            // the animated buffering mask share the same pixel boundaries.
+            let side = ((inside - (inside * 0.43).min(452.)) / 2.).round();
+            let rail = inside - 2. * side;
+            panel.child(
                 line()
-                    .gap(8.)
+                    .child(self.current_track(side, if side < 224. { 44. } else { 52. }))
                     .child(
-                        label(
-                            if m.now.is_some() {
-                                time(self.elapsed())
-                            } else {
-                                "–:––".into()
-                            },
-                            12.,
-                            DIM,
-                        )
-                        .key("elapsed")
-                        .w(time_width),
+                        col()
+                            .w(rail)
+                            .gap(6.)
+                            .child(controls)
+                            .child(self.timeline(reduced)),
                     )
-                    .child(self.slider(false, reduced))
-                    .child(right(
-                        if m.now.is_some() {
-                            time(m.duration)
-                        } else {
-                            "–:––".to_string()
-                        },
-                        time_width,
-                    )),
+                    .child(volume.w(side)),
             )
+        }
     }
 }

@@ -54,6 +54,9 @@ pub enum Theme {
 #[serde(default)]
 pub struct Preferences {
     pub theme: Theme,
+    pub favorite_albums_link: bool,
+    pub favorite_artists_link: bool,
+    pub favorite_songs_link: bool,
     pub zoom_steps: i8,
     pub mpv_path: String,
     pub audio_device: String,
@@ -72,6 +75,9 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: Theme::System,
+            favorite_albums_link: false,
+            favorite_artists_link: false,
+            favorite_songs_link: true,
             zoom_steps: 0,
             mpv_path: String::new(),
             audio_device: String::new(),
@@ -110,16 +116,17 @@ pub struct Model<I> {
     star_intents: HashMap<Media, HashMap<String, (bool, usize)>>,
     pub counts: Counts,
     pub home: [Vec<Item>; 2],
-    pub home_page: [usize; 2],
     failures: HashSet<Resource>,
     pub covers_cleared: bool,
     worker: Worker,
     pub view: View,
+    song_order: SongOrder,
     pub search: Search,
     pub total: usize,
     pub back: Vec<View>,
     pub forward: Vec<View>,
     pub artists: Vec<Item>,
+    pub favorite_artists: Vec<Item>,
     pub releases: HashMap<usize, Item>,
     pub playlist_art: Vec<usize>,
     pub server: String,
@@ -232,11 +239,11 @@ impl<I> Model<I> {
             star_intents: Default::default(),
             counts: Default::default(),
             home: Default::default(),
-            home_page: [0, 0],
             failures: Default::default(),
             search: Search::default(),
+            song_order: SongOrder::default(),
             view: if std::env::var("MUSWAG_VIEW").as_deref() == Ok("albums") {
-                View::Albums
+                View::Albums { favorites: false }
             } else {
                 View::songs()
             },
@@ -244,6 +251,7 @@ impl<I> Model<I> {
             back: vec![],
             forward: vec![],
             artists: vec![],
+            favorite_artists: vec![],
             releases: HashMap::new(),
             playlist_art: vec![],
             server: String::new(),

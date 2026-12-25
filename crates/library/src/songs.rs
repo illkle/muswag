@@ -65,7 +65,7 @@ impl SongOrder {
             descending: sort.ends_with("-desc"),
         }
     }
-    fn column(self) -> &'static str {
+    pub(crate) fn column(self) -> &'static str {
         match self.field {
             SongField::Title => "title_key",
             SongField::Artist => "artist_key",
@@ -80,6 +80,27 @@ impl SongOrder {
             "ASC"
         };
         format!("{} {direction}, id {direction}", self.column())
+    }
+}
+
+impl Record {
+    pub(crate) fn album_sort_key(&self) -> String {
+        let num = |n: Option<usize>| n.map(|i| format!("{i:06}")).unwrap_or_default();
+        format!(
+            "{}\x01{}\x01{}\x01{}",
+            sort_key(&self.album),
+            self.album_id,
+            num(self.disc),
+            num(self.track)
+        )
+    }
+
+    pub(crate) fn song_sort_key(&self, field: SongField) -> String {
+        match field {
+            SongField::Title => sort_key(&self.title),
+            SongField::Artist => format!("{}\x01{}", sort_key(&self.artist), self.album_sort_key()),
+            SongField::Album => self.album_sort_key(),
+        }
     }
 }
 

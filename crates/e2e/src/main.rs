@@ -303,7 +303,7 @@ fn playlists(mut app: App, profile: &Path, faults: &Faults, client: &Client) -> 
     until("offline edit reconciled", || {
         Ok(app.find(pending)?.is_none() && order(&[3, 2])?)
     })?;
-    app.click("refresh-page")?;
+    app.input(json!([{"type":"key","name":"r","cmd":true,"shift":true}]))?;
     until("fresh album after manual retry", || {
         Ok(app.find("id:saved-page")?.is_none())
     })?;
@@ -391,7 +391,7 @@ fn favorites(app: &mut App, faults: &Faults, client: &Client, profile: &Path) ->
         Ok(db.favorite_page(Media::Song, 0, 1)?.1 == 1 && db.personal_pending(None)?.is_empty())
     })?;
     app.click("Home")?;
-    app.wait("id:refresh-page")?;
+    app.wait("id:search-field")?;
     until("Home refreshed", || {
         Ok(fresh(&Resource::Recent)? && fresh(&Resource::Frequent)?)
     })?;
@@ -399,7 +399,7 @@ fn favorites(app: &mut App, faults: &Faults, client: &Client, profile: &Path) ->
         faults.album_lists.load(SeqCst) == lists + 2,
         "unexpected Home requests"
     );
-    app.click("Favorites")?;
+    app.click("favorite-Songs")?;
     app.wait("id:row-0 label:'Song 1 by Local Artist'")?;
     app.click("track-star-0")?;
     until("song favorite removed", || {
@@ -407,18 +407,18 @@ fn favorites(app: &mut App, faults: &Faults, client: &Client, profile: &Path) ->
     })?;
 
     // Changes from another client only appear after an explicit refresh while
-    // the one-minute cache is valid. All three tabs share a single response.
+    // the one-minute cache is valid. All three filters share a single response.
     let album = &db.albums("year", 0, 1)?.0[0].id;
     let artist = &db.artists()?[0].id;
     client.set_star(Media::Album, album, true)?;
     client.set_star(Media::Artist, artist, true)?;
-    app.click("favorites-Albums")?;
-    app.wait("id:favorites-Artists")?;
+    app.click("Albums")?;
+    app.click("favorites-filter")?;
     ensure!(
         faults.favorite_reads.load(SeqCst) == favorites,
-        "cache miss changing tabs"
+        "cache miss changing filters"
     );
-    app.click("refresh-page")?;
+    app.input(json!([{"type":"key","name":"r","cmd":true,"shift":true}]))?;
     app.wait("id:tile-star-0 label:'Remove Fixture from favorites'")?;
     app.click("tile-0")?;
     app.wait("id:album-star label:'Remove Fixture from favorites'")?;
@@ -427,10 +427,11 @@ fn favorites(app: &mut App, faults: &Faults, client: &Client, profile: &Path) ->
     until("album favorite removed", || {
         Ok(!db.is_starred(Media::Album, album)? && db.personal_pending(None)?.is_empty())
     })?;
-    app.click("Favorites")?;
-    app.click("favorites-Artists")?;
-    app.wait("id:artist-star-0 label:'Remove Local Artist from favorites'")?;
-    app.click("artist-open-0")?;
+    app.click("server")?;
+    app.click("shortcut-Artists")?;
+    app.click("back-to-library")?;
+    app.click("favorite-Artists")?;
+    app.wait("id:artist-0")?;
     app.wait("id:artist-star label:'Remove Local Artist from favorites'")?;
     until("artist detail", || fresh(&Resource::Artist(artist.clone())))?;
     app.click("artist-star")?;

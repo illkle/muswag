@@ -68,13 +68,14 @@ impl<I> Model<I> {
                 } else {
                     ids.remove(&id);
                 }
-                self.invalidate_favorites();
+                self.invalidate_favorites(kind == Media::Artist);
             }
             Event::Stars(stars) => {
                 self.stars = stars;
-                self.invalidate_favorites();
+                self.invalidate_favorites(true);
             }
             Event::StarBatch(changes) => {
+                let artists = changes.iter().any(|(kind, ..)| *kind == Media::Artist);
                 for (kind, id, wanted) in changes {
                     let ids = self.stars.entry(kind).or_default();
                     if wanted {
@@ -84,7 +85,26 @@ impl<I> Model<I> {
                     }
                 }
                 // A changed star timestamp also changes the position of a row.
-                self.invalidate_favorites();
+                self.invalidate_favorites(artists);
+            }
+            Event::FavoriteArtists(session, artists) if self.session == session => {
+                self.favorite_artists = artists;
+                if self.view.library_filter() == Some((Media::Artist, true)) {
+                    let target = self.resolve_artist(&self.view, true);
+                    if self.view != target {
+                        self.show(target);
+                        if let View::Discography { id, name, .. } = &self.view {
+                            // Membership already came from the shared favorites read.
+                            self.send(Request::OpenPersonal(
+                                View::Artist {
+                                    id: id.clone(),
+                                    name: name.clone(),
+                                },
+                                false,
+                            ));
+                        }
+                    }
+                }
             }
             Event::PersonalPending(pending) => self.personal_pending = pending,
             Event::PersonalError(r) => {
@@ -99,7 +119,7 @@ impl<I> Model<I> {
                 self.album_art.insert(id.clone(), cover);
                 let affected = |view: &View| match view {
                     View::Album { id: other, .. } => other == &id || moved_from.contains(other),
-                    View::Home | View::Artists | View::Favorites(Media::Artist) => false,
+                    View::Home | View::Artists { .. } => false,
                     _ => true,
                 };
                 self.recent.retain(|(v, _)| !affected(v));
@@ -137,6 +157,9 @@ impl<I> Model<I> {
             }
             Event::Library(playlists, artists, edits) => {
                 self.artists = artists;
+                if !self.favorite_artists.is_empty() {
+                    self.send(Request::FavoriteArtists(self.session));
+                }
                 self.update_playlists(playlists, edits, true);
                 // Let Rune finish creating the window before the background
                 // reader competes with it for CPU and disk bandwidth.
@@ -181,7 +204,11 @@ impl<I> Model<I> {
                 if !success {
                     self.error = "Some cached covers could not be removed.".into();
                 }
-                return self.reset_art();
+                let released = self.reset_art();
+                // Resetting the artwork epoch also invalidates any artist
+                // index request in flight for the current account.
+                self.send(Request::FavoriteArtists(self.session));
+                return released;
             }
             Event::CachedImage(key, img, remaining) if key.session == self.session => {
                 if !remaining.is_zero() {
@@ -216,6 +243,7 @@ impl<I> Model<I> {
             // Ignore late replies from a previous view, session or playback order.
             Event::InsertQueued(..)
             | Event::QueuePage(..)
+            | Event::FavoriteArtists(..)
             | Event::SeekHandled(_)
             | Event::Page(..)
             | Event::Jump(..)
@@ -257,7 +285,8 @@ impl<I> Model<I> {
         self.star_intents.clear();
         self.counts.clear();
         self.home = Default::default();
-        self.home_page = [0, 0];
+        self.favorite_artists.clear();
+        self.song_order = SongOrder::default();
         self.failures.clear();
         self.playlist_comments = true;
         self.unplayable.clear();

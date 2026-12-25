@@ -1,0 +1,429 @@
+//! Shared release, playlist and artist headers, and the artist browser.
+use super::*;
+
+fn compact_release(info: &str, fields: usize) -> &str {
+    // Drop the genre first. The full release information stays in the tooltip.
+    info.match_indices('•')
+        .nth(fields - 1)
+        .map_or(info, |(i, _)| info[..i].trim_end())
+}
+
+impl Music {
+    fn hero_art(&self, it: &Item, n: f32) -> El {
+        let m = &self.m;
+        if !matches!(m.view, View::Playlist { .. }) {
+            return self.art(it, n);
+        }
+        if m.playlist_art.len() >= 4 {
+            let side = n / 2.;
+            let mut grid = col().size(n, n).clip_rounded(11.);
+            for i in [0, 2] {
+                let mut pair = row();
+                for j in i..i + 2 {
+                    // Albums can arrive on different pages. Reserve each quadrant.
+                    let tile = match m.item(m.playlist_art[j]) {
+                        Some(song) => self.art(song, side).radius(0.),
+                        None => el().size(side, side).fill(rgb(SELECT)),
+                    };
+                    pair = pair.child(tile.key(format!("playlist-cover-{j}")));
+                }
+                grid = grid.child(pair)
+            }
+            grid
+        } else if let Some(song) = m.playlist_art.first().and_then(|i| m.item(*i)) {
+            self.art(song, n)
+        } else {
+            el().size(n, n)
+                .center()
+                .radius(11.)
+                .gradient(rgb(SELECT), rgb(HOVER))
+                .border(1., rgb(BORDER))
+                .child(self.icon_at(Playlist, DIM, 32.))
+        }
+    }
+
+    fn release_button(&self, node: El, cover: &Item, main: bool) -> El {
+        let colors = self.display_palette(cover);
+        let node = node.radius(7.);
+        if colors == palette::NEUTRAL {
+            return if main {
+                primary(node)
+            } else {
+                secondary(node).border(1., rgb(TRACK))
+            };
+        }
+        let [edge, face] = colors.button_colors(theme::light());
+        let angle = 112_f32.to_radians();
+        let tint = Color::srgb(colors.accents[0]);
+        if main {
+            node.linear_gradient(angle, [(0., edge), (1., face)])
+                .border_gradient(1., Color::WHITE.alpha(0.28), face.alpha(0.10))
+                .shadow(3., 12., tint.alpha(0.16))
+                .hover_fill(edge.mix(rgb(PRIMARY), 0.12))
+                .press_fill(face.mix(rgb(BG), 0.025))
+        } else {
+            let base = rgb(BG);
+            node.linear_gradient(
+                angle,
+                [(0., base.mix(tint, 0.078)), (1., base.mix(tint, 0.028))],
+            )
+            .border_linear_gradient(1., angle, [(0., edge.alpha(0.83)), (1., face.alpha(0.54))])
+            .hover_fill(base.mix(tint, 0.15))
+            .press_fill(base.mix(tint, 0.055))
+        }
+    }
+
+    fn hero_actions(&self, it: &Item, cover: &Item, compact: bool) -> El {
+        let m = &self.m;
+        let size = if compact { 34. } else { 40. };
+        let action = |key, action, icon, title, main| {
+            let node = click(key, action);
+            let ink = if main { BG } else { INK };
+            let b = self
+                .release_button(node, cover, main)
+                .h(size)
+                .center()
+                .gap(7.)
+                .disabled(m.total == 0)
+                .opacity(if m.total == 0 { 0.5 } else { 1. })
+                .child(self.icon(icon, ink));
+            if compact {
+                b.w(size)
+            } else {
+                b.px(21.).child(weight(title, 14., ink, 590.))
+            }
+        };
+        let mut buttons = line()
+            .h(size)
+            .gap(8.)
+            .child(action("play-album", A::PlaySource, PlayFill, "Play", true))
+            .child(action(
+                "shuffle",
+                A::ShuffleSource,
+                Shuffle,
+                "Shuffle",
+                false,
+            ));
+        if let View::Album { .. } | View::Artist { .. } = m.view {
+            let (key, kind) = if matches!(m.view, View::Album { .. }) {
+                ("album-star", Media::Album)
+            } else {
+                ("artist-star", Media::Artist)
+            };
+            buttons = buttons.child(
+                self.heart(key, kind, it)
+                    .size(size, size)
+                    .radius(7.)
+                    .border(1., rgb(TRACK)),
+            );
+        }
+        if let Some(p) = m.current_playlist().filter(|p| !p.readonly) {
+            for (key, icon, action) in [
+                ("edit", PencilSimple, A::Edit(p.id.clone())),
+                ("delete", Trash, A::Delete(p.id.clone())),
+            ] {
+                buttons = buttons.child(
+                    click(key, action)
+                        .size(size, size)
+                        .radius(7.)
+                        .center()
+                        .border(1., rgb(BORDER))
+                        .child(self.icon(icon, NAV_INK)),
+                );
+            }
+        }
+        buttons
+    }
+
+    pub(super) fn hero(&self, it: &Item, l: Layout) -> El {
+        let m = &self.m;
+        let n = l.hero_size();
+        let small = l.main < 640.;
+        let artist = matches!(m.view, View::Artist { .. });
+        let playlist = matches!(m.view, View::Playlist { .. });
+        let title_size = match l.main {
+            w if w < 480. => 24.,
+            w if w < 640. => 30.,
+            w if w < 820. => 36.,
+            _ => 44.,
+        };
+        let art = self.hero_art(it, n).shadow(
+            7.,
+            22.,
+            Color::BLACK.alpha(if theme::light() { 0.13 } else { 0.35 }),
+        );
+        let glow = m
+            .playlist_art
+            .first()
+            .and_then(|i| m.item(*i))
+            .unwrap_or(it);
+        let mut copy = col().grow(1.).min_w(0.).child(
+            weight(&it.title, title_size, INK, 720.)
+                .max_lines(2)
+                .help(&it.title)
+                .key("hero-title"),
+        );
+        if !artist {
+            copy = copy
+                .child(el().h(if small { 2. } else { 6. }))
+                .child(if playlist {
+                    label(&it.artist, if small { 13. } else { 15. }, theme::ROW_TEXT)
+                        .help(&it.artist)
+                        .h(if small { 19. } else { 21. })
+                } else {
+                    row_credits(it, if small { 15. } else { 18. }, theme::ROW_TEXT)
+                });
+        }
+        if !m.metadata.is_empty() {
+            let album = matches!(m.view, View::Album { .. });
+            let full = if album && let Some(n) = m.plays(Media::Album, &it.id).filter(|n| *n > 0) {
+                &format!("{} • {}", m.metadata, play_label(n))
+            } else {
+                &m.metadata
+            };
+            let metadata = if !small {
+                full
+            } else if l.main < 480. && album {
+                compact_release(&m.metadata, 3)
+            } else {
+                &m.metadata
+            };
+            let note = label(metadata, if small { 12. } else { 14. }, DIM)
+                .help(full)
+                .pt(if small { 3. } else { 6. });
+            copy = copy.child(if playlist { note.max_lines(2) } else { note });
+        }
+        let copy = copy
+            .child(el().h(if small { 12. } else { 22. }))
+            .child(self.hero_actions(it, glow, small));
+        let content = if matches!(m.view, View::Album { .. }) {
+            self.draggable(art, Source::Album(it.id.clone(), None))
+        } else {
+            art
+        };
+        line()
+            .h(l.hero_height())
+            .px(8.)
+            .gap(if small { 16. } else { 28. })
+            .child(self.artwork_glow(glow, [n, l.hero_height() / 2.], [n / l.list, 0.5]))
+            .child(content)
+            .child(copy)
+    }
+
+    pub(crate) fn artist_page(&self, l: Layout) -> El {
+        let m = &self.m;
+        let mut page = self.viewport(l.gutter - 8.);
+        if let Some(artist) = &m.detail {
+            page = page.child(self.hero(artist, l).key("artist-header"));
+            for (key, title, range) in [
+                ("artist-albums", "Albums", 0..artist.own_albums),
+                ("appears-on", "Appears on", artist.own_albums..m.total),
+            ] {
+                if range.is_empty() {
+                    continue;
+                }
+                let start = range.start;
+                page = page
+                    .child(
+                        line()
+                            .key(key)
+                            .h(ARTIST_SECTION)
+                            .pl(8.)
+                            .child(weight(title, 21., INK, 640.)),
+                    )
+                    .child(
+                        col()
+                            .key(format!("{key}-grid"))
+                            .virtual_grid(
+                                range.len(),
+                                (l.tile, l.tile + TILE_CAPTION),
+                                move |_: &Self, i| format!("tile-{}", start + i).into(),
+                                move |s, i| s.tile(start + i, l.tile),
+                            )
+                            .virtual_rows_version(m.generation),
+                    );
+            }
+        } else {
+            page = page.child(self.empty_library());
+        }
+        col()
+            .grow(1.)
+            .min_h(0.)
+            .child(page.pb(PLAYER + 16.).scroll_bar_styled(library_bar()))
+    }
+
+    fn artist_browser(&self, l: Layout) -> El {
+        let narrow = l.index_width() < INDEX_WIDTH;
+        let index = col()
+            .key("artist-index")
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                self.m.artist_index(self.m.view.favorites()).len(),
+                ROW,
+                |_: &Self, i| format!("artist-{i}").into(),
+                move |s, i| {
+                    let favorites = s.m.view.favorites();
+                    let artist = &s.m.artist_index(favorites)[i];
+                    let view = artist.discography(favorites);
+                    let active = s.m.view == view;
+                    let mut entry = click(format!("artist-{i}"), A::Open(view))
+                        .label(&artist.title)
+                        .a11y_selected(active)
+                        .w_full()
+                        .h(ROW - 4.)
+                        .gap(11.)
+                        .px(8.)
+                        .child(s.art(artist, 34.));
+                    if narrow {
+                        entry = entry.help(&artist.title);
+                    } else {
+                        entry = entry.child(
+                            weight(
+                                &artist.title,
+                                14.,
+                                if active { INK } else { NAV_INK },
+                                if active { 600. } else { 430. },
+                            )
+                            .shrink(),
+                        );
+                    }
+                    if active {
+                        entry = entry.fill(rgb(SELECT));
+                    }
+                    entry
+                },
+            )
+            .virtual_rows_version(self.revision);
+        col()
+            .key("artist-list")
+            .mt(TOP)
+            .mb(PLAYER)
+            .w(l.index_width() - 1.)
+            .px(if narrow { 8. } else { 12. })
+            .scroll(ScrollSpec::default())
+            .child(index)
+            .scroll_bar_styled(bar_style())
+    }
+
+    pub(crate) fn discography(&self, l: Layout, use_shader: bool) -> El {
+        let m = &self.m;
+        let View::Discography { id, name, .. } = &m.view else {
+            unreachable!()
+        };
+        let inset = (l.main - l.index_width() - l.list) / 2.;
+        let mut tracks = self.viewport(inset).child(
+            line()
+                .key("track-actions")
+                .h(ARTIST_ACTIONS)
+                .gap(8.)
+                .px(8.)
+                .child(
+                    weight(name, if l.list < 420. { 20. } else { 24. }, INK, 660.)
+                        .key("artist-name")
+                        .help(name)
+                        .min_w(0.)
+                        .shrink(),
+                )
+                .child(self.heart(
+                    "artist-star",
+                    Media::Artist,
+                    &Item {
+                        id: id.clone(),
+                        title: name.clone(),
+                        ..Default::default()
+                    },
+                ))
+                .child(self.shuffle_button(l.list < 420.).ml(4.)),
+        );
+        if m.total == 0 {
+            tracks = tracks.child(self.empty_library());
+        } else {
+            let list = col()
+                .key("releases")
+                .growth(GrowthSpec::default())
+                .virtual_rows(
+                    m.total,
+                    ROW,
+                    |_: &Self, i| format!("release-row-{i}").into(),
+                    move |s, i| s.release_row(i, l, use_shader),
+                )
+                .virtual_row_heights(|s: &Self, i| {
+                    if s.m.releases.contains_key(&i) {
+                        ROW + RELEASE
+                    } else {
+                        ROW
+                    }
+                })
+                .virtual_row_heights_version(m.generation)
+                .virtual_rows_version(m.generation);
+            tracks = tracks.child(list);
+        }
+        row()
+            .grow(1.)
+            .min_h(0.)
+            .child(self.artist_browser(l))
+            .child(el().w(1.).mt(TOP).fill(rgb(BORDER)))
+            .child(
+                col()
+                    .key("discography")
+                    .grow(1.)
+                    .min_w(0.)
+                    .child(tracks.pb(PLAYER).scroll_bar_styled(library_bar())),
+            )
+    }
+
+    fn release_row(&self, i: usize, l: Layout, use_shader: bool) -> El {
+        let mut tracks = col().key(format!("release-row-{i}")).w_full();
+        if let Some(album) = self.m.releases.get(&i) {
+            let compact = l.list < 460.;
+            let n = if compact { 96. } else { 120. };
+            let play = self
+                .release_button(click(format!("release-{i}"), A::Activate(i)), album, true)
+                .size(78., 32.)
+                .center()
+                .gap(6.)
+                .child(self.icon(PlayFill, BG))
+                .child(weight("Play", 14., BG, 550.));
+            let caption = &album.release_info;
+            let mut release = col().grow(1.).min_w(0.).gap(6.).child(
+                weight(&album.title, if compact { 17. } else { 21. }, INK, 650.)
+                    .max_lines(2)
+                    .help(&album.title),
+            );
+            if !caption.is_empty() {
+                let info = if compact {
+                    compact_release(caption, 2)
+                } else {
+                    caption
+                };
+                release = release.child(label(info, 13., DIM).help(caption));
+            }
+            release = release.child(line().pt(5.).gap(8.).child(play).child(self.heart(
+                format!("release-star-{i}"),
+                Media::Album,
+                album,
+            )));
+            tracks = tracks.child(
+                line()
+                    .key(format!("release-heading-{i}"))
+                    .h(RELEASE)
+                    .px(8.)
+                    .gap(18.)
+                    .child(self.artwork_glow(album, [n, RELEASE / 2.], [n / l.list, 0.5]))
+                    .child(
+                        click(
+                            format!("artist-album-{i}"),
+                            A::Open(View::Album {
+                                id: album.id.clone(),
+                                name: album.title.clone(),
+                            }),
+                        )
+                        .label(&album.title)
+                        .child(self.art(album, n)),
+                    )
+                    .child(release),
+            );
+        }
+        tracks.child(self.track(i, l, use_shader))
+    }
+}

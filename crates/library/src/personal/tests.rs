@@ -700,3 +700,44 @@ fn unrelated_details_do_not_force_another_unpaginated_favorites_read() -> Result
     assert!(db.is_starred(Media::Song, "s")?);
     Ok(())
 }
+
+#[test]
+fn filtered_favorites_include_remote_records_and_reorder_after_a_rename() -> Result<()> {
+    use crate::{AlbumOrder, SongOrder};
+    let dir = tempfile::tempdir()?;
+    let mut db = Library::open(dir.path(), None)?;
+    let remote = |name| {
+        snapshot(serde_json::json!({
+            "song":[{"id":"s","title":name,"starred":"2026"},{"id":"t","title":"Echo","starred":"2025"}],
+            "artist":[{"id":"b","name":"Beta","starred":"2026"},{"id":"a","name":"Alpha","starred":"2025"}],
+            "album":[{"id":"r","name":"Release","artist":"Zero","starred":"2026"},{"id":"q","name":"Other","artist":"Beta","starred":"2025"}]
+        }))
+    };
+    db.apply_personal(&Resource::Favorites, remote("Zoë")?, 1)?;
+    let revision = db.filtered_revision()?;
+    let order = FavoriteOrder::Songs(SongOrder::default());
+    let first = db.favorite_index(order, revision)?;
+    assert_eq!(first.ids(), ["t", "s"]);
+    assert_eq!(first.position("zoe"), 1);
+    assert_eq!(
+        db.favorite_records(Media::Song, first.ids())?[1].title,
+        "Zoë"
+    );
+    assert_eq!(
+        db.favorite_artists()?
+            .into_iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    assert_eq!(
+        db.favorite_index(FavoriteOrder::Albums(AlbumOrder::Artist), revision)?
+            .ids(),
+        ["q", "r"]
+    );
+    db.apply_personal(&Resource::Favorites, remote("Able")?, 2)?;
+    let next = db.filtered_revision()?;
+    assert!(!first.matches(order, next));
+    assert_eq!(db.favorite_index(order, next)?.ids(), ["s", "t"]);
+    Ok(())
+}

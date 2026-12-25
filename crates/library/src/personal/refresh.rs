@@ -394,7 +394,9 @@ fn apply_favorites(tx: &Connection, result: &mut Applied) -> Result<()> {
              INSERT INTO favorites SELECT kind,id,starred FROM incoming_stars WHERE true
                 ON CONFLICT(kind,id) DO UPDATE SET starred=excluded.starred WHERE starred<>excluded.starred;
              INSERT INTO favorite_info SELECT kind,id,data FROM incoming_stars WHERE data IS NOT NULL
-                ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data WHERE data<>excluded.data;",
+                ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data WHERE data<>excluded.data;
+             -- Renaming a fallback record can reorder a filter without changing a heart.
+             UPDATE state SET value=value+1 WHERE key='favorite_rows_revision' AND changes()>0;",
         )?;
     }
     if result.changed.iter().any(|(_, _, wanted)| !*wanted) {

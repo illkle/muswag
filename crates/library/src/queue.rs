@@ -180,7 +180,8 @@ impl crate::Library {
         tx.commit()?;
         Ok(key)
     }
-    pub fn snapshot_playlist(&self, ids: &[String]) -> anyhow::Result<i64> {
+    /// Store an ordered playlist or a filtered song list as a playback source.
+    pub fn snapshot_ids(&self, ids: &[String]) -> anyhow::Result<i64> {
         let tx = rusqlite::Transaction::new_unchecked(
             &self.db,
             rusqlite::TransactionBehavior::Immediate,

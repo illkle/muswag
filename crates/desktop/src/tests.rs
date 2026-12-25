@@ -40,7 +40,13 @@ fn song_headers_toggle_direction_and_find_uses_the_visible_order() {
     ] {
         m.act(Action::Sort(field));
         let expected = SongOrder { field, descending };
-        assert_eq!(m.view, View::Songs(expected));
+        assert_eq!(
+            m.view,
+            View::Songs {
+                order: expected,
+                favorites: false
+            }
+        );
         assert_eq!(
             m.sort_icon(field),
             Some(if descending {
@@ -50,11 +56,11 @@ fn song_headers_toggle_direction_and_find_uses_the_visible_order() {
             })
         );
         assert!(
-            matches!(requests.try_recv(), Ok(Request::Page(_, View::Songs(order), 0)) if order == expected)
+            matches!(requests.try_recv(), Ok(Request::Page(_, View::Songs {order, favorites: false}, 0)) if order == expected)
         );
         assert!(m.key("x", false, false));
         assert!(
-            matches!(requests.try_recv(), Ok(Request::Find(_, order, text)) if order == expected && text == "x")
+            matches!(requests.try_recv(), Ok(Request::Find(_, order, false, text)) if order == expected && text == "x")
         );
     }
 }
@@ -206,7 +212,14 @@ fn initial_page_is_requested_once_and_history_does_not_restore_stale_rows() {
     m.update(Event::Library(Arc::default(), vec![], vec![]), |_| ());
     assert!(matches!(
         requests.try_recv(),
-        Ok(Request::Page(0, View::Songs(_), 0))
+        Ok(Request::Page(
+            0,
+            View::Songs {
+                favorites: false,
+                ..
+            },
+            0
+        ))
     ));
     assert!(requests.is_empty());
     let page = |id: &str| {
@@ -220,10 +233,10 @@ fn initial_page_is_requested_once_and_history_does_not_restore_stale_rows() {
         })
     };
     m.update(Event::Page(0, 0, page("track")), |_| ());
-    m.act(Action::Open(View::Albums));
+    m.act(Action::Open(View::Albums { favorites: false }));
     assert!(matches!(
         requests.try_recv(),
-        Ok(Request::Page(1, View::Albums, 0))
+        Ok(Request::Page(1, View::Albums { favorites: false }, 0))
     ));
     m.update(Event::Page(1, 0, page("album")), |_| ());
     m.act(Action::Back);
@@ -507,7 +520,7 @@ fn replacing_range_preserves_anchor() {
 #[test]
 fn album_order_invalidates_cached_rows_and_rejects_late_pages() {
     let (mut m, requests) = model();
-    m.act(Action::Open(View::Albums));
+    m.act(Action::Open(View::Albums { favorites: false }));
     let old = m.generation;
     let page = || {
         Box::new(Page {
@@ -520,13 +533,15 @@ fn album_order_invalidates_cached_rows_and_rejects_late_pages() {
     assert!(m.item(0).is_some());
     assert!(matches!(
         requests.try_recv(),
-        Ok(Request::Page(_, View::Albums, 0))
+        Ok(Request::Page(_, View::Albums { favorites: false }, 0))
     ));
     m.act(Action::AlbumOrder(AlbumOrder::ArtistDesc));
     assert!(
         matches!(requests.try_recv(), Ok(Request::Preferences(p)) if p.album_order == AlbumOrder::ArtistDesc)
     );
-    assert!(matches!(requests.try_recv(), Ok(Request::Page(g, View::Albums, 0)) if g != old));
+    assert!(
+        matches!(requests.try_recv(), Ok(Request::Page(g, View::Albums { favorites: false }, 0)) if g != old)
+    );
     m.update(Event::Page(old, 0, page()), |_| ());
     assert!(m.loading && m.item(0).is_none());
     m.update(Event::Page(m.generation, 0, page()), |_| ());
@@ -584,6 +599,15 @@ fn expired_art_survives_refresh_failure_and_clear_rejects_late_downloads() {
             .len(),
         1
     );
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::FavoriteArtists(session)) if session == m.session && session != key.session
+    ));
+    m.update(
+        Event::FavoriteArtists(key.session, vec![Item::default()]),
+        |_| (),
+    );
+    assert!(m.favorite_artists.is_empty());
     m.update(Event::Image(key, Some(RgbaImage::default())), |_| {
         panic!("late image")
     });
@@ -653,7 +677,10 @@ fn heart_sends_the_rendered_intent_and_preserves_a_second_click() {
 #[test]
 fn favorite_date_change_invalidates_pages_and_play_carries_id() {
     let (mut m, requests) = model();
-    m.act(Action::Open(View::Favorites(Media::Song)));
+    m.act(Action::Open(View::Songs {
+        order: SongOrder::default(),
+        favorites: true,
+    }));
     while requests.try_recv().is_ok() {}
     m.update(
         Event::Page(
@@ -673,7 +700,7 @@ fn favorite_date_change_invalidates_pages_and_play_carries_id() {
     m.stars.entry(Media::Song).or_default().insert("a".into());
     m.act(Action::Activate(0));
     assert!(
-        matches!(requests.try_recv(),Ok(Request::Control(Control::Start(View::Favorites(Media::Song), PlayFrom::Row {index:0,id}))) if id=="a")
+        matches!(requests.try_recv(),Ok(Request::Control(Control::Start(View::Songs {favorites: true,..}, PlayFrom::Row {index:0,id}))) if id=="a")
     );
     let previous = m.generation;
     m.update(
@@ -683,7 +710,14 @@ fn favorite_date_change_invalidates_pages_and_play_carries_id() {
     assert!(m.generation > previous);
     assert!(matches!(
         requests.try_recv(),
-        Ok(Request::Page(_, View::Favorites(Media::Song), 0))
+        Ok(Request::Page(
+            _,
+            View::Songs {
+                favorites: true,
+                ..
+            },
+            0
+        ))
     ));
 }
 

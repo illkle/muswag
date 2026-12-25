@@ -108,14 +108,154 @@ fn track_arrows_glide_at_the_viewport_edge() {
 }
 
 #[test]
+fn keyboard_starts_at_the_first_visible_track_below_each_header() {
+    for view in [
+        View::songs(),
+        View::Songs {
+            order: SongOrder::default(),
+            favorites: true,
+        },
+        View::Album {
+            id: "album".into(),
+            name: "Release".into(),
+        },
+        View::Discography {
+            favorites: false,
+            id: "artist".into(),
+            name: "Artist".into(),
+        },
+    ] {
+        let mut rt = scene_size((900., 600.));
+        rt.update(|s, tx| {
+            if matches!(view, View::Album { .. }) {
+                s.m.detail = Some(Item::default());
+            } else if matches!(view, View::Discography { .. }) {
+                s.m.releases = HashMap::from([(0, Item::default()), (4, Item::default())]);
+            }
+            s.m.view = view.clone();
+            s.refresh_library();
+            s.scroll(tx);
+        });
+        draw(&mut rt);
+        rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., 683.));
+        draw(&mut rt);
+        let first = (0..90)
+            .find(|i| {
+                rt.presented(&format!("row-{i}"))
+                    .is_some_and(|(rect, _)| rect[1] >= TOP)
+            })
+            .unwrap();
+        key(&mut rt, Key::Down, false, false);
+        assert_eq!(rt.state.m.selected.cursor, Some(first), "{view:?}");
+    }
+}
+
+#[test]
+fn zoom_keeps_controls_and_the_last_song_above_the_bottom_edge() {
+    let mut rt = scene_size((900., 600.));
+    for (steps, queue) in [(0, false), (4, false), (4, true), (-2, true)] {
+        rt.update(|s, tx| {
+            s.m.prefs.zoom_steps = steps;
+            s.m.prefs.queue_open = queue;
+            s.refresh_library();
+            tx.scroll_to_instant("viewport", 0., 10000.);
+        });
+        draw(&mut rt);
+        let rect = |name| rt.presented(name).unwrap().0;
+        for id in ["server", "search", "player", "toggle", "mute", "row-89"] {
+            let [x, y, w, h] = rect(id);
+            assert!(
+                x >= 0. && y >= 0. && x + w <= 901. && y + h <= 601.,
+                "{id} at {x},{y} {w}x{h} at zoom {steps} with queue {queue}"
+            );
+        }
+        let [_, y, _, h] = rect("row-89");
+        assert!(
+            y + h <= rect("player")[1],
+            "the player covers the last song"
+        );
+        if queue {
+            let [x, _, w, _] = rect("queue");
+            assert!((x + w - 900.).abs() <= 1.);
+        }
+    }
+}
+
+#[test]
+fn narrow_headers_wrap_titles_without_pushing_actions_into_the_first_track() {
+    let mut rt = scene_size((900., 600.));
+    rt.update(|s, _| {
+        s.m.prefs.queue_open = true;
+        s.m.prefs.zoom_steps = 4;
+        s.m.view = View::Album {
+            id: "album".into(),
+            name: "Release".into(),
+        };
+        s.m.detail = Some(Item {
+            title: "An unusually long album name that must fit in two lines or less".into(),
+            artist: "Test artist".into(),
+            ..Default::default()
+        });
+        s.m.metadata = "2024 • 12 songs • 48:03 • Electronic".into();
+        s.refresh_library();
+    });
+    draw(&mut rt);
+    let [_, y, _, h] = rt.presented("play-album").unwrap().0;
+    let [_, top, _, title_height] = rt.presented("hero-title").unwrap().0;
+    assert!(title_height > 40. && top + title_height < y);
+    assert!(y + h <= rt.presented("album-columns").unwrap().0[1]);
+}
+
+#[test]
+fn first_connection_form_is_centered_and_fits_the_window() {
+    for (width, height, zoom) in [(900., 600., 5), (1280., 820., 0)] {
+        let mut rt = scene_size((width, height));
+        rt.update(|s, tx| {
+            s.m.url.clear();
+            s.m.prefs.zoom_steps = zoom;
+            s.act(A::SignIn, tx);
+        });
+        draw(&mut rt);
+        for id in ["field-0", "field-1", "field-2", "connect"] {
+            let [x, y, w, h] = rt.presented(id).unwrap().0;
+            assert!(
+                (x + w / 2. - width / 2.).abs() < 1. && y >= 0. && y + h < height,
+                "{id} {x} {y} {w} {h}"
+            );
+        }
+    }
+}
+
+#[test]
+fn playback_setup_fits_the_minimum_window_with_installation_help() {
+    let mut rt = scene_size((900., 600.));
+    for zoom in [0, 4] {
+        rt.update(|s, _| {
+            s.m.prefs.zoom_steps = zoom;
+            s.m.dialog = Some(Dialog::Setup);
+            s.m.engine = Some(Err("Install mpv 0.38.0 or newer".into()));
+            s.m.installers.methods = vec![muswag_library::engine::Manager::Brew];
+        });
+        draw(&mut rt);
+        for id in ["choose", "check", "install", "copy", "submit"] {
+            let [x, y, w, h] = rt.presented(id).unwrap().0;
+            assert!(
+                x > 0. && x + w <= 900. && y > 0. && y + h <= 600.,
+                "{id} at {x},{y} {w}x{h}"
+            );
+        }
+    }
+}
+
+#[test]
 fn player_background_blocks_track_hover_and_selection() {
     let mut rt = scene();
     rt.update(|s, _| s.m.now = s.m.item(0).cloned());
     draw(&mut rt);
 
     // The gap between the cover and the title sits over a library row.
-    let [left, top, _, h] = rt.presented("now-playing").unwrap().0;
-    let (x, y) = (left + 45., top + h / 2.);
+    let [left, top, w, h] = rt.presented("now-cover").unwrap().0;
+    let (x, y) = (left + w + 4., top + h / 2.);
     let first = rt.presented("row-0").unwrap().0[1];
     let i = ((y - first) / ROW) as usize;
     let play = format!("play-row-{i}");
@@ -231,7 +371,7 @@ fn back_restores_exact_position_after_empty_loading_frame() {
     assert_eq!(rt.state.offset.get().offset[1], 875.);
     rt.click("Albums");
     draw(&mut rt);
-    assert_eq!(rt.state.m.view, View::Albums);
+    assert_eq!(rt.state.m.view, View::Albums { favorites: false });
     rt.click("history-CaretLeftFill");
     draw(&mut rt);
     assert_eq!(rt.state.m.view, View::songs());
@@ -451,7 +591,7 @@ fn keyboard_cursor_menu_and_selection_are_independent() {
 #[test]
 fn album_menu_and_reverse_button_share_the_same_order() {
     let mut rt = scene();
-    rt.update(|s, tx| s.act(A::Open(View::Albums), tx));
+    rt.update(|s, tx| s.act(A::Open(View::Albums { favorites: false }), tx));
     draw(&mut rt);
     rt.click("reverse");
     draw(&mut rt);
@@ -477,11 +617,13 @@ fn album_options_fit_beside_search_with_queue_open() {
         if !s.m.prefs.queue_open {
             s.act(A::ShowQueue, tx);
         }
-        s.act(A::Open(View::Albums), tx);
+        s.act(A::Open(View::Albums { favorites: false }), tx);
     });
     draw(&mut rt);
     let ([x, _, w, _], _) = rt.presented("order").unwrap();
-    assert!(x + w < rt.presented("search").unwrap().0[0]);
+    let [sx, _, sw, _] = rt.presented("search-field").unwrap().0;
+    assert!(sx + sw <= x);
+    assert!(x + w <= rt.presented("queue").unwrap().0[0]);
     rt.click("order");
     draw(&mut rt);
     rt.click("size-2");
@@ -531,7 +673,7 @@ fn queue_headers_and_keyboard_follow_the_manual_section() {
     draw(&mut rt);
     assert!(rt.presented("clear-queue").is_none());
     assert_eq!(rt.presented("queue-shuffle").unwrap().1, 1.);
-    assert_eq!(rt.presented("q-12").unwrap().0[1], TOP + 3. * ROW);
+    assert_eq!(rt.presented("q-12").unwrap().0[1], 3. * ROW);
 }
 
 #[test]
@@ -726,13 +868,10 @@ fn dragging_to_queue_edge_scrolls_until_release() {
     let [bx, _, bw, _] = rt.presented(&bar.path).unwrap().0;
     let [row_x, _, row_w, _] = rt.presented("q-1").unwrap().0;
     assert!(bx + bw >= WIDTH - 4. && row_x + row_w < bx);
-    rt.update(|_, tx| tx.scroll_to_instant("queue-scroll", 0., TOP + ROW - 10.));
+    rt.update(|_, tx| tx.scroll_to_instant("queue-scroll", 0., ROW - 10.));
     draw(&mut rt);
     assert_eq!(rt.presented("q-1").unwrap().0[1], 10.);
-    assert_eq!(
-        rt.presented("queue-fade").unwrap().0,
-        [left, 0., width, TOP]
-    );
+    assert!(rt.presented("queue-fade").is_none());
     rt.pointer_down(x, y);
     rt.pointer_move(qx, HEIGHT - 6.);
     draw(&mut rt);
@@ -753,7 +892,7 @@ fn dragging_to_queue_edge_scrolls_until_release() {
 fn library_scrollbar_stays_at_the_edge_over_player_controls() {
     let mut rt = scene();
     for view in [
-        View::Albums,
+        View::Albums { favorites: false },
         View::Album {
             id: "record".into(),
             name: "Record".into(),
@@ -954,7 +1093,7 @@ fn settings_replace_the_library_and_restore_its_scroll_position() {
 fn settings_use_the_library_sidebar_geometry() {
     let mut rt = scene();
     let rects = |rt: &Runtime<Music>, keys: [&str; 3]| keys.map(|key| rt.presented(key).unwrap().0);
-    let library = rects(&rt, ["Home", "Favorites", "Albums"]);
+    let library = rects(&rt, ["Home", "Albums", "Artists"]);
     rt.click("server");
     draw(&mut rt);
     assert_eq!(
@@ -972,7 +1111,7 @@ fn settings_follow_the_scroll_position_in_both_directions() {
     let mut rt = scene();
     key(&mut rt, Key::Command(','), false, true);
     let at = |rt: &Runtime<Music>, key: &str| rt.presented(key).unwrap().0[1];
-    let playback = at(&rt, "settings-playback") - TOP;
+    let playback = at(&rt, "settings-playback");
     let controls = [
         "settings-playback",
         "field-5",
@@ -1162,7 +1301,7 @@ fn playlist_form_has_a_multiline_description_and_a_checkbox() {
 fn search_keeps_focus_and_results_until_the_matching_reply() {
     let mut rt = scene();
     rt.update(|s, _| {
-        s.m.view = View::Albums;
+        s.m.view = View::Albums { favorites: false };
         s.refresh_library();
     });
     draw(&mut rt);
@@ -1192,7 +1331,7 @@ fn search_keeps_focus_and_results_until_the_matching_reply() {
         key(&mut rt, Key::Enter, false, false);
         rt.click("hit-0");
         draw(&mut rt);
-        assert_eq!(rt.state.m.view, View::Albums);
+        assert_eq!(rt.state.m.view, View::Albums { favorites: false });
         rt.update(|s, tx| s.events(vec![Event::Results("az".into(), vec![])], tx));
         draw(&mut rt);
         let [_, y, _, h] = rt.presented("results").unwrap().0;
@@ -1202,7 +1341,7 @@ fn search_keeps_focus_and_results_until_the_matching_reply() {
         draw(&mut rt);
         assert_eq!(rt.presented_focus_key(), Some("search"));
         assert!(rt.state.m.selected.rows.is_empty());
-        assert_eq!(rt.state.m.view, View::Albums);
+        assert_eq!(rt.state.m.view, View::Albums { favorites: false });
         assert!(rt.state.m.search.visible());
         rt.click("clear");
         draw(&mut rt);
@@ -1319,6 +1458,9 @@ fn cover_palette_follows_artwork_across_tracks_and_sessions() {
     };
     let previous = rt.state.palette(&track);
     assert_eq!(rt.state.palette(&shared), previous);
+    assert_eq!(rt.state.display_palette(&shared), previous);
+    rt.update(|s, _| s.m.now = Some(shared.clone()));
+    assert_eq!(rt.state.playing_palette(), previous);
     // Refreshing the same cover ID must invalidate the old palette.
     let key = rt.state.m.art_key(&shared, false).unwrap();
     let image = RgbaImage::from_pixel(32, 32, image::Rgba([22, 90, 225, 255]));
@@ -1612,7 +1754,7 @@ fn playing_row_transitions_on_gpu() {
 }
 
 #[test]
-fn home_paging_opens_the_displayed_album_in_each_list() {
+fn home_shelves_scroll_independently_and_open_the_visible_album() {
     for list in 0..2 {
         let mut rt = scene();
         rt.update(|s, _| {
@@ -1628,34 +1770,457 @@ fn home_paging_opens_the_displayed_album_in_each_list() {
         });
         rt.click("Home");
         draw(&mut rt);
-        let page_size = (0..20)
-            .take_while(|j| rt.presented(&format!("home-{list}-{j}")).is_some())
-            .count();
-        assert!((1..20).contains(&page_size));
-        rt.click(&format!("home-{list}-next"));
+        let shelf = format!("home-shelf-{list}");
+        let other = format!("home-shelf-{}", 1 - list);
+        let [left, _, w, _] = rt.presented(&shelf).unwrap().0;
+        assert!((left + w - WIDTH).abs() < 1.);
+        let (x, y) = rt.find(&shelf).unwrap();
+        rt.pointer_move(x, y);
+        // Exercise the same discrete-wheel conversion as the native host.
+        rt.wheel_event(rune::WheelEvent::new(0., -150.).at(x, y));
         draw(&mut rt);
-        rt.click(&format!("home-{list}-0"));
+        let wheel = rt.scroll_offset_f64(&shelf).unwrap().0;
+        assert!(wheel > 0., "{shelf} wheel");
+        rt.wheel_xy(x, y, -100., 0.);
+        draw(&mut rt);
+        let swipe = rt.scroll_offset_f64(&shelf).unwrap().0;
+        assert!(swipe > wheel, "{shelf} swipe");
+        rt.pointer_down(x, y);
+        rt.pointer_move(x - 20., y);
+        rt.pointer_move(x - 140., y);
+        rt.pointer_up(x - 140., y);
         draw(&mut rt);
         assert!(
-            matches!(&rt.state.m.view, View::Album { id, .. } if id == &format!("{list}-{page_size}"))
+            rt.scroll_offset_f64(&shelf).unwrap().0 > swipe,
+            "{shelf} drag"
         );
+        assert_eq!(rt.scroll_offset_f64(&other).unwrap().0, 0.);
+        rt.update(|_, tx| tx.scroll_to_instant(shelf.clone(), 10000., 0.));
+        draw(&mut rt);
+        let end = rt.scroll_offset_f64(&shelf).unwrap().0;
+        rt.click(&format!("home-{list}-19"));
+        draw(&mut rt);
+        assert!(matches!(&rt.state.m.view, View::Album { id, .. } if id == &format!("{list}-19")));
+        rt.update(|s, tx| s.act(A::Back, tx));
+        draw(&mut rt);
+        assert!((rt.scroll_offset_f64(&shelf).unwrap().0 - end).abs() < 0.5);
+        rt.click("server");
+        draw(&mut rt);
+        rt.click("back-to-library");
+        draw(&mut rt);
+        assert!((rt.scroll_offset_f64(&shelf).unwrap().0 - end).abs() < 0.5);
     }
 }
 
 #[test]
-fn favorites_tabs_open_the_requested_media() {
-    let mut rt = scene();
-    rt.click("Favorites");
+fn both_shelves_fit_above_the_player_even_with_the_queue_and_zoom() {
+    let mut rt = scene_size((900., 600.));
+    rt.update(|s, tx| {
+        s.m.prefs.queue_open = true;
+        s.m.prefs.zoom_steps = 5;
+        s.m.home = std::array::from_fn(|_| {
+            (0..20)
+                .map(|i| Item {
+                    id: i.to_string(),
+                    title: format!("Album {i}"),
+                    ..Default::default()
+                })
+                .collect()
+        });
+        s.act(A::Open(View::Home), tx);
+    });
     draw(&mut rt);
-    for (name, kind) in [
-        ("Albums", Media::Album),
-        ("Artists", Media::Artist),
-        ("Songs", Media::Song),
-    ] {
-        rt.click(&format!("favorites-{name}"));
-        draw(&mut rt);
-        assert_eq!(rt.state.m.view, View::Favorites(kind));
+    let player = rt.presented("player").unwrap().0[1];
+    for key in ["home-shelf-0", "home-shelf-1"] {
+        let [_, y, _, h] = rt.presented(key).unwrap().0;
+        assert!(y + h <= player);
     }
+    rt.click("Albums");
+    draw(&mut rt);
+    assert!(rt.state.layout.get().cols >= 2);
+}
+
+#[test]
+fn search_stays_centered_with_library_actions_and_queue() {
+    for (width, height, zoom) in [
+        (900., 600., 0),
+        (1180., 760., 0),
+        (1280., 820., 0),
+        (900., 600., 5),
+        (900., 1240., 5),
+    ] {
+        let mut rt = scene_size((width, height));
+        rt.update(|s, _| s.m.prefs.zoom_steps = zoom);
+        for open in [true, false] {
+            for section in ["Albums", "Artists", "Songs", "Home"] {
+                rt.update(|s, tx| {
+                    if s.m.prefs.queue_open != open {
+                        s.act(A::ShowQueue, tx)
+                    }
+                });
+                rt.click(section);
+                draw(&mut rt);
+                let [x, _, w, _] = rt.presented("search-field").unwrap().0;
+                let [left, _, main, _] = rt.presented("library").unwrap().0;
+                let right = if open {
+                    rt.presented("queue").unwrap().0[0]
+                } else {
+                    width
+                };
+                assert!((left + main - right).abs() <= 1.);
+                assert!(
+                    (x + w / 2. - (left + right) / 2.).abs() <= 1.,
+                    "{width} {section} {open} {x} {w}"
+                );
+                if section != "Home" {
+                    let [fx, _, fw, _] = rt.presented("library-filter").unwrap().0;
+                    assert!(fx >= left && fx + fw + 4. <= x);
+                    for name in ["all-filter", "favorites-filter"] {
+                        let [bx, _, bw, _] = rt.presented(name).unwrap().0;
+                        assert!(bx >= fx && bx + bw <= fx + fw + 1.);
+                    }
+                    for action in ["album-order-controls", "shuffle"] {
+                        if let Some(([ax, _, aw, _], _)) = rt.presented(action) {
+                            assert!(ax >= x + w + 4.);
+                            assert!(ax + aw <= right);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn search_results_and_field_share_the_library_center_even_when_widths_differ() {
+    for (width, height) in [(900., 600.), (1280., 820.)] {
+        for queue in [true, false] {
+            let mut rt = scene_size((width, height));
+            rt.update(|s, _| s.m.prefs.queue_open = queue);
+            draw(&mut rt);
+            rt.click("search");
+            key(&mut rt, Key::Text("missing".into()), false, false);
+            rt.update(|s, tx| s.events(vec![Event::Results("missing".into(), vec![])], tx));
+            draw(&mut rt);
+            let [left, _, main, _] = rt.presented("library").unwrap().0;
+            for id in ["search-field", "results"] {
+                let [x, _, w, _] = rt.presented(id).unwrap().0;
+                assert!(x > left && x + w < left + main);
+                assert!(((x + w / 2.) - (left + main / 2.)).abs() <= 1.);
+            }
+        }
+    }
+}
+
+#[test]
+fn shuffle_stays_by_the_artist_name_in_both_lists() {
+    for (width, queue, name) in [
+        (1280., false, "Artist"),
+        (900., true, "An artist with an exceptionally long name"),
+    ] {
+        let mut rt = scene_size((width, 760.));
+        rt.update(|s, tx| {
+            s.m.prefs.queue_open = queue;
+            s.m.artists = vec![Item {
+                id: "artist".into(),
+                title: name.into(),
+                ..Default::default()
+            }];
+            s.m.favorite_artists = s.m.artists.clone();
+            s.act(A::Open(View::Artists { favorites: false }), tx);
+        });
+        draw(&mut rt);
+        for favorites in [false, true] {
+            if favorites {
+                rt.click("favorites-filter");
+                draw(&mut rt);
+            }
+            let [x, y, w, h] = rt.presented("artist-name").unwrap().0;
+            let [sx, sy, sw, sh] = rt.presented("shuffle").unwrap().0;
+            let [left, _, main, _] = rt.presented("library").unwrap().0;
+            assert!(
+                (35. ..=52.).contains(&(sx - x - w)),
+                "artist ends at {}, shuffle at {sx}",
+                x + w
+            );
+            assert!((y + h / 2. - sy - sh / 2.).abs() <= 1.);
+            assert!(sx + sw < left + main);
+        }
+    }
+}
+
+#[test]
+fn favorite_links_open_the_same_filter_and_can_be_hidden_independently() {
+    let mut rt = scene();
+    assert!(rt.presented("favorite-Songs").is_some());
+    assert!(rt.presented("favorite-Artists").is_none());
+    assert!(rt.presented("favorite-Albums").is_none());
+    rt.click("favorite-Songs");
+    draw(&mut rt);
+    assert_eq!(rt.state.m.view.library_filter(), Some((Media::Song, true)));
+    rt.click("server");
+    draw(&mut rt);
+    for (_, section, _) in Preferences::FAVORITE_LINKS {
+        rt.click(&format!("shortcut-{section}"));
+        draw(&mut rt);
+    }
+    rt.click("back-to-library");
+    draw(&mut rt);
+    assert!(rt.presented("favorite-Songs").is_none());
+    for (kind, section, _) in Preferences::FAVORITE_LINKS {
+        rt.click(section);
+        draw(&mut rt);
+        assert_eq!(rt.state.m.view.library_filter(), Some((kind, false)));
+        rt.click("favorites-filter");
+        draw(&mut rt);
+        assert_eq!(rt.state.m.view.library_filter(), Some((kind, true)));
+        let filtered = rt.state.m.view.clone();
+        rt.click("favorites-filter");
+        draw(&mut rt);
+        assert_eq!(rt.state.m.view, filtered);
+        rt.click("all-filter");
+        draw(&mut rt);
+        assert_eq!(rt.state.m.view.library_filter(), Some((kind, false)));
+        if kind != Media::Song {
+            rt.click(&format!("favorite-{section}"));
+            draw(&mut rt);
+            assert_eq!(rt.state.m.view, filtered);
+        }
+    }
+}
+
+#[test]
+fn keyboard_selects_the_filter_without_moving_the_track_cursor() {
+    let mut rt = scene();
+    rt.update(|_, tx| tx.focus("all-filter", true));
+    draw(&mut rt);
+    for (input, favorites) in [
+        (Key::Right, true),
+        (Key::Enter, true),
+        (Key::Left, false),
+        (Key::End, true),
+        (Key::Home, false),
+    ] {
+        key(&mut rt, input, false, false);
+        assert_eq!(
+            rt.state.m.view.library_filter(),
+            Some((Media::Song, favorites))
+        );
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some(if favorites {
+                "favorites-filter"
+            } else {
+                "all-filter"
+            })
+        );
+        assert!(rt.state.m.selected.cursor.is_none());
+    }
+    key(&mut rt, Key::Tab, false, false);
+    assert_eq!(rt.presented_focus_key(), Some("search"));
+}
+
+#[test]
+fn filter_thumb_follows_selection_and_respects_reduced_motion() {
+    let mut rt = scene();
+    let rect = |rt: &Runtime<Music>, key: &str| rt.presented(key).unwrap().0;
+    let all = rect(&rt, "all-filter");
+    let favorites = rect(&rt, "favorites-filter");
+    let field = rect(&rt, "search-field");
+    assert_eq!(rect(&rt, "filter-thumb"), all);
+    rt.click("favorites-filter");
+    draw(&mut rt);
+    let mid = rect(&rt, "filter-thumb");
+    assert!(
+        all[0] < mid[0] && mid[0] < favorites[0],
+        "{all:?} {mid:?} {favorites:?}"
+    );
+    for _ in 0..15 {
+        rt.frame(0.016);
+    }
+    assert_eq!(rect(&rt, "filter-thumb"), favorites);
+    assert_eq!(rect(&rt, "search-field"), field);
+    rt.set_system_reduced_motion(true);
+    rt.click("all-filter");
+    draw(&mut rt);
+    assert_eq!(rect(&rt, "filter-thumb"), all);
+}
+
+#[test]
+fn play_counts_are_the_rightmost_column_with_aligned_headers() {
+    let mut rt = scene();
+    for view in [
+        View::songs(),
+        View::Album {
+            id: "album".into(),
+            name: "Album".into(),
+        },
+        View::Playlist {
+            id: "list".into(),
+            name: "List".into(),
+        },
+    ] {
+        rt.update(|s, _| {
+            s.m.view = view;
+            s.refresh_library();
+        });
+        draw(&mut rt);
+        let edge = |key| {
+            let [x, _, w, _] = rt.presented(key).unwrap().0;
+            x + w
+        };
+        assert!(edge("track-star-0") < edge("track-time"));
+        assert!(edge("track-time") < edge("play-count"));
+        assert_eq!(edge("track-time"), edge("time-column"));
+        assert_eq!(edge("play-count"), edge("plays-column"));
+    }
+}
+
+#[test]
+fn album_hearts_follow_card_hover_and_keyboard_focus() {
+    let mut rt = scene();
+    rt.click("Albums");
+    draw(&mut rt);
+    rt.update(|s, tx| {
+        let rows = (0..2)
+            .map(|id| Item {
+                id: id.to_string(),
+                title: format!("Album {id}"),
+                ..Default::default()
+            })
+            .collect();
+        let page = Page {
+            rows,
+            total: 2,
+            ..Default::default()
+        };
+        s.m.stars
+            .entry(Media::Album)
+            .or_default()
+            .insert("1".into());
+        s.events(vec![Event::Page(s.m.generation, 0, Box::new(page))], tx);
+    });
+    draw(&mut rt);
+    let alpha = |rt: &Runtime<Music>| {
+        ["tile-star-0", "tile-star-1"].map(|key| rt.presented(key).unwrap().1)
+    };
+    assert_eq!(alpha(&rt), [0., 0.]);
+    let (x, y) = rt.find("tile-1").unwrap();
+    rt.pointer_move(x, y);
+    for _ in 0..15 {
+        rt.frame(0.016);
+    }
+    assert_eq!(alpha(&rt), [0., 1.]);
+    rt.pointer_move(0., 0.);
+    rt.update(|_, tx| tx.focus("tile-star-0", true));
+    for _ in 0..15 {
+        rt.frame(0.016);
+    }
+    assert_eq!(alpha(&rt), [1., 0.]);
+}
+
+#[test]
+fn song_sort_and_filter_follow_history_and_the_shortcut() {
+    let mut rt = scene();
+    rt.click("artist");
+    draw(&mut rt);
+    let order = SongOrder {
+        field: SongField::Artist,
+        descending: false,
+    };
+    let filtered = View::Songs {
+        order,
+        favorites: true,
+    };
+    let full = View::Songs {
+        order,
+        favorites: false,
+    };
+    assert_eq!(rt.state.m.view, full);
+    rt.click("favorites-filter");
+    draw(&mut rt);
+    assert_eq!(rt.state.m.view, filtered);
+    rt.update(|s, tx| s.act(A::Back, tx));
+    draw(&mut rt);
+    assert_eq!(rt.state.m.view, full);
+    rt.update(|s, tx| s.act(A::Forward, tx));
+    draw(&mut rt);
+    assert_eq!(rt.state.m.view, filtered);
+    rt.click("Albums");
+    draw(&mut rt);
+    rt.click("favorite-Songs");
+    draw(&mut rt);
+    assert_eq!(rt.state.m.view, filtered);
+}
+
+#[test]
+fn unfiltering_keeps_a_selected_artist_visible_in_a_long_list() {
+    let mut rt = scene();
+    rt.update(|s, tx| {
+        s.m.artists = (0..100)
+            .map(|i| Item {
+                id: i.to_string(),
+                title: format!("Artist {i}"),
+                ..Default::default()
+            })
+            .collect();
+        s.m.favorite_artists = vec![s.m.artists[92].clone()];
+        s.act(A::Open(View::Artists { favorites: true }), tx);
+    });
+    draw(&mut rt);
+    rt.click("all-filter");
+    draw(&mut rt);
+    assert!(matches!(&rt.state.m.view, View::Discography {id, favorites:false,..} if id=="92"));
+    let [_, y, _, h] = rt.presented("artist-92").unwrap().0;
+    assert!(y >= TOP && y + h <= HEIGHT - PLAYER);
+    rt.click("server");
+    draw(&mut rt);
+    rt.click("back-to-library");
+    draw(&mut rt);
+    let [_, y, _, h] = rt.presented("artist-92").unwrap().0;
+    assert!(y >= TOP && y + h <= HEIGHT - PLAYER);
+}
+
+#[test]
+fn artist_filter_keeps_the_discography_and_reacts_to_removal() {
+    let mut rt = scene_size((900., 600.));
+    rt.update(|s, _| {
+        s.m.artists = (0..5)
+            .map(|i| Item {
+                id: i.to_string(),
+                title: format!("Artist {i}"),
+                ..Default::default()
+            })
+            .collect();
+        s.m.favorite_artists = vec![s.m.artists[1].clone(), s.m.artists[4].clone()];
+    });
+    rt.click("Artists");
+    draw(&mut rt);
+    rt.click("artist-4");
+    draw(&mut rt);
+    rt.click("favorites-filter");
+    draw(&mut rt);
+    assert!(rt.presented("artist-list").is_some());
+    assert!(rt.presented("discography").is_some());
+    assert!(rt.presented("artist-2").is_none());
+    assert!(matches!(&rt.state.m.view,View::Discography {id,favorites:true,..} if id=="4"));
+    rt.click("artist-0");
+    draw(&mut rt);
+    assert!(matches!(&rt.state.m.view,View::Discography {id,favorites:true,..} if id=="1"));
+    rt.update(|s, tx| {
+        s.events(
+            vec![Event::FavoriteArtists(0, vec![s.m.artists[4].clone()])],
+            tx,
+        )
+    });
+    draw(&mut rt);
+    assert!(matches!(&rt.state.m.view,View::Discography {id,favorites:true,..} if id=="4"));
+    rt.update(|s, tx| s.events(vec![Event::FavoriteArtists(0, vec![])], tx));
+    draw(&mut rt);
+    assert_eq!(rt.state.m.view, View::Artists { favorites: true });
+    rt.click("all-filter");
+    draw(&mut rt);
+    assert!(rt.presented("artist-4").is_some());
 }
 
 #[test]
@@ -1666,14 +2231,14 @@ fn hearts_do_not_trigger_the_underlying_row_or_tile() {
     assert!(rt.state.m.starred(Media::Song, "0"));
     assert!(rt.state.m.selected.rows.is_empty());
     rt.update(|s, _| {
-        s.m.view = View::Albums;
+        s.m.view = View::Albums { favorites: false };
         s.refresh_library()
     });
     draw(&mut rt);
     rt.click("tile-star-0");
     draw(&mut rt);
     assert!(rt.state.m.starred(Media::Album, "0"));
-    assert_eq!(rt.state.m.view, View::Albums);
+    assert_eq!(rt.state.m.view, View::Albums { favorites: false });
 }
 
 #[test]
@@ -1863,8 +2428,16 @@ fn seek_highlight_crosses_played_and_buffered_audio_without_leaving_the_rail() {
             for j in y as usize - 6..(y + h) as usize + 6 {
                 let (i, j) = (i as f32, j as f32);
                 if !(x..x + w).contains(&i) || !(y..y + h).contains(&j) {
-                    assert_eq!(pixel(&start, i, j), pixel(&middle, i, j));
-                    assert_eq!(pixel(&start, i, j), pixel(&end, i, j));
+                    assert_eq!(
+                        pixel(&start, i, j),
+                        pixel(&middle, i, j),
+                        "{theme:?} middle {i},{j}, rail {x},{y} {w}x{h}"
+                    );
+                    assert_eq!(
+                        pixel(&start, i, j),
+                        pixel(&end, i, j),
+                        "{theme:?} end {i},{j}, rail {x},{y} {w}x{h}"
+                    );
                 }
             }
         }

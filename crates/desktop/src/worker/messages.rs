@@ -29,6 +29,7 @@ pub struct Transport {
     pub position: f64,
 }
 pub enum Event {
+    FavoriteArtists(u64, Vec<Item>),
     Stars(Stars),
     StarBatch(Vec<(Media, String, bool)>),
     PersonalPending(muswag_library::personal::Pending),
@@ -97,6 +98,7 @@ pub enum Control {
     ClearManual,
 }
 pub enum Request {
+    FavoriteArtists(u64),
     OpenPersonal(View, bool),
     SetStar(Media, String, bool),
     Personal(u64, personal::Message),
@@ -118,7 +120,7 @@ pub enum Request {
     PrepareSearch,
     Searched(u64, String, Arc<[Playlist]>, Result<Vec<Hit>>),
     Search(String),
-    Find(u64, SongOrder, String),
+    Find(u64, SongOrder, bool, String),
     Selection(SelectedRows, Option<String>, QueueGap),
     Control(Control),
     Login(Credentials),

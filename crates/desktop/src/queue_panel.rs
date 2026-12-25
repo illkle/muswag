@@ -141,18 +141,23 @@ impl Music {
             SIDE
         });
         let body = if count == 0 {
-            label("Queue is empty", 14., DIM).pl(17.).pt(TOP + 12.)
+            col()
+                .grow(1.)
+                .center()
+                .gap(8.)
+                .child(self.close_queue().pin(None, Some(11.), Some(16.), None))
+                .child(self.icon_at(Queue, DIM, 28.))
+                .child(weight("Queue is empty", 17., INK, 590.))
+                .child(label("Drag music here to play it next.", 13., DIM))
         } else {
             col()
                 .key("queue-scroll")
                 .grow(1.)
                 .min_h(0.)
                 .scroll(ScrollSpec::default())
-                .scroll_margin(TOP)
                 // Leave room for the selection background outside the content.
                 .pl(13.)
                 .pr(12.)
-                .child(el().h(TOP))
                 .on_scroll_offset({
                     let position = self.queue_offset.clone();
                     move |p| position.set(p)
@@ -168,7 +173,7 @@ impl Music {
                             move |s, i| s.queue_row(i, background),
                         ),
                 )
-                .scroll_bar_styled(bar_style().track_offset(TOP, 0.))
+                .scroll_bar_styled(bar_style())
         };
         let panel = if reduced_motion {
             col().instant_changes()
@@ -181,16 +186,15 @@ impl Music {
             .w(QUEUE)
             .fill(background)
             .child(body)
-            .child(
-                el().key("queue-fade")
-                    .absolute(0., 0.)
-                    .w_full()
-                    .h(TOP)
-                    .window_drag()
-                    .wheel_passes_below()
-                    .gradient(background, background.alpha(0.)),
-            )
-            .child(el().absolute(0., 0.).w(1.).h_full().fill(rgb(0x1e1e1e)))
+            .child(el().absolute(0., 0.).w(1.).h_full().fill(rgb(BORDER)))
+    }
+    fn close_queue(&self) -> El {
+        click("close-queue", A::ShowQueue)
+            .label("Close queue")
+            .help("Close queue")
+            .size(30., 30.)
+            .center()
+            .child(self.icon(X, NAV_INK))
     }
     fn queue_lengths(&self) -> [usize; 3] {
         [
@@ -235,7 +239,11 @@ impl Music {
                     _ => format!("Next from {}", self.m.source_name),
                 };
                 let mut header = line().h(ROW).px(4.);
-                let mut title = weight(name, 14., INK, 600.).grow(1.).shrink().min_w(0.);
+                let mut title = weight(&name, if index == 0 { 16. } else { 14. }, INK, 600.)
+                    .help(&name)
+                    .grow(1.)
+                    .shrink()
+                    .min_w(0.);
                 if section == 2 {
                     let icon = self
                         .icon(Icon::Shuffle, INK)
@@ -261,9 +269,16 @@ impl Music {
                 if section == 1 {
                     header = header.child(
                         click("clear-queue", A::ClearQueue)
-                            .h(32.)
-                            .child(label("Clear", 13., DIM)),
+                            .h(28.)
+                            .px(8.)
+                            .radius(8.)
+                            .fill(rgb(PANEL))
+                            .border(1., rgb(BORDER))
+                            .child(weight("Clear", 12., NAV_INK, 500.)),
                     );
+                }
+                if index == 0 {
+                    header = header.window_drag().child(self.close_queue().ml(6.));
                 }
                 return outer.child(header);
             }
@@ -278,21 +293,26 @@ impl Music {
             };
             let mut item = line()
                 .h(ROW)
-                .px(4.)
+                .px(6.)
                 .gap(10.)
                 .radius(7.)
-                .hover_fill(rgb(HOVER))
+                .hover_fill(rgb(HOVER));
+            if self.queue_selection.keys.contains(&it.key) {
+                item = item.fill(rgb(SELECT)).a11y_selected(true);
+            } else if section == 0 {
+                item = item
+                    .fill(rgb(PANEL))
+                    .child(self.artwork_glow(it, [190., 64.], [0., 0.5]).radius(7.));
+            }
+            item = item
                 .child(self.art(it, 40.).key(format!("queue-cover-{}", it.key)))
                 .child(info(it, section == 0).grow(1.).shrink());
-            if self.queue_selection.keys.contains(&it.key) {
-                item = item.fill(rgb(SELECT))
-            }
             if section != 0 {
                 item = item.hover_group().data(DropTarget::Queued(it.key)).child(
                     line()
                         .size(38., 32.)
                         .justify_end()
-                        .child(label(&it.time, 12., DIM).group_opacity(1., 0.))
+                        .child(figure(&it.time, DIM).group_opacity(1., 0.))
                         .child(
                             click(format!("remove-{j}"), A::RemoveQueued(vec![it.key]))
                                 .absolute(6., 0.)
@@ -303,7 +323,7 @@ impl Music {
                         ),
                 );
             } else {
-                item = item.child(label(&it.time, 12., DIM))
+                item = item.child(figure(&it.time, DIM))
             }
             let item = self.draggable(item.key(format!("q-{}", it.key)), Source::Queued(it.key));
             if section == 2 {

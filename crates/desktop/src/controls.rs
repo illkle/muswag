@@ -1,45 +1,36 @@
 use crate::{Action as A, Icon::*, *};
 
 impl<I> Model<I> {
-    pub fn nav_items(&self) -> [(Icon, &'static str, bool, A); 5] {
-        let albums = self.view == View::Albums;
-        let artists = matches!(self.view, View::Artists | View::Discography { .. });
-        let songs = matches!(self.view, View::Songs(_));
+    pub fn nav_items(&self) -> [(Icon, &'static str, bool, A); 4] {
+        let link = |kind, icon, active_icon, name| {
+            let on = self
+                .view
+                .library_filter()
+                .is_some_and(|(section, filtered)| {
+                    section == kind && (!filtered || !self.prefs.favorite_link(kind))
+                });
+            (
+                if on { active_icon } else { icon },
+                name,
+                on,
+                A::Open(self.library_view(kind, false)),
+            )
+        };
         [
             (House, "Home", self.view == View::Home, A::Open(View::Home)),
-            (
-                Heart,
-                "Favorites",
-                matches!(self.view, View::Favorites(_)),
-                A::Open(View::Favorites(Media::Song)),
-            ),
-            (
-                if albums { VinylRecordFill } else { VinylRecord },
-                "Albums",
-                albums,
-                A::Open(View::Albums),
-            ),
-            (
-                if artists {
-                    MicrophoneStageFill
-                } else {
-                    MicrophoneStage
-                },
+            link(Media::Album, VinylRecord, VinylRecordFill, "Albums"),
+            link(
+                Media::Artist,
+                MicrophoneStage,
+                MicrophoneStageFill,
                 "Artists",
-                artists,
-                A::Open(View::Artists),
             ),
-            (
-                if songs { MusicNotesFill } else { MusicNotes },
-                "Songs",
-                songs,
-                A::Open(View::songs()),
-            ),
+            link(Media::Song, MusicNotes, MusicNotesFill, "Songs"),
         ]
     }
     pub fn sort_icon(&self, field: SongField) -> Option<Icon> {
         match &self.view {
-            View::Songs(sort) if sort.field == field => {
+            View::Songs { order: sort, .. } if sort.field == field => {
                 Some(if sort.descending { CaretDown } else { CaretUp })
             }
             _ => None,
@@ -65,7 +56,7 @@ impl<I> Model<I> {
     }
     pub fn transport(&self) -> [(Icon, u32, A); 4] {
         [
-            (Shuffle, if self.shuffle { ACCENT } else { INK }, A::Shuffle),
+            (Shuffle, if self.shuffle { INK } else { DIM }, A::Shuffle),
             (SkipBackFill, INK, A::Previous),
             (
                 if self.playing { PauseFill } else { PlayFill },

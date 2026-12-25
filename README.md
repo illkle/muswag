@@ -58,7 +58,7 @@ Muswag prepares up to two upcoming tracks. The first can start when the current 
 
 The native profile keeps recordings under `audio/` in their original format without encryption. The automatic budget includes completed recordings and space reserved for downloads. The separate `audio.sqlite` index stores opaque track keys, sizes, listen order and a flag for recordings excluded from automatic eviction. The library can pin a complete recording without copying it. Manual saving is not exposed in the player yet. Startup removes abandoned downloads, orphan files and entries with missing or truncated audio. Eviction uses the least recent listen first. Prefetching a track does not count as a listen.
 
-The playing row shows a soft gradient with three slowly orbiting areas of colour. Bass, mids and treble brighten and expand them independently. Two groups of six dots take turns spreading out from the centre and fading at the edge. The dots keep a steady rhythm even in silence. On pause, they ease from their current positions into two vertical bars. The gradient dims and stops moving.
+The playing row shows a soft gradient with three slowly orbiting highlights. Bass, mids and treble brighten and expand them independently. Two groups of six dots take turns spreading out from the centre and fading at the edge. The dots keep a steady rhythm even in silence. On pause, they ease from their current positions into two vertical bars. The gradient dims and stops moving.
 
 The seek bar shows played audio in the foreground and downloaded sections in a muted shade. Gaps show sections still missing after a seek. The mapping from file bytes to time is approximate for variable bitrate recordings. When the file size is unknown or disk caching is off, the bar uses mpv’s seekable time ranges if available. If playback has to wait for 250 ms, a soft highlight travels from left to right along the bar. It turns red during reconnection and stays still with reduced motion. Background downloads, quick seeks and cache hits skip the animation. The title and artist remain visible throughout.
 
@@ -72,6 +72,9 @@ See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-li
 
 ## Controls
 
+- In Home, scroll **Recently played** and **Frequently played** independently with a horizontal swipe, a mouse wheel or a drag. Play counts appear in **Frequently played**.
+- In Albums, Artists or Songs, select **Favorites** to keep only starred items. Select **All** to show everything. The artist index and discography stay together. Albums and Songs keep the current sort order. With keyboard focus on the filter, use the arrow keys to switch.
+- Hover over an album cover or focus its heart with Tab to add or remove a favorite. In a narrow window the heart beside **All** stands for **Favorites**.
 - Click Title, Artist or Album to sort. Type in Songs to jump to a prefix. Double-click a track, click its play icon or press Enter to play. Space pauses or resumes.
 - Use Shift and Command or Ctrl for selection. Command or Ctrl with the arrow keys moves the cursor without changing the selection. Command or Ctrl with Enter toggles the current row. Add Shift to that shortcut to enqueue the selection.
 - Right-click a track or use Shift+F10 to add the selection to an existing playlist, a new playlist or the queue. Right-click a sidebar playlist to edit or delete it.
@@ -86,11 +89,15 @@ See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-li
 
 Click the server name in the sidebar or press Command or Ctrl with comma. Scroll through settings or click a sidebar heading to jump there. The highlight follows the current section. **Server & sync** shows your server and account, with controls for logout, sync, cover caching and page refreshes. Opening settings checks the connection in the background. Click the connection status to check again. Album sorting and cover size stay in Albums.
 
+**General → Favorites in sidebar** lets you add or hide **Favorite albums**, **Favorite artists** and **Favorite songs** independently. Only the song shortcut is on by default. Each shortcut opens the corresponding section with its filter on.
+
+Both light and dark themes automatically use album artwork for the Play gradient, the Shuffle outline and highlights on the current track and playback progress bar. Green tones are skipped when choosing accents. The artwork itself keeps its original colours.
+
 Changes save automatically. Text fields apply after a short pause or when you leave the field. Invalid input leaves the last valid value in place. Choose **Reset to defaults** in the sidebar and confirm with **Reset settings**. All settings will be reset except for your account, queue, and album display preferences. Use Escape or **Back to library** to return.
 
 ## Sync and offline edits
 
-Open **Settings → Server & sync** to sync now or set the refresh interval. Choose **Never** to turn off automatic sync or **Custom** to enter an interval in minutes. New profiles sync on first launch and default to a week between automatic refreshes. The refresh button beside Playlists checks playlists independently.
+Open **Settings → Server & sync** to sync now or set the refresh interval. Choose **Never** to turn off automatic sync or **Custom** to enter an interval in minutes. New profiles sync on first launch and default to a week between automatic refreshes. **Library → Refresh playlists** (Command or Ctrl with Shift+P) checks playlists independently.
 
 Browsing, search and playlist edits work offline. Streaming requires the server.
 
@@ -98,7 +105,7 @@ When the server supplies a matching scan identifier, the catalog refresh can ski
 
 ### Page refreshes
 
-In **Settings → Server & sync → Page refresh**, choose an interval for each page. **Always** refreshes a page every time you open it. **Custom** accepts a number of minutes. The refresh button bypasses the timer. **Saved data** means a request failed and muswag is showing the local copy.
+In **Settings → Server & sync → Page refresh**, choose an interval for each page. **Always** refreshes a page every time you open it. **Custom** accepts a number of minutes. Use **Library → Refresh page** (Command or Ctrl with Shift+R) to bypass the timer. **Saved data** means a request failed and muswag is showing the local copy.
 
 | Page | Default | Server requests when the cache expires |
 | --- | --- | --- |
@@ -107,13 +114,13 @@ In **Settings → Server & sync → Page refresh**, choose an interval for each 
 | Home | 0 min | Two `getAlbumList2` requests for up to 20 recent and 20 frequent albums |
 | Favorites | 1 min | One `getStarred2` shared by Songs, Albums and Artists |
 
-Favorites also checks its timer at startup. Subsonic returns all favorites in one response. muswag processes it in the background and reads pages from the indexed local copy. Opening an album or artist updates its hearts and play counts without scanning the library. A complete album response also updates track order and credits. A missing or mismatched song count leaves the previous list and timer intact.
+The three Favorites filters share a timer that is also checked at startup. Subsonic returns all favorites in one response. muswag processes it in the background and reads pages from the indexed local copy. Opening an album or artist updates its hearts and play counts without scanning the library. A complete album response also updates track order and credits. A missing or mismatched song count leaves the previous list and timer intact.
 
 Timers start when the app receives a successful response and survive a restart. Overlapping catalog and detail reads use their request start times to protect newer changes from delayed replies.
 
 ### Playback and pending changes
 
-Starting playback from Songs, Favorites or a playlist saves the track order across catalog refreshes and restarts, including in Shuffle. Start again from Songs or Favorites to use the latest order. Editing a playlist can change tracks beyond the page already loaded in the queue. Playing or adding a new favorite album loads its tracks on demand. Removing a favorite keeps track details needed by a playlist or the saved queue.
+Starting playback from Songs or a playlist saves the track order across catalog refreshes and restarts, including in Shuffle. If Favorites is on, playback follows the filtered order. Start playback again to pick up changes to the list. Editing a playlist can change tracks beyond the page already loaded in the queue. Playing or adding a new favorite album loads its tracks on demand. Removing a favorite keeps track details needed by a playlist or the saved queue.
 
 Favorite edits survive a restart and take priority during refresh. A rejected change stays in **Settings → Server & sync** for review while other edits continue. Choose **Retry** to send it again or **Use server** to discard the local change.
 
@@ -172,7 +179,7 @@ target/debug/muswag-e2e navidrome
 
 Replace `navidrome` with `gonic` or `lms` to run the same journey against another implementation. On Linux use `xvfb-run -a target/debug/muswag-e2e navidrome` with Mesa Vulkan installed. The runner captures frames through Rune’s inspector on both platforms. Rebuild both binaries after editing the app or the runner.
 
-The journey checks all three favorite tabs, edits from a second client and the number of page requests. It verifies that opening Home, artist and album pages leaves the catalog scan count unchanged. It then searches the synced catalog, plays through a transient stream failure, seeks while paused, advances and queues a song. It checks playlist order directly on the server, edits offline, restarts, verifies cached artwork and checks that the server eventually receives the edit. The runner retries a stale album after reconnecting, plays a 32-second track, verifies its play count directly on the server and checks both Home lists. A second profile imports the signed login, resyncs and stays signed out after logout and restart. A separate profile loses the responses to playlist creation, a playlist append and a scrobble after the server processes them. The runner restarts the app and checks the server for duplicate playlists, tracks and plays.
+The journey checks all three Favorites filters, sidebar shortcuts, edits from a second client and the number of page requests. It verifies that opening Home, artist and album pages leaves the catalog scan count unchanged. It then searches the synced catalog, plays through a transient stream failure, seeks while paused, advances and queues a song. It checks playlist order directly on the server, edits offline, restarts, verifies cached artwork and checks that the server eventually receives the edit. The runner retries a stale album after reconnecting, plays a 32-second track, verifies its play count directly on the server and checks both Home lists. A second profile imports the signed login, resyncs and stays signed out after logout and restart. A separate profile loses the responses to playlist creation, a playlist append and a scrobble after the server processes them. The runner restarts the app and checks the server for duplicate playlists, tracks and plays.
 
 Keep new assertions focused on user outcomes. Locate controls by accessible label or stable ID, wait for observable changes and derive drag positions from row bounds. The album screenshots check for the fixture artwork and the selected theme at different window sizes. They tolerate changes in typography and spacing. No images are retained after the run.
 

@@ -21,6 +21,8 @@ pub enum Message {
 #[derive(Default)]
 pub(super) struct Personal {
     pub(super) epoch: u64,
+    favorite_albums: Option<FavoriteIndex>,
+    favorite_songs: Option<FavoriteIndex>,
     running: HashSet<Resource>,
     waiting: VecDeque<Resource>,
     pub(super) selections: Vec<(Resource, selection::Selection)>,
@@ -33,6 +35,40 @@ pub(super) struct Personal {
     probing: bool,
     reconcile: bool,
     pub(super) clock: Clock,
+}
+
+impl View {
+    pub(super) fn favorite_order(&self, albums: AlbumOrder) -> Option<(Media, FavoriteOrder)> {
+        match self {
+            View::Albums { favorites: true } => Some((Media::Album, FavoriteOrder::Albums(albums))),
+            View::Songs {
+                order,
+                favorites: true,
+            } => Some((Media::Song, FavoriteOrder::Songs(*order))),
+            _ => None,
+        }
+    }
+}
+
+impl Personal {
+    pub(super) fn filtered(
+        &mut self,
+        db: &Library,
+        order: FavoriteOrder,
+    ) -> Result<&FavoriteIndex> {
+        let revision = db.filtered_revision()?;
+        let cache = match order {
+            FavoriteOrder::Songs(_) => &mut self.favorite_songs,
+            FavoriteOrder::Albums(_) => &mut self.favorite_albums,
+        };
+        if cache
+            .as_ref()
+            .is_none_or(|index| !index.matches(order, revision))
+        {
+            *cache = Some(db.favorite_index(order, revision)?);
+        }
+        Ok(cache.as_ref().expect("favorite index loaded"))
+    }
 }
 
 fn millis() -> i64 {
@@ -318,12 +354,14 @@ impl State {
         self.personal.waiting.retain(|r| {
             *r == Resource::Favorites || self.personal.selections.iter().any(|(key, _)| key == r)
         });
+        if v.favorites() {
+            self.read_personal(Resource::Favorites, force)?;
+        }
         match v {
             View::Home => {
                 self.read_personal(Resource::Recent, force)?;
                 self.read_personal(Resource::Frequent, force)?;
             }
-            View::Favorites(_) => self.read_personal(Resource::Favorites, force)?,
             View::Artist { id, .. } | View::Discography { id, .. } => {
                 self.read_personal(Resource::Artist(id), force)?
             }

@@ -97,13 +97,23 @@ impl Music {
         let field = rune::text_input(edit, TextStyle::new(14., 400.))
             .key(format!("field-{i}"))
             .label(self.m.form.fields[i].0)
-            .placeholder(hint, rgb(DIM))
+            .placeholder(hint, rgb(QUIET))
             .color(rgb(INK))
             .w_full()
-            .h(if multi { 66. } else { 36. })
+            .h(if multi {
+                84.
+            } else if self.m.settings.is_some() {
+                36.
+            } else {
+                42.
+            })
             .px(11.)
-            .py(8.)
-            .radius(7.)
+            .py(if multi || self.m.settings.is_some() {
+                8.
+            } else {
+                11.
+            })
+            .radius(9.)
             .fill(rgb(theme::FIELD))
             .border(1., rgb(if edit.focused { QUIET } else { TRACK }))
             .on_edit_opt(move |s: &mut Self| s.fields.get_mut(i));
@@ -140,15 +150,16 @@ impl Music {
         let mut fields = col().gap(16.);
         for (i, (name, _)) in self.m.form.fields.iter().enumerate() {
             let placeholder = match *name {
-                "Server URL" => "music.example.com",
-                "Name" => "Late night mix",
+                "Server URL" => "https://music.example.com",
+                "Password" => "Password or LMS API key",
+                "Name" => "Playlist name",
                 "Description" => "Optional",
                 _ => "",
             };
             fields = fields.child(
                 col()
                     .gap(7.)
-                    .child(weight(*name, 14., INK, 500.))
+                    .child(weight(*name, 14., theme::ROW_TEXT, 510.))
                     .child(self.form_input(i, placeholder, *name == "Description")),
             );
         }
@@ -167,11 +178,16 @@ impl Music {
                 line()
                     .key("public")
                     .role("checkbox")
+                    .checked(checked)
                     .focusable(true)
                     .gap(8.)
                     .cursor(Cursor::Pointer)
                     .child(tick)
-                    .child(label("Visible to other users on the server", 14., INK))
+                    .child(label(
+                        "Visible to other users on the server",
+                        14.,
+                        theme::ROW_TEXT,
+                    ))
                     .on_press(|s: &mut Self| s.m.form.public = !s.m.form.public),
             );
         }
@@ -189,59 +205,52 @@ impl Music {
     }
 
     fn welcome(&self, width: f32, height: f32, setup: bool) -> El {
-        let wide = width >= 1024.;
-        let inner = (width - 64.).min(960.);
-        let gap = if wide { 64. } else { 32. };
-        let form_width = if wide { 448. } else { 352. };
-        let (title, one, two) = if setup {
+        let form_width = (width - 72.).min(if setup { 468. } else { 428. });
+        let (title, help) = if setup {
             (
                 "Set up playback",
-                "muswag uses mpv to play your music. Install mpv to start listening, or continue now and set it up later.",
-                "If you already have mpv, choose the installed application or let muswag find it on PATH.",
+                "Playback requires mpv. You can set it up now or later in Settings.",
             )
         } else {
             (
-                "Connect your music server",
-                "muswag works with Subsonic servers including Navidrome, gonic and LMS. For LMS, enter your API key in the password field.",
-                "After you log in, muswag syncs your songs, artists and albums for fast browsing and offline search. Covers are cached as you browse. Music streams from your server.",
+                "Connect your server",
+                "Use your Navidrome, gonic, LMS or Subsonic account.",
             )
         };
-        let copy = col()
-            .w(inner - form_width - gap)
-            .gap(16.)
-            .child(weight(title, if wide { 30. } else { 23. }, INK, 600.))
-            .child(prose(one, 16., DIM))
-            .child(prose(two, 16., DIM));
-        let form = col().w(form_width).gap(16.);
-        let form = if setup {
-            self.engine_panel(form)
-                .child(button("submit", "Continue", A::FinishSetup, true))
+        let mut form = col()
+            .w(form_width)
+            .gap(if height < 620. { 16. } else { 24. });
+        let heading = col()
+            .gap(8.)
+            .child(weight(
+                title,
+                if height < 620. { 28. } else { 32. },
+                INK,
+                690.,
+            ))
+            .child(prose(help, 15., DIM));
+        form = form.child(heading);
+        if setup {
+            form = form
+                .child(self.engine_panel(col().gap(if height < 620. { 10. } else { 16. })))
+                .child(button("submit", "Continue", A::FinishSetup, true).h(44.));
         } else {
-            form.child(self.fields(Dialog::Login)).child(
-                button(
-                    "connect",
-                    if self.m.prefs.setup_done {
-                        "Log in"
-                    } else {
-                        "Connect"
-                    },
-                    A::Submit,
-                    true,
-                )
-                .h(40.),
-            )
-        };
-        let header = line()
-            .gap(10.)
-            .child(
-                line()
-                    .size(36., 36.)
-                    .radius(12.)
-                    .center()
-                    .fill(rgb(PRIMARY))
-                    .child(self.icon(VinylRecordFill, PANEL)),
-            )
-            .child(weight("muswag", 18., INK, 600.));
+            let action = if self.m.prefs.setup_done {
+                "Log in"
+            } else {
+                "Connect"
+            };
+            form = form
+                .child(self.fields(Dialog::Login))
+                .child(button("connect", action, A::Submit, true).h(44.));
+        }
+        let body = line()
+            .w_full()
+            .min_h(height)
+            .pt(44.)
+            .pb(36.)
+            .justify_center()
+            .child(self.feedback(form));
         col()
             .absolute(0., 0.)
             .key("welcome")
@@ -249,25 +258,8 @@ impl Music {
             .fill(rgb(BG))
             .scroll(ScrollSpec::default())
             .modal_tx(false, |_: &mut Self, _| {})
-            .child(
-                col()
-                    .w(inner)
-                    .min_h(height)
-                    .pt(56.)
-                    .pb(40.)
-                    .ml((width - inner) / 2.)
-                    .child(header)
-                    .child(
-                        row()
-                            .grow(1.)
-                            .items_center()
-                            .py(40.)
-                            .gap(gap)
-                            .child(copy)
-                            .child(self.feedback(form)),
-                    ),
-            )
-            .child(el().absolute(0., 0.).w_full().h(TOP).window_drag())
+            .child(body)
+            .child(el().absolute(0., 0.).w_full().h(44.).window_drag())
     }
 
     pub fn panel(&self, d: Dialog, width: f32, height: f32) -> El {
@@ -284,18 +276,15 @@ impl Music {
             Delete => ("Delete playlist?", "Delete"),
             ResetSettings => ("Reset settings to defaults?", "Reset settings"),
         };
-        let mut panel = col()
+        let mut panel = surface(col())
             .key(format!("panel-{d:?}"))
             .w(448.)
             .max_h(height - 32.)
             .scroll(ScrollSpec::default())
             .padding(24.)
             .gap(22.)
-            .radius(12.)
-            .fill(rgb(PANEL))
-            .border(1., rgb(TRACK))
             .modal_tx(true, |s: &mut Self, tx| s.act(A::Cancel, tx))
-            .child(weight(title, 16., INK, 550.).pr(22.));
+            .child(weight(title, 20., INK, 650.).pr(22.));
         panel = match d {
             Login | Create | Edit => panel.child(self.fields(d)),
             ResetSettings => panel.child(prose(
@@ -323,11 +312,14 @@ impl Music {
                 .hover_fill(rgb(SELECT))
                 .child(self.icon(X, DIM)),
         );
-        let mut footer =
-            line()
-                .justify_end()
-                .gap(8.)
-                .child(button("cancel", "Cancel", A::Cancel, false));
+        let mut footer = line().justify_end().gap(8.).child(
+            click("cancel", A::Cancel).h(36.).px(14.).child(weight(
+                "Cancel",
+                14.,
+                theme::ROW_TEXT,
+                500.,
+            )),
+        );
         let b = if d == Delete {
             click("submit", A::Submit)
                 .h(36.)
@@ -337,18 +329,22 @@ impl Music {
                 .hover_fill(rgb(theme::DANGER).alpha(0.25))
                 .child(self.icon(Trash, theme::DANGER))
                 .child(weight(submit, 14., theme::DANGER, 500.))
+        } else if matches!(d, Create | Edit) && self.fields[0].text.trim().is_empty() {
+            click("submit", A::Submit)
+                .disabled(true)
+                .h(36.)
+                .px(14.)
+                .fill(rgb(HOVER))
+                .border(1., rgb(BORDER))
+                .child(weight(submit, 14., QUIET, 500.))
         } else {
-            let b = button(
+            button(
                 if d == Login { "connect" } else { "submit" },
                 submit,
                 A::Submit,
                 true,
-            );
-            if matches!(d, Create | Edit) && self.fields[0].text.trim().is_empty() {
-                b.disabled(true).opacity(0.5)
-            } else {
-                b
-            }
+            )
+            .px(14.)
         };
         footer = footer.child(b);
         panel = panel.child(footer);
@@ -357,7 +353,7 @@ impl Music {
             .key("overlay")
             .w_full()
             .h_full()
-            .fill(Color::srgb(0).alpha(if theme::color(BG) == BG { 0.5 } else { 0.2 }));
+            .fill(Color::srgb(0).alpha(if theme::light() { 0.25 } else { 0.61 }));
         overlay.center().child(panel)
     }
 }

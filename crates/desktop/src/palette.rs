@@ -22,6 +22,50 @@ pub(super) const NEUTRAL: Palette = Palette {
     accents: [0xababab, 0x777777, 0xd5d5d5],
 };
 
+impl Palette {
+    // Keep the original ranking intact. Only the decorative surfaces skip
+    // green hues, including lime covers that used to match the old accent.
+    fn for_display(mut self) -> Self {
+        let allowed = |c: &u32| {
+            let rgb = Rgb::from_u32(*c);
+            rgb.green <= rgb.red.max(rgb.blue)
+        };
+        let Some(fallback) = self.accents.iter().find(|c| allowed(c)).copied() else {
+            return NEUTRAL;
+        };
+        for color in &mut self.accents {
+            if !allowed(color) {
+                *color = fallback;
+            }
+        }
+        self
+    }
+
+    /// Two related stops with enough contrast for a dark glyph in dark mode
+    /// and a white one in light mode. Bound luminance in linear light so the
+    /// same contrast holds between stops as well as at the ends.
+    pub(super) fn button_colors(self, light: bool) -> [Color; 2] {
+        let [first, second, _] = self.accents.map(Color::srgb);
+        // Mixing gold with cyan can introduce a green stripe even when
+        // the two swatches have already passed the green hue filter.
+        let edge = if (first.r > first.b) == (second.r > second.b) {
+            first.mix(second, 0.65)
+        } else {
+            first
+        };
+        if light {
+            let shade = |c: Color, limit: f32| c.brightness(limit / c.luminance().max(limit));
+            [shade(edge, 0.145), shade(first, 0.078)]
+        } else {
+            let brighten = |c: Color, amount: f32| {
+                let min = (0.27 - c.luminance()) / (1. - c.luminance()).max(0.01);
+                c.mix(Color::WHITE, amount.max(min))
+            };
+            [brighten(edge, 0.26), brighten(first, 0.065)]
+        }
+    }
+}
+
 fn extract(width: u32, height: u32, bytes: &[u8]) -> Palette {
     let Some(image) = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, bytes)
     else {
@@ -147,7 +191,11 @@ impl Music {
         self.m
             .now
             .as_ref()
-            .map_or(NEUTRAL, |item| self.palette(item))
+            .map_or(NEUTRAL, |item| self.display_palette(item))
+    }
+
+    pub(super) fn display_palette(&self, item: &Item) -> Palette {
+        self.palette(item).for_display()
     }
 }
 
@@ -174,6 +222,50 @@ mod tests {
             }
         });
         assert_eq!(extract(image.width(), image.height(), &image), NEUTRAL);
+    }
+
+    #[test]
+    fn display_accents_skip_greens_without_changing_covers() {
+        let green = palette(&[([62, 187, 29, 255], 10000)]);
+        assert_ne!(green, NEUTRAL);
+        assert_eq!(green.for_display(), NEUTRAL);
+        let mixed = palette(&[([25, 167, 49, 255], 7000), ([231, 82, 42, 255], 3000)]);
+        let display = mixed.for_display();
+        assert_eq!(display.swatches, mixed.swatches);
+        assert!(
+            display
+                .accents
+                .map(Rgb::from_u32)
+                .iter()
+                .all(|c| c.red > c.green)
+        );
+    }
+
+    #[test]
+    fn album_button_gradients_preserve_contrast_and_skip_green_between_swatches() {
+        let samples = [
+            0xffcb14, 0x20ddff, 0x0000ff, 0xff4626, 0x30ee55, 0x000000, 0xffffff,
+        ];
+        for first in samples {
+            for second in samples {
+                let palette = Palette {
+                    accents: [first, second, first],
+                    ..NEUTRAL
+                }
+                .for_display();
+                for light in [false, true] {
+                    let glyph = if light { Color::WHITE } else { Color::srgb(BG) };
+                    let [start, end] = palette.button_colors(light);
+                    for step in 0..=10 {
+                        let stop = start.mix(end, step as f32 / 10.);
+                        assert!(stop.g <= stop.r.max(stop.b) + f32::EPSILON);
+                        let fg = glyph.luminance() + 0.05;
+                        let bg = stop.luminance() + 0.05;
+                        assert!(fg.max(bg) / fg.min(bg) >= 4.5, "{stop:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

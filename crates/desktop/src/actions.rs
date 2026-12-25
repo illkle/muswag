@@ -6,7 +6,7 @@ pub enum Action {
     SetStar(Media, String, bool),
     RefreshPersonal,
     ResolvePersonal(muswag_library::personal::Issue, bool),
-    HomePage(usize, usize),
+    FavoriteLink(Media, bool),
     Open(View),
     FocusSearch,
     ClearSearch,
@@ -101,7 +101,14 @@ impl<I> Model<I> {
             Action::ResolvePersonal(issue, retry) => {
                 self.send(Request::ResolvePersonal(issue, retry))
             }
-            Action::HomePage(i, page) => self.home_page[i] = page,
+            Action::FavoriteLink(kind, enabled) => {
+                match kind {
+                    Media::Album => self.prefs.favorite_albums_link = enabled,
+                    Media::Artist => self.prefs.favorite_artists_link = enabled,
+                    Media::Song => self.prefs.favorite_songs_link = enabled,
+                }
+                self.save_preferences()
+            }
             Action::Open(v) => self.navigate(v),
             Action::Back => self.go_back(),
             Action::Forward => self.go_forward(),
@@ -206,6 +213,8 @@ impl<I> Model<I> {
             match key {
                 "f" => self.act(Action::FocusSearch),
                 "," => self.act(Action::Settings(Section::General)),
+                "r" if shift => self.act(Action::RefreshPersonal),
+                "p" if shift => self.act(Action::ReloadPlaylists),
                 "r" => self.act(Action::SyncLibrary),
                 "n" => self.act(Action::Create),
                 "enter" if shift => self.act(Action::Add),
@@ -244,7 +253,7 @@ impl<I> Model<I> {
             }
             " " if !typing => self.act(Action::Toggle),
             "up" | "down" | "home" | "end" | "pageup" | "pagedown"
-                if self.total > 0 && !self.view.album_grid() =>
+                if self.total > 0 && !self.view.tile_grid() =>
             {
                 let at = self.selected.cursor.unwrap_or(0);
                 let i = match key {
@@ -268,14 +277,19 @@ impl<I> Model<I> {
                 self.scroll = Some(i);
             }
             _ if key.chars().count() == 1 || key == "backspace" => match &self.view {
-                View::Songs(sort) if key != "backspace" => {
+                View::Songs { order, favorites } if key != "backspace" => {
                     if !typing {
                         self.prefix.clear()
                     }
                     self.prefix.push_str(key);
                     self.last_key = Instant::now();
                     self.find_id += 1;
-                    self.send(Request::Find(self.find_id, *sort, self.prefix.clone()));
+                    self.send(Request::Find(
+                        self.find_id,
+                        *order,
+                        *favorites,
+                        self.prefix.clone(),
+                    ));
                 }
                 _ => return false,
             },

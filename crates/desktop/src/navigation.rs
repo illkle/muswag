@@ -7,7 +7,6 @@ pub(super) struct History {
     active: Option<PageKey>,
     positions: Vec<(PageKey, Position)>,
     pending: Option<Position>,
-    pub songs: Option<View>,
 }
 #[derive(PartialEq)]
 struct PageKey {
@@ -33,11 +32,8 @@ impl History {
         }
         let next = PageKey {
             view: view.clone(),
-            order: (*view == View::Albums).then_some(order),
+            order: matches!(view, View::Albums { .. }).then_some(order),
         };
-        if matches!(view, View::Songs(_)) {
-            self.songs = Some(view.clone())
-        }
         self.pending = self
             .positions
             .iter()
@@ -50,6 +46,22 @@ impl History {
     }
 }
 impl Music {
+    pub(super) fn restore_inner_lists(&self, tx: &mut Tx) {
+        if self.m.view == View::Home {
+            for (list, offset) in self.home_offsets.iter().enumerate() {
+                tx.scroll_to_instant(format!("home-shelf-{list}"), offset.get(), 0.);
+            }
+        } else if let View::Discography { id, favorites, .. } = &self.m.view
+            && let Some(i) = self
+                .m
+                .artist_index(*favorites)
+                .iter()
+                .position(|a| a.id == *id)
+        {
+            tx.scroll_center_unless_visible_in("artist-list", format!("artist-{i}"));
+        }
+    }
+
     pub(super) fn scroll(&mut self, tx: &mut Tx) {
         self.navigate(tx);
         // Keep the destination until its viewport exists, including a history
@@ -65,7 +77,7 @@ impl Music {
                     "viewport",
                     if matches!(self.m.view, View::Discography { .. }) {
                         format!("release-row-{i}")
-                    } else if self.m.view.album_grid() {
+                    } else if self.m.view.tile_grid() {
                         format!("tile-{i}")
                     } else {
                         format!("row-{i}")
@@ -75,11 +87,19 @@ impl Music {
         }
     }
     pub(super) fn navigate(&mut self, tx: &mut Tx) {
-        let (cols, height) = self.grid.get();
+        let (cols, height) = self.layout.get().grid();
         let y = self.offset.get().offset[1];
+        if self
+            .history
+            .active
+            .as_ref()
+            .is_none_or(|p| p.view != self.m.view)
+        {
+            self.restore_inner_lists(tx);
+        }
         self.history
             .switch(&self.m.view, self.m.prefs.album_order, |old| {
-                if old == &View::Albums {
+                if matches!(old, View::Albums { .. }) {
                     let at = y / height;
                     Position::Grid {
                         first: at as usize * cols,
@@ -101,12 +121,55 @@ impl Music {
             tx.scroll_to_instant("viewport", 0., y)
         }
     }
+    // The top bar covers the viewport's leading spacer. Only the content
+    // below it contributes to the offset of the first fully visible song.
+    pub(super) fn first_track(&self, mut offset: f32) -> usize {
+        let m = &self.m;
+        if m.selected.cursor.is_some() || m.search.focused || offset <= 0. {
+            return 0;
+        }
+        if matches!(m.view, View::Discography { .. }) {
+            offset -= ARTIST_ACTIONS;
+            for i in 0..m.total {
+                if m.releases.contains_key(&i) {
+                    offset -= RELEASE;
+                }
+                if offset <= 0. {
+                    return i;
+                }
+                offset -= ROW;
+            }
+            return m.total.saturating_sub(1);
+        }
+        if m.detail.is_some() {
+            offset -= self.layout.get().hero_height();
+        }
+        ((offset - COLUMNS) / ROW).ceil() as usize
+    }
+
+    fn first_tile(&self, cols: usize, height: f32) -> usize {
+        let mut y = self.offset.get().offset[1];
+        let mut start = 0;
+        if let View::Artist { .. } = self.m.view
+            && let Some(artist) = &self.m.detail
+        {
+            y -= self.layout.get().hero_height() + ARTIST_SECTION;
+            let own = artist.own_albums;
+            let own_height = own.div_ceil(cols) as f32 * height;
+            if own > 0 && own < self.m.total && y >= own_height {
+                start = own;
+                y -= own_height + ARTIST_SECTION;
+            }
+        }
+        start + (y / height) as usize * cols
+    }
+
     pub(super) fn album_key(&mut self, key: &str, shift: bool, cmd: bool) -> bool {
-        if !self.m.view.album_grid() || self.m.search.focused || self.m.total == 0 {
+        if !self.m.view.tile_grid() || self.m.search.focused || self.m.total == 0 {
             return false;
         }
         let last = self.m.total - 1;
-        let (cols, height) = self.grid.get();
+        let (cols, height) = self.layout.get().grid();
         let at = self.m.selected.cursor.unwrap_or(0);
         let page = ((self.offset.get().viewport[1] - PLAYER - TOP) / height)
             .floor()
@@ -124,7 +187,7 @@ impl Music {
             _ => return false,
         };
         let i = if self.m.selected.cursor.is_none() && !matches!(key, "home" | "end") {
-            ((self.offset.get().offset[1] / height) as usize * cols).min(last)
+            self.first_tile(cols, height).min(last)
         } else {
             target.min(last)
         };

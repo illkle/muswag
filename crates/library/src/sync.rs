@@ -338,14 +338,7 @@ fn upsert_songs<'a>(db: &Connection, songs: impl IntoIterator<Item = &'a Record>
     let mut clear = db.prepare("DELETE FROM credits WHERE song=?")?;
     let mut credit = db.prepare("INSERT OR IGNORE INTO credits VALUES(?,?)")?;
     for s in songs {
-        let num = |n: Option<usize>| n.map(|i| format!("{i:06}")).unwrap_or_default();
-        let album = format!(
-            "{}\x01{}\x01{}\x01{}",
-            sort_key(&s.album),
-            s.album_id,
-            num(s.disc),
-            num(s.track)
-        );
+        let album = s.album_sort_key();
         let artist = format!("{}\x01{album}", sort_key(&s.artist));
         if add.execute(params![
             s.id,

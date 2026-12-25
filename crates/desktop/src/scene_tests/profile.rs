@@ -180,6 +180,63 @@ fn connection_check_can_recover_without_a_library_sync() -> Result<()> {
 }
 
 #[test]
+fn legacy_accent_choice_is_ignored_without_resetting_other_preferences() -> Result<()> {
+    let (profile, db) = Profile::new()?;
+    db.save(
+        "preferences",
+        &serde_json::json!({
+            "setup_done": true, "theme": "Light", "album_glow": false, "zoom_steps": 1
+        }),
+    )?;
+    drop(db);
+    let (mut rt, _) = profile.launch()?;
+    assert_eq!(rt.state.m.prefs.theme, Theme::Light);
+    assert_eq!(rt.state.m.prefs.zoom_steps, 1);
+    rt.click("server");
+    draw(&mut rt);
+    assert!(rt.presented("monochrome").is_none());
+    assert!(rt.presented("album-glow").is_none());
+    rt.click("dark");
+    draw(&mut rt);
+    drop(rt);
+    let db = Library::open(profile.dir.path(), None)?;
+    let saved: serde_json::Value = db.load("preferences")?;
+    assert_eq!(saved["theme"], "Dark");
+    assert_eq!(saved["zoom_steps"], 1);
+    assert!(saved.get("album_glow").is_none());
+    Ok(())
+}
+
+#[test]
+fn favorite_shortcuts_survive_restart_and_reset_to_the_default() -> Result<()> {
+    let (profile, db) = Profile::new()?;
+    db.save("preferences", &serde_json::json!({"setup_done": true}))?;
+    drop(db);
+    let (mut rt, _) = profile.launch()?;
+    let links = |rt: &Runtime<Music>| {
+        Preferences::FAVORITE_LINKS.map(|(kind, _, _)| rt.state.m.prefs.favorite_link(kind))
+    };
+    assert_eq!(links(&rt), [false, false, true]);
+    rt.click("server");
+    draw(&mut rt);
+    for (_, section, _) in Preferences::FAVORITE_LINKS {
+        rt.click(&format!("shortcut-{section}"));
+        draw(&mut rt);
+    }
+    drop(rt);
+    let (mut rt, _) = profile.launch()?;
+    assert_eq!(links(&rt), [true, true, false]);
+    rt.click("server");
+    draw(&mut rt);
+    rt.click("reset-settings");
+    draw(&mut rt);
+    rt.update(|s, tx| s.act(A::Submit, tx));
+    draw(&mut rt);
+    assert_eq!(links(&rt), [false, false, true]);
+    Ok(())
+}
+
+#[test]
 fn page_cache_settings_survive_restart() -> Result<()> {
     let (profile, db) = Profile::new()?;
     drop(db);

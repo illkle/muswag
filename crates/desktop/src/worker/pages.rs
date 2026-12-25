@@ -20,22 +20,22 @@ impl State {
             revision: self.row_revision(v)?,
             ..Default::default()
         };
+        if let Some((kind, order)) = v.favorite_order(self.prefs.album_order) {
+            let index = self.personal.filtered(&self.db, order)?;
+            let ids = index.ids();
+            let start = start.min(ids.len());
+            page.total = ids.len();
+            page.rows = self
+                .db
+                .favorite_records(kind, &ids[start..(start + PAGE).min(ids.len())])?
+                .into_iter()
+                .map(Item::from)
+                .collect();
+            return Ok(page);
+        }
         let data = match v {
             View::Home => vec![],
-            View::Favorites(kind) => {
-                let (rows, total) = self.db.favorite_page(*kind, start, PAGE)?;
-                page.total = total;
-                page.rows = rows
-                    .into_iter()
-                    .map(if *kind == Media::Artist {
-                        Item::portrait
-                    } else {
-                        Item::from
-                    })
-                    .collect();
-                return Ok(page);
-            }
-            View::Songs(sort) => {
+            View::Songs { order: sort, .. } => {
                 let songs = self
                     .db
                     .song_page(
@@ -49,16 +49,16 @@ impl State {
                 page.total = self.song_count.unwrap_or_default() as usize;
                 songs.songs
             }
-            View::Albums => {
+            View::Albums { .. } => {
                 let (albums, total) = self.db.albums(self.prefs.album_order, start, PAGE)?;
                 page.total = total;
                 albums
             }
-            View::Artists => self.db.artists()?,
+            View::Artists { .. } => vec![],
             View::Album { id, .. } => {
                 let (album, songs) = self.db.album(id)?;
                 if let Some(a) = album {
-                    page.metadata = metadata(&a);
+                    page.metadata = metadata(&a, true);
                     page.detail = Some(Item::from(a));
                 }
                 songs
@@ -74,7 +74,7 @@ impl State {
                 }
                 page.detail = Some(Item {
                     own_albums: own,
-                    ..Item::from(artist)
+                    ..Item::portrait(artist)
                 });
                 page.metadata = [(own, "album"), (albums.len() - own, "appearance")]
                     .into_iter()
@@ -95,7 +95,7 @@ impl State {
                     if (i == 0 || s.album_id != songs[i - 1].album_id)
                         && let Some(a) = self.db.album_info(&s.album_id)?
                     {
-                        let release_info = metadata(&a);
+                        let release_info = metadata(&a, false);
                         let mut item = Item::from(a);
                         item.release_info = release_info;
                         page.releases.push((i, item));
@@ -206,15 +206,21 @@ fn display_release(date: &str) -> String {
         None => format!("{year} {month}"),
     }
 }
-fn metadata(a: &Record) -> String {
+fn metadata(a: &Record, include_track_count: bool) -> String {
     [
         display_release(&a.release),
-        if a.count == 1 {
+        if !include_track_count {
+            String::new()
+        } else if a.count == 1 {
             "1 song".into()
         } else {
             format!("{} songs", a.count)
         },
-        time(a.duration),
+        if a.duration > 0. && a.duration.is_finite() {
+            time(a.duration)
+        } else {
+            String::new()
+        },
         a.genre.clone(),
     ]
     .into_iter()

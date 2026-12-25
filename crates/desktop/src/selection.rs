@@ -56,7 +56,7 @@ impl Selection {
 
 impl<I> Model<I> {
     pub(super) fn select_row(&mut self, i: usize, shift: bool, toggle: bool) {
-        if self.view == View::Artists || (self.view.album_grid() && !shift && !toggle) {
+        if self.view.tile_grid() && !shift && !toggle {
             self.act(Action::Activate(i))
         } else if i < self.total {
             self.find_id += 1;
@@ -69,12 +69,7 @@ impl<I> Model<I> {
                 self.error = "This song is unavailable".into();
                 return;
             }
-            if self.view == View::Favorites(Media::Artist) {
-                self.navigate(View::Artist {
-                    id: row.id.clone(),
-                    name: row.title.clone(),
-                })
-            } else if self.view.album_grid() {
+            if self.view.tile_grid() {
                 self.navigate(View::Album {
                     id: row.id.clone(),
                     name: row.title.clone(),
@@ -110,14 +105,13 @@ impl<I> Model<I> {
             };
         }
         let kind = match self.view {
-            View::Albums | View::Artist { .. } => Media::Album,
-            View::Favorites(kind) => kind,
+            View::Albums { .. } | View::Artist { .. } => Media::Album,
             _ => Media::Song,
         };
         let mut ids = Vec::new();
         for &i in &self.selected.rows {
             let start = match self.view {
-                View::Songs(_) | View::Albums | View::Favorites(_) => i / PAGE * PAGE,
+                View::Songs { .. } | View::Albums { .. } => i / PAGE * PAGE,
                 _ => 0,
             };
             let Some(row) = self.pages.get(&start).and_then(|page| page.get(i - start)) else {

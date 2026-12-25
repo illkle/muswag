@@ -73,8 +73,10 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
                  pool(pos,angle+4.1887902,pulse.z));
     let first = swatch(0u);
     let blend = w*w + .08*w;
-    let color = (first*blend.x + swatch(1u)*blend.y + swatch(2u)*blend.z)
+    let blended = (first*blend.x + swatch(1u)*blend.y + swatch(2u)*blend.z)
         / max(.00001, blend.x+blend.y+blend.z);
+    // A blend of gold and cyan can turn green even after filtering the swatches.
+    let color = vec3(blended.r, min(blended.g, max(blended.r, blended.b)), blended.b);
     // The feathered fill is independent of the spinner and sound onset.
     let edge = mix(-.045,1.045,fill);
     let revealed = 1.-smoothstep(edge-.045,edge+.045,uv.x);

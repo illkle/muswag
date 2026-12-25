@@ -62,10 +62,11 @@ impl From<Record> for Item {
     }
 }
 impl Item {
-    pub fn discography(&self) -> View {
+    pub fn discography(&self, favorites: bool) -> View {
         View::Discography {
             id: self.id.clone(),
             name: self.title.clone(),
+            favorites,
         }
     }
 

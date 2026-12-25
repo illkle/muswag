@@ -86,8 +86,8 @@ impl State {
     }
     pub(super) fn row_revision(&self, view: &View) -> Result<i64> {
         match view {
-            View::Favorites(_) => self.db.load("favorite_rows_revision"),
-            View::Songs(_) | View::Albums => self.db.load("catalog_revision"),
+            _ if view.favorites() => self.db.filtered_revision(),
+            View::Songs { .. } | View::Albums { .. } => self.db.load("catalog_revision"),
             _ => Ok(0),
         }
     }
@@ -197,18 +197,20 @@ impl State {
         order: AlbumOrder,
     ) -> Result<(Media, Vec<String>)> {
         let size: usize = ranges.iter().map(|r| r.len()).sum();
-        let result = match view {
-            View::Favorites(kind) => {
-                let mut ids = Vec::new();
-                for range in ranges {
-                    ids.extend(
-                        self.db
-                            .favorite_range(*kind, range.start as usize..range.end as usize)?,
-                    );
-                }
-                (*kind, ids)
+        if let Some((kind, sort)) = view.favorite_order(order) {
+            let index = self.personal.filtered(&self.db, sort)?.ids();
+            let mut ids = Vec::with_capacity(size);
+            for range in ranges {
+                ids.extend_from_slice(
+                    index
+                        .get(range.start as usize..range.end as usize)
+                        .context("The list changed. Select the rows again")?,
+                );
             }
-            View::Albums => {
+            return Ok((kind, ids));
+        }
+        let result = match view {
+            View::Albums { .. } => {
                 let mut ids = Vec::new();
                 for range in ranges {
                     ids.extend(
@@ -221,7 +223,7 @@ impl State {
                 }
                 (Media::Album, ids)
             }
-            View::Songs(sort) => (Media::Song, self.db.song_ids(*sort, ranges)?),
+            View::Songs { order: sort, .. } => (Media::Song, self.db.song_ids(*sort, ranges)?),
             _ => bail!("The list changed. Select the rows again"),
         };
         ensure!(

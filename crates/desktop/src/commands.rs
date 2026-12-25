@@ -11,6 +11,8 @@ pub(super) fn hint(a: &A) -> Option<&'static str> {
         A::ClearSearch => "Clear search",
         A::AlbumMenu => "Album display options",
         A::ShowQueue => "Show or hide queue",
+        A::PlaySource => "Play",
+        A::ShuffleSource => "Shuffle",
         A::Shuffle => "Toggle shuffle",
         A::Previous => "Previous track",
         A::Toggle => "Play or pause",
@@ -27,6 +29,13 @@ pub(super) fn menus(mut app: App<Music>) -> App<Music> {
     for (menu, title, key, action) in [
         ("Library", "New playlist…", "mod+n", A::Create),
         ("Library", "Sync library", "mod+r", A::SyncLibrary),
+        ("Library", "Refresh page", "mod+shift+r", A::RefreshPersonal),
+        (
+            "Library",
+            "Refresh playlists",
+            "mod+shift+p",
+            A::ReloadPlaylists,
+        ),
         ("Edit", "Find music", "mod+f", A::FocusSearch),
         (
             "Library",

@@ -17,7 +17,7 @@ use anyhow::{Context, Result, bail, ensure};
 use async_channel::{Receiver, Sender, unbounded};
 pub use messages::{Control, Event, Page, PlayFrom, Request, Transport};
 use muswag_library::{
-    personal::{Counts, Media, Resource, Stars},
+    personal::{Counts, FavoriteIndex, FavoriteOrder, Media, Resource, Stars},
     player::{Player, Spectrum, Update},
     *,
 };
@@ -321,8 +321,24 @@ impl State {
                     self.emit(Event::Results(q, result?))
                 }
             }
-            Request::Find(g, sort, text) => {
-                self.emit(Event::Jump(g, self.db.song_position(sort, &text)? as usize))
+            Request::FavoriteArtists(session) => {
+                let artists = self
+                    .db
+                    .favorite_artists()?
+                    .into_iter()
+                    .map(Item::portrait)
+                    .collect();
+                self.emit(Event::FavoriteArtists(session, artists));
+            }
+            Request::Find(g, sort, favorites, text) => {
+                let index = if favorites {
+                    self.personal
+                        .filtered(&self.db, FavoriteOrder::Songs(sort))?
+                        .position(&text)
+                } else {
+                    self.db.song_position(sort, &text)? as usize
+                };
+                self.emit(Event::Jump(g, index))
             }
             Request::Page(g, v, start) => {
                 let page = self.page(&v, start)?;

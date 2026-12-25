@@ -54,76 +54,58 @@ impl Music {
         );
     }
 
-    fn library_content(&self, l: Layout, show_glow: bool) -> El {
-        let m = &self.m;
-        let albums = matches!(m.view, View::Albums | View::Favorites(Media::Album));
-        if m.view == View::Home {
-            self.home(l)
-        } else if matches!(m.view, View::Discography { .. }) {
-            self.discography(l, show_glow)
-        } else if matches!(m.view, View::Artist { .. }) {
-            self.artist_page(l)
-        } else {
-            let mut content = col().grow(1.).min_h(0.);
-            let heading = if let View::Favorites(kind) = m.view {
-                let tabs = self.favorite_tabs(kind);
-                if kind == Media::Song {
-                    tabs.child(self.heading(l))
-                } else {
-                    tabs
-                }
-            } else if albums || m.view == View::Artists {
-                el().h(0.)
-            } else {
-                self.heading(l)
-            };
+    pub(super) fn viewport(&self, inset: f32) -> El {
+        col()
+            .key("viewport")
+            .grow(1.)
+            .min_h(0.)
+            .scroll(ScrollSpec::default())
+            .scroll_margin(PLAYER)
+            .on_scroll_offset({
+                let offset = self.offset.clone();
+                move |p| offset.set(p)
+            })
+            .px(inset)
+            .child(el().h(TOP))
+    }
 
-            if m.total > 0 {
-                let list = col().key("items").w_full().growth(GrowthSpec::default());
-                let body = if albums {
-                    list.virtual_grid(
-                        m.total + l.cols,
-                        (l.tile, l.tile + 44.),
-                        |_: &Self, i| format!("tile-{i}").into(),
-                        move |s, i| s.tile(i, l.tile),
-                    )
-                } else {
-                    list.virtual_rows(
-                        m.total + 2,
-                        ROW,
-                        |_: &Self, i| format!("row-{i}").into(),
-                        move |s, i| s.track(i, l, show_glow),
-                    )
-                }
-                .virtual_rows_version(m.generation);
-                content = content.child(
-                    col()
-                        .key("viewport")
-                        .grow(1.)
-                        .min_h(0.)
-                        .scroll(ScrollSpec::default())
-                        .scroll_margin(PLAYER)
-                        .on_scroll_offset({
-                            let offset = self.offset.clone();
-                            move |p| offset.set(p)
-                        })
-                        .pl(8.)
-                        .pr(if albums { 24. } else { 18. })
-                        .child(el().h(TOP))
-                        .child(heading)
-                        .child(body)
-                        .scroll_bar_styled(library_bar()),
+    fn library_content(&self, l: Layout, height: f32, use_shader: bool) -> El {
+        let m = &self.m;
+        match m.view {
+            View::Home => return self.home(l, height),
+            View::Discography { .. } => return self.discography(l, use_shader),
+            View::Artist { .. } => return self.artist_page(l),
+            _ => (),
+        }
+        let mut page = self.viewport(l.gutter - 8.);
+        if !m.view.tile_grid() && !matches!(m.view, View::Artists { .. }) {
+            page = page.child(self.heading(l));
+        }
+        if m.total == 0 {
+            page = page.child(self.empty_library());
+        } else {
+            let list = col().key("items").w_full().growth(GrowthSpec::default());
+            let body = if m.view.tile_grid() {
+                list.virtual_grid(
+                    m.total,
+                    (l.tile, l.tile + TILE_CAPTION),
+                    |_: &Self, i| format!("tile-{i}").into(),
+                    move |s, i| s.tile(i, l.tile),
                 )
             } else {
-                content = content
-                    .pt(TOP)
-                    .pl(8.)
-                    .pr(18.)
-                    .child(heading)
-                    .child(label(m.status(), 14., DIM).key("status").padding(8.))
-            }
-            content
+                list.virtual_rows(
+                    m.total,
+                    ROW,
+                    |_: &Self, i| format!("row-{i}").into(),
+                    move |s, i| s.track(i, l, use_shader),
+                )
+            };
+            page = page.child(body.virtual_rows_version(m.generation));
         }
+        col()
+            .grow(1.)
+            .min_h(0.)
+            .child(page.pb(PLAYER + 8.).scroll_bar_styled(library_bar()))
     }
 
     pub(super) fn view(&self, cx: &mut Cx<Self>) -> El {
@@ -135,25 +117,32 @@ impl Music {
             .min(h / 540.);
         self.zoom.set(zoom);
         let (width, h) = (width / zoom, h / zoom);
+        cx.focus_ring(1.5, 2., rgb(NAV_INK));
+        // Rune sizes the root to the physical viewport. Scale a logical child
+        // so the bottom edge and the queue stay in view at every zoom level.
+        let scaled = |content: El| {
+            el().child(
+                content
+                    .absolute(0., 0.)
+                    .size(width, h)
+                    .origin(0., 0.)
+                    .scale(zoom),
+            )
+        };
         if let Some(section) = m.settings {
-            cx.focus_ring(1.5, 2., rgb(NAV_INK));
             self.set_meter(false);
-            return self
-                .settings(cx, section, width, h)
-                .origin(0., 0.)
-                .scale(zoom);
+            return scaled(self.settings(cx, section, width, h));
         }
         let l = m.layout(width);
-        self.grid.set((l.cols, l.tile + 44.));
-        self.queue_left.set(NAV + l.main);
+        self.layout.set(l);
         let mut library = col().key("library").w(l.main).scroll_bar_hover("viewport");
-        let show_glow = m.now.is_some() && cx.is_shader_ready(&playing::SHADER);
+        let use_shader = m.now.is_some() && cx.is_shader_ready(&playing::SHADER);
         let running =
-            show_glow && !cx.is_reduced_motion() && (m.playing || !self.indicator.paused());
+            use_shader && !cx.is_reduced_motion() && (m.playing || !self.indicator.paused());
 
         self.update_meter(cx, h, running);
         let version = (
-            show_glow,
+            use_shader,
             running,
             self.revision,
             m.generation,
@@ -163,30 +152,66 @@ impl Music {
         );
 
         let content = rune::memo("library-content", version, || {
-            self.library_content(l, show_glow)
+            self.library_content(l, h, use_shader)
         });
-        library = library.child(content).child(self.top(l)).child(self.player(
-            l,
-            h,
-            cx.is_reduced_motion(),
-        ));
+        let fade = el()
+            .key("player-fade")
+            .absolute(0., h - PLAYER - 44.)
+            .size(l.main, PLAYER + 44.)
+            .linear_gradient(
+                std::f32::consts::PI,
+                [
+                    (0., rgb(BG).alpha(0.)),
+                    (0.25, rgb(BG).alpha(0.50)),
+                    (0.41, rgb(BG)),
+                    (1., rgb(BG)),
+                ],
+            );
+        library = library
+            .child(content)
+            .child(self.top(l, cx.is_reduced_motion()))
+            .child(fade)
+            .child(self.player(l, h, cx.is_reduced_motion()));
         if m.search.visible() {
             library = library.child(self.results(l))
         }
-        if !m.error.is_empty() && m.total > 0 {
+        let has_content =
+            m.total > 0 || (m.view == View::Home && m.home.iter().any(|a| !a.is_empty()));
+        if !m.error.is_empty() && has_content {
+            let close = line()
+                .key("dismiss-error")
+                .role("button")
+                .focusable(true)
+                .label("Dismiss message")
+                .size(28., 28.)
+                .center()
+                .radius(7.)
+                .cursor(Cursor::Pointer)
+                .hover_fill(rgb(SELECT))
+                .child(self.icon(X, DIM))
+                .on_press(|s: &mut Self| s.m.error.clear());
             library = library.child(
-                label(&m.error, 14., INK)
-                    .absolute(16., h - 128.)
-                    .padding(8.)
-                    .fill(rgb(SELECT))
-                    .radius(6.),
+                surface(line())
+                    .key("error-message")
+                    .pin(Some(l.gutter), None, None, Some(PLAYER + 8.))
+                    .max_w((l.main - 2. * l.gutter).min(580.))
+                    .pl(12.)
+                    .pr(6.)
+                    .py(6.)
+                    .gap(10.)
+                    .on_press(|_: &mut Self| {})
+                    .child(self.icon_at(WarningCircle, theme::DANGER, 18.))
+                    .child(
+                        label(&m.error, 14., INK)
+                            .max_lines(3)
+                            .help(&m.error)
+                            .shrink(),
+                    )
+                    .child(close),
             )
         }
         let app = row()
             .key("root")
-            .size(width, h)
-            .origin(0., 0.)
-            .scale(zoom)
             .fill(rgb(BG))
             .child(self.sidebar())
             .child(library);
@@ -199,7 +224,7 @@ impl Music {
             app.child(
                 el().absolute(x / zoom, y / zoom - 1.)
                     .size(w / zoom, 2.)
-                    .fill(rgb(ACCENT)),
+                    .fill(rgb(INK)),
             )
         } else {
             app
@@ -223,10 +248,10 @@ impl Music {
         } else {
             app
         };
-        if let Some(dialog) = m.dialog {
+        scaled(if let Some(dialog) = m.dialog {
             app.child(self.panel(dialog, width, h))
         } else {
             app
-        }
+        })
     }
 }

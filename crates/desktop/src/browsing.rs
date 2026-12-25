@@ -7,32 +7,66 @@ const RECENT_VIEWS: usize = 6;
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
     Home,
-    Favorites(Media),
-    Songs(SongOrder),
-    Albums,
-    Artists,
-    Discography { id: String, name: String },
-    Artist { id: String, name: String },
-    Playlist { id: String, name: String },
-    Album { id: String, name: String },
+    Songs {
+        order: SongOrder,
+        favorites: bool,
+    },
+    Albums {
+        favorites: bool,
+    },
+    Artists {
+        favorites: bool,
+    },
+    Discography {
+        id: String,
+        name: String,
+        favorites: bool,
+    },
+    Artist {
+        id: String,
+        name: String,
+    },
+    Playlist {
+        id: String,
+        name: String,
+    },
+    Album {
+        id: String,
+        name: String,
+    },
 }
 impl View {
     pub fn songs() -> Self {
-        Self::Songs(SongOrder::default())
+        Self::Songs {
+            order: SongOrder::default(),
+            favorites: false,
+        }
     }
-    pub fn album_grid(&self) -> bool {
-        matches!(
-            self,
-            Self::Albums | Self::Favorites(Media::Album) | Self::Artist { .. }
-        )
+    pub fn library_filter(&self) -> Option<(Media, bool)> {
+        Some(match *self {
+            Self::Songs { favorites, .. } => (Media::Song, favorites),
+            Self::Albums { favorites } => (Media::Album, favorites),
+            Self::Artists { favorites } | Self::Discography { favorites, .. } => {
+                (Media::Artist, favorites)
+            }
+            _ => return None,
+        })
+    }
+    pub fn favorites(&self) -> bool {
+        self.library_filter().is_some_and(|(_, on)| on)
+    }
+    pub fn tile_grid(&self) -> bool {
+        matches!(self, Self::Albums { .. } | Self::Artist { .. })
     }
     pub fn name(&self) -> &str {
         match self {
             Self::Home => "Home",
-            Self::Favorites(_) => "Favorites",
-            Self::Songs(_) => "Songs",
-            Self::Albums => "Albums",
-            Self::Artists => "Artists",
+            Self::Songs {
+                favorites: true, ..
+            } => "Favorite songs",
+            Self::Songs { .. } => "Songs",
+            Self::Albums { .. } => "Albums",
+            Self::Artists { .. } => "Artists",
             Self::Artist { name, .. }
             | Self::Discography { name, .. }
             | Self::Playlist { name, .. } => name,
@@ -42,6 +76,44 @@ impl View {
 }
 
 impl<I> Model<I> {
+    pub fn artist_index(&self, favorites: bool) -> &[Item] {
+        if favorites {
+            &self.favorite_artists
+        } else {
+            &self.artists
+        }
+    }
+    pub fn library_view(&self, kind: Media, favorites: bool) -> View {
+        match kind {
+            Media::Song => View::Songs {
+                order: self.song_order,
+                favorites,
+            },
+            Media::Album => View::Albums { favorites },
+            Media::Artist => match &self.view {
+                View::Discography { id, name, .. } => View::Discography {
+                    id: id.clone(),
+                    name: name.clone(),
+                    favorites,
+                },
+                _ => View::Artists { favorites },
+            },
+        }
+    }
+
+    // Resolve the selection when a view actually opens, not each time the
+    // sidebar redraws. Filters and history entries may outlive their artist.
+    pub(super) fn resolve_artist(&self, view: &View, favorites: bool) -> View {
+        let index = self.artist_index(favorites);
+        let current = if let View::Discography { id, .. } = view {
+            index.iter().find(|artist| artist.id == *id)
+        } else {
+            None
+        };
+        current
+            .or_else(|| index.first())
+            .map_or(View::Artists { favorites }, |it| it.discography(favorites))
+    }
     pub(super) fn load(&self, start: usize) {
         if self.pending.borrow_mut().insert(start) {
             self.send(Request::Page(self.generation, self.view.clone(), start));
@@ -52,9 +124,7 @@ impl<I> Model<I> {
             return None;
         }
         let start = match self.view {
-            View::Favorites(_) | View::Albums | View::Songs(_) | View::Playlist { .. } => {
-                i / PAGE * PAGE
-            }
+            View::Albums { .. } | View::Songs { .. } | View::Playlist { .. } => i / PAGE * PAGE,
             _ => 0,
         };
         if let Some(page) = self.pages.get(&start) {
@@ -80,13 +150,17 @@ impl<I> Model<I> {
         if self.prefs.album_order != order {
             self.prefs.album_order = order;
             self.save_preferences();
-            self.recent.retain(|(v, _)| *v != View::Albums);
-            self.show(View::Albums)
+            self.recent
+                .retain(|(v, _)| !matches!(v, View::Albums { .. }));
+            self.show(self.view.clone())
         }
     }
     pub(super) fn sort_songs(&mut self, col: SongField) {
-        if let View::Songs(sort) = &self.view {
-            self.open(View::Songs(sort.select(col)))
+        if let View::Songs { order, favorites } = self.view {
+            self.open(View::Songs {
+                order: order.select(col),
+                favorites,
+            })
         }
     }
     pub(super) fn navigate(&mut self, view: View) {
@@ -96,8 +170,10 @@ impl<I> Model<I> {
         }
         // Picking a different artist in the browser replaces its selection.
         // Back leaves the browser instead of replaying every selection.
-        if matches!(self.view, View::Discography { .. }) {
-            if view == View::Artists {
+        if matches!(self.view, View::Discography { .. })
+            && self.view.favorites() == view.favorites()
+        {
+            if matches!(view, View::Artists { .. }) {
                 return;
             }
             if matches!(view, View::Discography { .. }) {
@@ -143,10 +219,15 @@ impl<I> Model<I> {
             self.recent.remove(0);
         }
     }
-    pub(super) fn invalidate_favorites(&mut self) {
-        self.recent
-            .retain(|(v, _)| !matches!(v, View::Favorites(_)));
-        if matches!(self.view, View::Favorites(_)) {
+    pub(super) fn invalidate_favorites(&mut self, artists: bool) {
+        self.recent.retain(|(v, _)| !v.favorites());
+        if artists {
+            self.send(Request::FavoriteArtists(self.session));
+        }
+        if matches!(
+            self.view.library_filter(),
+            Some((Media::Album | Media::Song, true))
+        ) {
             let total = self.total;
             self.show(self.view.clone());
             self.total = total;
@@ -154,14 +235,12 @@ impl<I> Model<I> {
         }
     }
     pub(super) fn open_personal(&self, force: bool) {
-        if matches!(
-            self.view,
-            View::Home
-                | View::Favorites(_)
-                | View::Album { .. }
-                | View::Artist { .. }
-                | View::Discography { .. }
-        ) {
+        if self.view.favorites()
+            || matches!(
+                self.view,
+                View::Home | View::Album { .. } | View::Artist { .. } | View::Discography { .. }
+            )
+        {
             self.send(Request::OpenPersonal(self.view.clone(), force))
         }
     }
@@ -180,18 +259,23 @@ impl<I> Model<I> {
             | (Resource::Artist(k), View::Artist { id, .. } | View::Discography { id, .. }) => {
                 id == k
             }
-            (Resource::Recent | Resource::Frequent, View::Home)
-            | (Resource::Favorites, View::Favorites(_)) => true,
+            (Resource::Recent | Resource::Frequent, View::Home) => true,
+            (Resource::Favorites, view) => view.favorites(),
             _ => false,
         })
     }
     pub(super) fn show(&mut self, view: View) {
         self.releases.clear();
         self.playlist_art.clear();
-        let view = if view == View::Artists {
-            self.artists.first().map(Item::discography).unwrap_or(view)
-        } else {
-            view
+        let view = match &view {
+            View::Songs { order, .. } => {
+                self.song_order = *order;
+                view
+            }
+            View::Artists { favorites } | View::Discography { favorites, .. } => {
+                self.resolve_artist(&view, *favorites)
+            }
+            _ => view,
         };
         self.detail = None;
         self.metadata.clear();
@@ -207,7 +291,9 @@ impl<I> Model<I> {
         self.total = 0;
         self.scroll = Some(0);
         self.loading = true;
-        if let Some(i) = self.recent.iter().position(|(v, _)| v == &self.view) {
+        if matches!(self.view, View::Artists { .. }) {
+            self.loading = false;
+        } else if let Some(i) = self.recent.iter().position(|(v, _)| v == &self.view) {
             let (_, page) = self.recent.remove(i);
             self.set_page(0, page);
         } else {
@@ -323,14 +409,14 @@ impl<I> Model<I> {
             self.detail = data.detail;
             self.metadata = data.metadata;
             // Warm the first viewport even when the OS has suspended presentation.
-            for row in data.rows.iter().take(if self.view.album_grid() {
+            for row in data.rows.iter().take(if self.view.tile_grid() {
                 8
-            } else if matches!(self.view, View::Songs(_)) {
+            } else if matches!(self.view, View::Songs { .. }) {
                 12
             } else {
                 0
             }) {
-                self.artwork(row, self.view.album_grid());
+                self.artwork(row, self.view.tile_grid());
             }
         }
         self.total = data.total;

@@ -96,7 +96,7 @@ impl Music {
                                     DropTarget::Queue(count) if hit.key() == Some("queue") => {
                                         // The blank area below a short list is its final gap.
                                         let zoom = s.zoom.get();
-                                        let end = top + (TOP + *count as f32 * ROW) * zoom;
+                                        let end = top + *count as f32 * ROW * zoom;
                                         if let Some(&key) =
                                             s.m.queue_keys.last().filter(|_| y >= end)
                                         {
@@ -215,13 +215,13 @@ impl Music {
     // refreshes the hit list on each repeat, so the gap follows the rows.
     fn scroll_drag(&self, x: f32, y: f32, tx: &mut Tx) {
         let (x, y) = (x / self.zoom.get(), y / self.zoom.get());
-        let left = self.queue_left.get();
+        let left = NAV + self.layout.get().main;
         let (key, pos, top, bottom) = if self.m.prefs.queue_open
             && (left..left + QUEUE).contains(&x)
             && (self.m.now.is_some() || !self.m.queue_keys.is_empty())
         {
             let pos = self.queue_offset.get();
-            ("queue-scroll", pos, TOP, pos.viewport[1])
+            ("queue-scroll", pos, 0., pos.viewport[1])
         } else if (NAV..left).contains(&x) && self.m.current_playlist().is_some_and(|p| !p.readonly)
         {
             let pos = self.offset.get();

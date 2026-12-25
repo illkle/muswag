@@ -40,6 +40,20 @@ pub fn setting_error(field: usize, text: &str) -> Option<&'static str> {
 }
 
 impl Preferences {
+    pub fn favorite_link(&self, kind: Media) -> bool {
+        match kind {
+            Media::Song => self.favorite_songs_link,
+            Media::Album => self.favorite_albums_link,
+            Media::Artist => self.favorite_artists_link,
+        }
+    }
+
+    pub const FAVORITE_LINKS: [(Media, &'static str, &'static str); 3] = [
+        (Media::Album, "Albums", "Favorite albums"),
+        (Media::Artist, "Artists", "Favorite artists"),
+        (Media::Song, "Songs", "Favorite songs"),
+    ];
+
     fn settings_form(&self) -> Form {
         let mut form = Form::default();
         form.fields = vec![

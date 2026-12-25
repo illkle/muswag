@@ -54,6 +54,10 @@ fn artist_profile_lists_albums_but_shuffles_tracks() -> Result<()> {
     let album = |id: &str, artist: &str| Record {
         id: id.into(),
         artist_id: artist.into(),
+        release: "2025".into(),
+        duration: 183.,
+        count: if id == "a" { 1 } else { 2 },
+        genre: "Jazz".into(),
         ..Default::default()
     };
     let song = |id: &str, album: &str, artist: &str| Record {
@@ -81,6 +85,26 @@ fn artist_profile_lists_albums_but_shuffles_tracks() -> Result<()> {
     assert_eq!(detail.title, "Credited name");
     assert_eq!(detail.own_albums, 1);
     assert_eq!(page.rows[1].id, "b");
+    let discography = state.page(
+        &View::Discography {
+            id: "artist".into(),
+            name: "Credited name".into(),
+            favorites: false,
+        },
+        0,
+    )?;
+    assert_eq!(discography.releases.len(), 2);
+    for (_, release) in discography.releases {
+        assert_eq!(release.release_info, "2025 • 3:03 • Jazz");
+    }
+    let release = state.page(
+        &View::Album {
+            id: "a".into(),
+            name: "A".into(),
+        },
+        0,
+    )?;
+    assert_eq!(release.metadata, "2025 • 1 song • 3:03 • Jazz");
     state.select_groups(
         Media::Album,
         vec![page.rows[1].id.clone()],
@@ -289,7 +313,11 @@ fn selected_rows_use_the_order_captured_before_the_worker_runs() -> Result<()> {
     let ranges = vec![0..1, 2..3];
     assert_eq!(
         state
-            .selected_groups(&View::Albums, ranges.clone(), AlbumOrder::Year)?
+            .selected_groups(
+                &View::Albums { favorites: false },
+                ranges.clone(),
+                AlbumOrder::Year
+            )?
             .1,
         ["a", "b"]
     );
@@ -299,7 +327,14 @@ fn selected_rows_use_the_order_captured_before_the_worker_runs() -> Result<()> {
     };
     assert_eq!(
         state
-            .selected_groups(&View::Songs(order), ranges, AlbumOrder::Year)?
+            .selected_groups(
+                &View::Songs {
+                    order,
+                    favorites: false
+                },
+                ranges,
+                AlbumOrder::Year
+            )?
             .1,
         ["c", "a"]
     );
@@ -368,7 +403,10 @@ fn visible_favorites_are_captured_before_the_worker_or_dialog_can_reorder_them()
     let (worker, requests) = test_worker();
     let mut model = Model::<()>::with_worker(worker);
     model.online = true;
-    model.view = View::Favorites(Media::Song);
+    model.view = View::Songs {
+        order: SongOrder::default(),
+        favorites: true,
+    };
     model.set_page(0, state.page(&model.view, 0)?);
     let clicked = model.item(0).unwrap().id.clone();
     model.act(Action::Select(0, false, false));
@@ -411,7 +449,13 @@ fn unloaded_ranges_reject_a_changed_list_without_partial_additions() -> Result<(
         ..Default::default()
     };
     writer.replace(&snapshot)?;
-    for v in [View::Favorites(Media::Song), View::songs()] {
+    for v in [
+        View::Songs {
+            order: SongOrder::default(),
+            favorites: true,
+        },
+        View::songs(),
+    ] {
         let (worker, requests) = test_worker();
         let mut model = Model::<()>::with_worker(worker);
         model.online = true;
@@ -420,7 +464,7 @@ fn unloaded_ranges_reject_a_changed_list_without_partial_additions() -> Result<(
         model.act(Action::Select(0, false, false));
         model.act(Action::Select(PAGE, true, false));
         model.act(Action::Add);
-        if matches!(v, View::Favorites(_)) {
+        if v.favorites() {
             writer.want_star(Media::Song, "new", true)?;
         } else {
             snapshot.songs[0].title = "reordered".into();
@@ -429,6 +473,100 @@ fn unloaded_ranges_reject_a_changed_list_without_partial_additions() -> Result<(
         let e = state.handle(requests.try_recv()?).unwrap_err();
         assert!(e.to_string().contains("list changed"), "{e}");
         assert!(state.queue.upcoming().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn filters_keep_catalog_order_across_pages_sort_changes_and_ranges() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut state, _) = state(dir.path())?;
+    let rows = (0..180)
+        .map(|i| Record {
+            id: format!("{i:03}"),
+            title: format!("{} {:02}", if i % 2 == 0 { "Able" } else { "Écho" }, i % 17),
+            album: format!("Record {}", i % 7),
+            artist: format!("Artist {}", i % 5),
+            album_id: format!("record-{}", i % 9),
+            disc: Some(i % 2 + 1),
+            track: Some(i % 4 + 1),
+            added: format!("2026-03-{:02}", i % 28 + 1),
+            release: if i % 10 == 0 {
+                String::new()
+            } else {
+                format!("{}", 1980 + i % 38)
+            },
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    state.db.replace(&Snapshot {
+        songs: rows.clone(),
+        albums: rows,
+        ..Default::default()
+    })?;
+    let favorite = |id: &String| !id.ends_with('3');
+    for i in 0..180 {
+        let id = format!("{i:03}");
+        if favorite(&id) {
+            for kind in [Media::Song, Media::Album] {
+                state.db.want_star(kind, &id, true)?;
+            }
+        }
+    }
+    let check = |s: &mut State, view: View, expected: Vec<String>| -> Result<()> {
+        let second = s.page(&view, PAGE)?;
+        assert_eq!(second.total, expected.len());
+        assert_eq!(
+            second.rows.into_iter().map(|r| r.id).collect::<Vec<_>>(),
+            expected[PAGE..]
+        );
+        let at = PAGE as u32;
+        let (_, selected) =
+            s.selected_groups(&view, vec![1..4, at - 1..at + 2], s.prefs.album_order)?;
+        assert_eq!(
+            selected,
+            [&expected[1..4], &expected[PAGE - 1..PAGE + 2]].concat()
+        );
+        Ok(())
+    };
+    for field in [SongField::Title, SongField::Artist, SongField::Album] {
+        for descending in [true, false] {
+            let order = SongOrder { field, descending };
+            let all = state
+                .db
+                .song_ids(order, std::iter::once(0..180).collect())?;
+            let start = state.db.song_position(order, "Echo")? as usize;
+            let filtered = state
+                .personal
+                .filtered(&state.db, FavoriteOrder::Songs(order))?;
+            assert_eq!(
+                filtered.position("Echo"),
+                all[..start].iter().filter(|s| favorite(s)).count()
+            );
+            check(
+                &mut state,
+                View::Songs {
+                    order,
+                    favorites: true,
+                },
+                all.into_iter().filter(favorite).collect(),
+            )?;
+        }
+    }
+    for order in [
+        AlbumOrder::Artist,
+        AlbumOrder::ArtistDesc,
+        AlbumOrder::Added,
+        AlbumOrder::Year,
+        AlbumOrder::YearDesc,
+    ] {
+        state.prefs.album_order = order;
+        let all = state.db.albums(order, 0, 180)?.0;
+        check(
+            &mut state,
+            View::Albums { favorites: true },
+            all.into_iter().map(|a| a.id).filter(favorite).collect(),
+        )?;
     }
     Ok(())
 }

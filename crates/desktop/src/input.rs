@@ -25,6 +25,10 @@ impl Music {
             self.refresh_library();
         }
         for event in batch {
+            if matches!(event, Event::Session(..)) {
+                self.history = Default::default();
+                self.home_offsets = Default::default();
+            }
             if self.meter.get()
                 && let Event::Position(_, bands) = event
             {
@@ -117,6 +121,7 @@ impl Music {
             tx.focus("reset-settings", false);
         } else if was_settings && self.m.settings.is_none() {
             tx.blur();
+            self.restore_inner_lists(tx);
             tx.scroll_to_instant("viewport", 0., self.offset.get().offset[1]);
             tx.scroll_to_instant("queue-scroll", 0., self.queue_offset.get().offset[1]);
         } else if let Some(section) = jump {
@@ -217,6 +222,9 @@ impl Music {
             });
             return true;
         }
+        if !cmd && !e.mods.shift && tx.focus_visible() && self.filter_key(&e.key, tx) {
+            return true;
+        }
         if !self.m.search.focused && self.queue_key(key, e.mods.shift, cmd, tx) {
             return true;
         }
@@ -228,7 +236,7 @@ impl Music {
                 key,
                 e.mods.shift,
                 cmd,
-                ((offset - if self.m.detail.is_some() { 264. } else { 76. }) / ROW).ceil() as usize,
+                self.first_track(offset),
                 (((height - PLAYER) / ROW) as usize).max(1),
             );
         self.refresh_inputs(None, tx);
@@ -241,8 +249,8 @@ impl Music {
         if handled
             && !was_searching
             && matches!(key, "up" | "down")
-            && !self.m.view.album_grid()
-            && self.m.view != View::Artists
+            && !self.m.view.tile_grid()
+            && !matches!(self.m.view, View::Artists { .. })
         {
             tx.animated();
         }

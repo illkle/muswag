@@ -1,3 +1,4 @@
+mod engine;
 mod menus;
 use super::panel::{button, prose};
 use super::popovers::divider;
@@ -16,12 +17,16 @@ const SECTIONS: [(Section, &str, &str, Icon); 3] = [
     ),
 ];
 
+fn quantity(n: i64, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
 fn setting(title: &str, detail: &str, action: El) -> El {
     let mut copy = col()
         .grow(1.)
         .min_w(0.)
         .gap(3.)
-        .child(label(title, 15., INK));
+        .child(weight(title, 15., INK, 530.));
     if !detail.is_empty() {
         copy = copy.child(prose(detail, 13.5, theme::DESCRIPTION));
     }
@@ -29,7 +34,7 @@ fn setting(title: &str, detail: &str, action: El) -> El {
 }
 
 fn segments() -> El {
-    line().gap(2.).padding(3.).radius(9.).fill(rgb(SELECT))
+    line().gap(2.).padding(3.).radius(10.).fill(rgb(SELECT))
 }
 
 fn segment(node: El, on: bool, compact: bool) -> El {
@@ -55,17 +60,17 @@ impl Music {
     pub(super) fn settings(&self, cx: &Cx<Self>, section: Section, width: f32, height: f32) -> El {
         let m = &self.m;
         let compact = width < 840.;
-        let inset = ((width - NAV - 728.) / 2.).max(if compact { 18. } else { 40. });
+        let inset = ((width - NAV - 756.) / 2.).max(if compact { 18. } else { 32. });
         let mut links = sidebar_links();
         // Read a threshold, not every scroll position. Rune invalidates the
         // highlight only as a heading crosses the top of the reading area.
         let mut active = Section::General;
         for (page, ..) in SECTIONS {
-            if cx.window_layout_with(page.anchor(), |rect| rect[1] <= TOP + 84.) == Some(true) {
+            if cx.window_layout_with(page.anchor(), |rect| rect[1] <= 84.) == Some(true) {
                 active = page;
             }
         }
-        let mut content = col().gap(46.);
+        let mut content = col().gap(14.);
         for (page, key, title, icon) in SECTIONS {
             let mut item = self
                 .sidebar_link(key, icon, title, page == active, A::Settings(page))
@@ -79,20 +84,23 @@ impl Music {
                     .child(el().size(6., 6.).radius(3.).fill(rgb(INK)));
             }
             links = links.child(item);
-            let block = col()
+            let mut section = col()
                 .key(page.anchor())
-                .pt(10.)
-                .gap(18.)
-                .child(weight(title, 24., INK, 600.).pb(6.));
-            content = content.child(match page {
+                .pt(23.)
+                .gap(22.)
+                .child(weight(title, 22., INK, 660.).window_drag());
+            // Leave room to land on the final heading even in a tall window.
+            if page == Section::ServerSync {
+                section = section.min_h(height).pb(26.);
+            }
+            let block = col().gap(if compact { 12. } else { 15. });
+            let fields = match page {
                 Section::General => self.general(block, compact),
                 Section::Playback => self.playback_settings(block),
-                // Leave room to land on the final heading even in a tall window.
-                Section::ServerSync => {
-                    self.server_settings(block.min_h(height - TOP).pb(24.), compact)
-                }
+                Section::ServerSync => self.server_settings(block, compact),
                 Section::Logout => unreachable!(),
-            });
+            };
+            content = content.child(section.child(fields));
         }
         let footer = col()
             .gap(4.)
@@ -125,23 +133,35 @@ impl Music {
                 .focusable(true)
                 .disabled(m.logging_out),
             );
-        let nav = sidebar_frame(el().window_drag(), links)
-            .child(el().grow(1.))
-            .child(footer);
-        let mut main = col()
-            .grow(1.)
-            .min_w(0.)
-            .child(el().h(TOP).window_drag())
-            .child(
-                col()
-                    .key("settings-scroll")
-                    .grow(1.)
-                    .min_h(0.)
-                    .px(inset)
-                    .scroll(ScrollSpec::default())
-                    .child(content)
-                    .scroll_bar_styled(bar_style()),
-            );
+        let close = if section == Section::Logout {
+            "Cancel logout"
+        } else {
+            "Close settings"
+        };
+        let nav = sidebar_frame(
+            line().window_drag().justify_end().child(
+                click("close-settings", A::Cancel)
+                    .label(close)
+                    .help(close)
+                    .disabled(m.logging_out)
+                    .size(30., 30.)
+                    .center()
+                    .child(self.icon(X, NAV_INK)),
+            ),
+            links,
+        )
+        .child(el().grow(1.))
+        .child(footer);
+        let mut main = col().grow(1.).min_w(0.).child(
+            col()
+                .key("settings-scroll")
+                .grow(1.)
+                .min_h(0.)
+                .px(inset)
+                .scroll(ScrollSpec::default())
+                .child(content)
+                .scroll_bar_styled(bar_style()),
+        );
         if !m.error.is_empty() || !m.progress.is_empty() {
             let message = if m.error.is_empty() {
                 prose(&m.progress, 13., DIM)
@@ -175,7 +195,9 @@ impl Music {
         ] {
             let on = m.prefs.theme == mode;
             let color = if on { BG } else { NAV_INK };
-            let mut option = click(key, A::Appearance(mode)).label(name);
+            let mut option = click(key, A::Appearance(mode))
+                .label(name)
+                .a11y_selected(on);
             if !compact {
                 option = option.child(self.icon(icon, color));
             }
@@ -219,7 +241,42 @@ impl Music {
                 zoom,
             ))
             .child(divider())
+            .child(self.favorite_links(compact))
+            .child(divider())
             .child(self.updates_row())
+    }
+
+    fn favorite_links(&self, compact: bool) -> El {
+        let mut options = line().gap(if compact { 3. } else { 9. });
+        for (kind, name, label) in Preferences::FAVORITE_LINKS {
+            let on = self.m.prefs.favorite_link(kind);
+            let mut tick = line().size(16., 16.).radius(4.).center();
+            tick = if on {
+                tick.fill(rgb(PRIMARY)).child(self.icon(Check, BG))
+            } else {
+                tick.border(1., rgb(QUIET))
+            };
+            options = options.child(
+                click(format!("shortcut-{name}"), A::FavoriteLink(kind, !on))
+                    .label(format!("Show {label} in sidebar"))
+                    .role("checkbox")
+                    .checked(on)
+                    .h(34.)
+                    .gap(7.)
+                    .px(6.)
+                    .child(tick)
+                    .child(weight(name, 13., if on { INK } else { NAV_INK }, 490.)),
+            );
+        }
+        let title = "Favorites in sidebar";
+        if compact {
+            col()
+                .gap(4.)
+                .child(weight(title, 15., INK, 530.))
+                .child(options)
+        } else {
+            setting(title, "", options)
+        }
     }
 
     fn updates_row(&self) -> El {
@@ -276,8 +333,8 @@ impl Music {
                 line()
                     .key(format!("error-{field}"))
                     .gap(6.)
-                    .child(self.icon(WarningCircle, INK))
-                    .child(prose(message, 13., INK).grow(1.).min_w(0.)),
+                    .child(self.icon(WarningCircle, theme::DANGER))
+                    .child(prose(message, 13., theme::DANGER).grow(1.).min_w(0.)),
             );
         }
         content
@@ -313,7 +370,7 @@ impl Music {
         let description = col()
             .gap(4.)
             .min_w(0.)
-            .child(label("Page refresh", 15., INK))
+            .child(weight("Page refresh", 15., INK, 530.))
             .child(prose(
                 "How long to reuse saved data when you reopen a page.",
                 13.5,
@@ -360,11 +417,14 @@ impl Music {
             .gap(7.)
             .h(26.)
             .px(6.)
-            .child(if m.server_reachable == Some(false) {
-                self.icon(WarningCircle, INK)
-            } else {
-                el().size(7., 7.).radius(4.).fill(rgb(color))
-            })
+            .child(self.icon(
+                match m.server_reachable {
+                    Some(true) => CheckCircle,
+                    Some(false) => WarningCircle,
+                    None => ArrowsClockwise,
+                },
+                color,
+            ))
             .child(label(status, 13., theme::DESCRIPTION));
         let info = col()
             .grow(1.)
@@ -380,7 +440,17 @@ impl Music {
         let account = if compact {
             account.child(info.child(status))
         } else {
-            account.child(info).child(status)
+            account
+                .child(
+                    line()
+                        .size(40., 40.)
+                        .center()
+                        .radius(10.)
+                        .fill(rgb(SELECT))
+                        .child(self.icon_at(HardDrives, INK, 21.)),
+                )
+                .child(info)
+                .child(status)
         };
         account.child(button(
             "logout",
@@ -395,7 +465,7 @@ impl Music {
         let account = if m.settings == Some(Section::Logout) {
             self.logout_settings()
         } else {
-            self.account(compact)
+            self.account(compact).key("server-account")
         };
         let schedule = setting("Automatic sync", "", self.interval(0));
         let mut body = body
@@ -409,12 +479,11 @@ impl Music {
             .child(divider())
             .child(self.validated(0, schedule));
         if !m.pending_changes.is_empty() || !m.personal_pending.is_empty() {
-            body = self.pending_settings(body.child(divider()).child(weight(
-                "Pending changes",
-                15.,
-                INK,
-                500.,
-            )));
+            let title = line()
+                .gap(8.)
+                .child(self.icon(WarningCircle, INK))
+                .child(weight("Pending changes", 15., INK, 560.));
+            body = self.pending_settings(body.child(divider()).child(title), compact);
         }
         self.refresh_settings(body, compact)
     }
@@ -453,10 +522,10 @@ impl Music {
             panel = panel
                 .child(prose(
                     format!(
-                        "Pending changes · {} playlists, {} favorites, {} listens",
-                        m.pending_changes.len(),
-                        m.personal_pending.edits,
-                        m.personal_pending.listens
+                        "Pending changes · {} · {} · {}",
+                        quantity(m.pending_changes.len() as i64, "playlist"),
+                        quantity(m.personal_pending.edits, "favorite"),
+                        quantity(m.personal_pending.listens, "listen")
                     ),
                     14.,
                     INK,
@@ -480,32 +549,32 @@ impl Music {
             .px(12.)
             .gap(6.)
             .disabled(m.logging_out)
-            .fill(rgb(INK).alpha(0.13))
-            .hover_fill(rgb(INK).alpha(0.25))
-            .child(self.icon(SignOut, INK))
-            .child(weight(name, 14., INK, 500.));
+            .fill(rgb(theme::DANGER).alpha(0.13))
+            .hover_fill(rgb(theme::DANGER).alpha(0.25))
+            .child(self.icon(SignOut, theme::DANGER))
+            .child(weight(name, 14., theme::DANGER, 500.));
         panel.child(
             line()
+                .flex_wrap()
                 .gap(8.)
                 .justify_end()
                 .child(button("cancel", "Cancel", A::Cancel, false).disabled(m.logging_out))
                 .child(confirm),
         )
     }
-    fn pending_settings(&self, mut panel: El) -> El {
+    fn pending_settings(&self, mut panel: El, compact: bool) -> El {
         let m = &self.m;
         let outbox = &m.personal_pending;
         if !outbox.is_empty() {
-            panel = panel
-                .child(weight("Favorites and listens", 14., INK, 550.))
-                .child(label(
-                    format!(
-                        "{} favorite changes · {} listens pending",
-                        outbox.edits, outbox.listens
-                    ),
-                    13.,
-                    DIM,
-                ));
+            panel = panel.child(label(
+                format!(
+                    "{} · {} pending",
+                    quantity(outbox.edits, "favorite change"),
+                    quantity(outbox.listens, "listen")
+                ),
+                13.,
+                DIM,
+            ));
             if outbox.issues.iter().any(|issue| !issue.retryable) {
                 panel = panel.child(prose(
                     "The server may have received these listens. Keep them locally to avoid sending duplicates.",
@@ -549,144 +618,58 @@ impl Music {
             }
         }
         if !m.pending_changes.is_empty() {
-            let mut pending = col().key("pending-list").gap(8.);
-            for (i, c) in m.pending_changes.iter().enumerate() {
-                let Some(p) = c.local.as_ref().or(c.base.as_ref()) else {
+            let mut pending = col().key("pending-list").gap(12.);
+            for (i, change) in m.pending_changes.iter().enumerate() {
+                let Some(p) = change.local.as_ref().or(change.base.as_ref()) else {
                     continue;
                 };
-                if let Some(issue) = m.playlist_issues.get(c.id()) {
-                    pending = pending.child(label(issue, 12., DIM));
+                let mut copy = col()
+                    .gap(3.)
+                    .min_w(0.)
+                    .grow(1.)
+                    .child(weight(&p.name, 14., INK, 540.).help(&p.name));
+                if let Some(issue) = m.playlist_issues.get(change.id()) {
+                    copy = copy.child(prose(issue, 13., DIM));
                 }
-                if c.local.is_some() {
-                    pending = pending.child(button(
+                let mut actions = line().flex_wrap().gap(8.);
+                if change.local.is_some() {
+                    actions = actions.child(button(
                         format!("copy-{i}"),
                         "Save as copy",
-                        A::CopyPlaylist(c.id().into()),
+                        A::CopyPlaylist(change.id().into()),
                         false,
                     ));
                 }
-                pending = pending.child(
-                    line()
-                        .gap(8.)
-                        .child(label(&p.name, 14., INK).grow(1.).shrink())
-                        .child(button(
-                            format!("retry-{i}"),
-                            "Retry",
-                            A::Retry(c.id().into()),
-                            false,
-                        ))
-                        .child(button(
-                            format!("discard-{i}"),
-                            "Use server",
-                            A::Discard(c.id().into()),
-                            false,
-                        )),
-                );
-            }
-            panel = panel
-                .child(label(
-                    "Pending edits  •  Use server discards the local edit",
-                    13.,
-                    DIM,
-                ))
-                .child(pending);
-        }
-        panel
-    }
-    pub(super) fn engine_panel(&self, mut panel: El) -> El {
-        let m = &self.m;
-        let (details, icon, color) = match &m.engine {
-            Some(Ok(e)) => (
-                format!("mpv {} · {}", e.version, e.source),
-                CheckCircle,
-                INK,
-            ),
-            Some(Err(e)) => (format!("mpv unavailable · {e}"), WarningCircle, INK),
-            None => ("Checking for mpv…".into(), ArrowsClockwise, DIM),
-        };
-        let details = line()
-            .gap(5.)
-            .child(self.icon(icon, color))
-            .child(prose(details, 13.5, theme::DESCRIPTION).grow(1.).min_w(0.));
-        let mut info = col()
-            .grow(1.)
-            .min_w(0.)
-            .gap(3.)
-            .child(label("Playback engine", 15., INK))
-            .child(details);
-        let actions = if m.settings.is_some() {
-            if !m.prefs.mpv_path.is_empty() {
-                info = info.child(label(&m.prefs.mpv_path, 13., DIM).help(&m.prefs.mpv_path));
-            }
-            self.menu_trigger(Menu::Engine, "Playback engine options")
-                .child(weight("Options", 14., INK, 500.))
-                .child(self.icon(CaretDown, NAV_INK))
-        } else {
-            button("check", "Check again", A::Discover(None), false)
-        };
-        panel = panel.child(line().gap(16.).child(info).child(actions));
-        // Setup has no settings menu. Keep the recovery actions directly accessible.
-        if m.settings.is_none() {
-            panel = panel.child(divider()).child(setting(
-                "Custom mpv path",
-                "Choose an installed copy of mpv or mpv.app.",
-                button("choose", "Choose mpv…", A::PickEngine, false),
-            ));
-            if !m.prefs.mpv_path.is_empty() {
-                panel = panel.child(divider()).child(setting(
-                    "Selected path",
-                    &m.prefs.mpv_path,
-                    button(
-                        "reset",
-                        "Automatic",
-                        A::Discover(Some(String::new())),
-                        false,
-                    ),
-                ));
-            }
-        }
-        if !matches!(m.engine, Some(Ok(_))) {
-            panel = panel.child(button("install", "Install guide", A::Install, false));
-            if m.installers.prerequisite.is_some() {
-                panel = panel.child(button(
-                    "guide",
-                    "Install package manager",
-                    A::InstallGuide,
-                    false,
-                ))
-            }
-            let mut methods = line().gap(4.);
-            for (i, method) in m.installers.methods.iter().enumerate() {
-                methods = methods.child(button(
-                    format!("method-{i}"),
-                    method.name(),
-                    A::Installer(i),
-                    i == m.installer,
-                ))
-            }
-            if let Some(method) = m.installers.methods.get(m.installer) {
-                panel = panel
-                    .child(methods)
-                    .child(text(method.command()).color(rgb(INK)))
+                actions = actions
                     .child(button(
-                        "copy",
-                        if m.copied_install {
-                            "Copied"
-                        } else {
-                            "Copy command"
-                        },
-                        A::CopyInstall,
-                        false,
-                    ));
-                if m.installers.has_terminal() {
-                    panel = panel.child(button(
-                        "terminal",
-                        "Copy and open terminal",
-                        A::CopyAndOpenTerminal,
+                        format!("retry-{i}"),
+                        "Retry",
+                        A::Retry(change.id().into()),
                         false,
                     ))
-                }
+                    .child(button(
+                        format!("discard-{i}"),
+                        "Use server",
+                        A::Discard(change.id().into()),
+                        false,
+                    ));
+                let entry = if compact {
+                    col().gap(10.)
+                } else {
+                    line().gap(16.)
+                };
+                pending = pending.child(
+                    entry
+                        .key(format!("pending-playlist-{i}"))
+                        .child(copy)
+                        .child(actions),
+                );
             }
+            panel = panel.child(pending).child(prose(
+                "Using the server version discards your local playlist edits.",
+                13.,
+                DIM,
+            ));
         }
         panel
     }

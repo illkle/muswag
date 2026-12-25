@@ -27,50 +27,68 @@ impl Music {
         self.target = source;
     }
     pub(super) fn menu(&self, x: i32, y: i32, width: f32, height: f32) -> El {
-        let mut menu = col()
+        const WIDTH: f32 = 262.;
+        const HEIGHT: f32 = 342.;
+        let left = (x as f32).clamp(4., width - WIDTH - 4.);
+        let mut menu = surface(col())
             .key("context-menu")
-            .w(260.)
-            .max_h(330.)
-            .scroll(ScrollSpec::default())
+            .w(WIDTH)
+            .max_h(HEIGHT)
             .padding(6.)
-            .gap(3.)
-            .radius(10.)
-            .fill(rgb(PANEL))
-            .border(1., rgb(TRACK))
+            .gap(2.)
             .modal_tx(true, |s: &mut Self, tx| s.act(A::Cancel, tx));
-        let item = |id, name, a| {
-            click(id, a).h(32.).px(10.).hover_fill(rgb(SELECT)).child(
-                label(
-                    name,
-                    14.,
-                    if id == "delete-list" || id == "remove-tracks" {
-                        theme::DANGER
-                    } else {
-                        INK
-                    },
-                )
-                .shrink(),
-            )
+        let item = |id, name, icon, a| {
+            let color = if matches!(id, "delete-list" | "remove-tracks") {
+                theme::DANGER
+            } else {
+                INK
+            };
+            click(id, a)
+                .h(34.)
+                .px(10.)
+                .gap(10.)
+                .hover_fill(rgb(SELECT))
+                .child(self.icon(icon, color))
+                .child(label(name, 14., color).shrink())
         };
         if let Source::Playlist(id) = &self.target {
             if self.m.entries.iter().any(|p| &p.id == id && !p.readonly) {
                 menu = menu
-                    .child(item("edit-list", "Edit playlist", A::Edit(id.clone())))
+                    .child(item(
+                        "edit-list",
+                        "Edit playlist",
+                        PencilSimple,
+                        A::Edit(id.clone()),
+                    ))
                     .child(item(
                         "delete-list",
                         "Delete playlist",
+                        Trash,
                         A::Delete(id.clone()),
                     ));
             }
-            menu = menu.child(item("new", "New playlist", A::Create));
+            menu =
+                menu.child(popovers::divider())
+                    .child(item("new", "New playlist", Plus, A::Create));
         } else {
             let add = |key: String, title: &str, id: Option<String>| {
+                let (name, icon) = if id.is_some() {
+                    (format!("Add to {title}"), Playlist)
+                } else {
+                    (title.to_owned(), Queue)
+                };
                 line()
                     .key(key)
-                    .h(32.)
+                    .role("button")
+                    .focusable(true)
+                    .label(&name)
+                    .cursor(Cursor::Pointer)
+                    .h(34.)
+                    .gap(10.)
                     .px(10.)
-                    .radius(6.)
+                    .radius(7.)
                     .hover_fill(rgb(SELECT))
+                    .child(self.icon(icon, NAV_INK))
                     .child(label(title, 14., INK).shrink())
                     .on_press(move |s: &mut Self, tx: &mut Tx| {
                         tx.instant();
@@ -85,14 +103,19 @@ impl Music {
                 Source::Album(id, _) => {
                     let id = id.clone();
                     return menu
-                        .absolute((x as f32).min(width - 264.), (y as f32).min(height - 52.))
+                        .absolute(left, (y as f32).clamp(4., height - 52.))
                         .child(
                             line()
                                 .key("add-album")
+                                .role("button")
+                                .focusable(true)
+                                .cursor(Cursor::Pointer)
                                 .px(10.)
-                                .radius(6.)
+                                .gap(10.)
+                                .radius(7.)
                                 .hover_fill(rgb(SELECT))
-                                .h(32.)
+                                .h(34.)
+                                .child(self.icon(Queue, NAV_INK))
                                 .child(label("Add album to queue", 14., INK))
                                 .on_press(move |s: &mut Self, tx: &mut Tx| {
                                     s.m.drop_album(id.clone(), None);
@@ -107,6 +130,7 @@ impl Music {
                 .child(item(
                     "new-from-selection",
                     "New playlist from selection",
+                    Plus,
                     new,
                 ));
             match self.target {
@@ -114,6 +138,7 @@ impl Music {
                     menu = menu.child(item(
                         "remove-tracks",
                         "Remove from playlist",
+                        Trash,
                         A::RemoveSongs,
                     ))
                 }
@@ -121,6 +146,7 @@ impl Music {
                     menu = menu.child(item(
                         "remove-tracks",
                         "Remove from queue",
+                        Trash,
                         A::RemoveQueued(self.pending_selection(k)),
                     ))
                 }
@@ -128,7 +154,7 @@ impl Music {
             }
             let mut lists = col()
                 .key("add-list")
-                .max_h(200.)
+                .max_h(180.)
                 .scroll(ScrollSpec::default());
             for (i, p) in self
                 .m
@@ -137,21 +163,21 @@ impl Music {
                 .enumerate()
                 .filter(|(_, p)| !p.readonly)
             {
-                lists = lists.child(add(
-                    format!("append-{i}"),
-                    &format!("Add to {}", p.name),
-                    Some(p.id.clone()),
-                ));
+                lists = lists.child(add(format!("append-{i}"), &p.name, Some(p.id.clone())));
             }
-            menu = menu.child(lists)
+            if self.m.entries.iter().any(|p| !p.readonly) {
+                menu = menu
+                    .child(popovers::divider())
+                    .child(weight("Add to playlist", 12., DIM, 520.).px(10.).py(5.))
+                    .child(lists.scroll_bar_styled(bar_style()))
+            }
         }
-        let left = (x as f32).min(width - 264.);
-        if y as f32 + 330. > height {
+        if y as f32 + HEIGHT + 4. > height {
             menu.pin(
                 Some(left),
                 None,
                 None,
-                Some((height - y as f32).min(height - 334.).max(4.)),
+                Some((height - y as f32).clamp(4., height - HEIGHT - 4.)),
             )
         } else {
             menu.absolute(left, y as f32)

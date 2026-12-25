@@ -6,7 +6,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
+mod filtered;
 mod outbox;
+pub use filtered::{FavoriteIndex, FavoriteOrder};
 mod refresh;
 #[cfg(test)]
 mod tests;
@@ -218,6 +220,17 @@ impl Client {
     }
 }
 
+fn favorite_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<Record> {
+    if row.get_ref(1)? == rusqlite::types::ValueRef::Null {
+        return Ok(Record {
+            id: row.get(0)?,
+            title: "Unavailable".into(),
+            ..Default::default()
+        });
+    }
+    crate::songs::song(row)
+}
+
 impl Library {
     pub fn stars(&self) -> Result<Stars> {
         let mut out = Stars::new();
@@ -256,16 +269,10 @@ impl Library {
         let rows = self
             .db
             .prepare_cached(&sql)?
-            .query_map(params![kind.key(), limit as i64, offset as i64], |r| {
-                if r.get_ref(1)? == rusqlite::types::ValueRef::Null {
-                    return Ok(Record {
-                        id: r.get(0)?,
-                        title: "Unavailable".into(),
-                        ..Default::default()
-                    });
-                }
-                crate::songs::song(r)
-            })?
+            .query_map(
+                params![kind.key(), limit as i64, offset as i64],
+                favorite_record,
+            )?
             .collect::<rusqlite::Result<_>>()?;
         Ok((rows, total))
     }

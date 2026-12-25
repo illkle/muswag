@@ -138,17 +138,13 @@ impl Music {
     }
 
     pub(super) fn settings_popup(&self, menu: Menu) -> El {
-        let mut popup = col()
+        let mut popup = surface(col())
             .key("settings-menu")
             .role("menu")
             .focus_group()
             .anchored(menu.anchor(), rune::Side::Bottom, rune::Align::End, 5.)
             .w(if menu == Menu::Engine { 202. } else { 146. })
             .padding(5.)
-            .radius(10.)
-            .fill(rgb(PANEL))
-            .shadow(4., 15., Color::BLACK.alpha(0.16))
-            .border(1., rgb(TRACK))
             .modal_tx(true, |s: &mut Self, tx| {
                 tx.instant();
                 s.settings_menu = None;
@@ -184,6 +180,7 @@ impl Music {
                 let option = |key: String, title: &str, value: Option<u32>| {
                     let on = selected == value;
                     menu_item(key)
+                        .a11y_selected(on)
                         .child(label(title, 14., INK).grow(1.))
                         .child(if on { self.icon(Check, INK) } else { el() })
                         .on_press(move |s: &mut Self, tx: &mut Tx| s.choose_interval(i, value, tx))

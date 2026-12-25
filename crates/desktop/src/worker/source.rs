@@ -15,7 +15,7 @@ impl State {
             SourceRef::Favorites => self.db.snapshot_favorites(),
             SourceRef::Playlist(id) => {
                 let ids = self.playlist_ids(id, std::iter::once(0..u32::MAX).collect())?;
-                self.db.snapshot_playlist(&ids)
+                self.db.snapshot_ids(&ids)
             }
         }
     }
@@ -69,8 +69,10 @@ impl State {
             PlayFrom::Row { index, id } => (Some(*index), Some(id.as_str()), self.queue.shuffled),
         };
         let (source, index) = match &view {
-            View::Favorites(Media::Song) => (SourceRef::Favorites, index),
-            View::Songs(sort) => (SourceRef::Songs(*sort), index),
+            View::Songs {
+                favorites: true, ..
+            } => (SourceRef::Favorites, index),
+            View::Songs { order: sort, .. } => (SourceRef::Songs(*sort), index),
             View::Playlist { id, .. } => {
                 // The header starts at the first playable entry in the snapshot.
                 // A row activation, including row 0, must honor the clicked ID.
@@ -107,7 +109,20 @@ impl State {
                 return Ok(());
             }
         };
-        let snapshot = self.snapshot(&source)?;
+        let snapshot = if let View::Songs {
+            order,
+            favorites: true,
+        } = view
+        {
+            // Freeze precisely the order shown by the filter. Existing saved
+            // queues keep their source kind and their original snapshot.
+            let index = self
+                .personal
+                .filtered(&self.db, FavoriteOrder::Songs(order))?;
+            self.db.snapshot_ids(index.ids())?
+        } else {
+            self.snapshot(&source)?
+        };
         let index = if let (Some(id), Some(i)) = (expected, index) {
             if self
                 .db
@@ -601,11 +616,31 @@ mod tests {
         for shuffle in [false, true] {
             let dir = tempfile::tempdir()?;
             let (mut s, _) = state(dir.path())?;
+            let songs = (0..180)
+                .map(|i| Record {
+                    id: format!("s{i:03}"),
+                    title: format!("Song {:03}", (17 * i) % 180),
+                    ..Default::default()
+                })
+                .collect();
+            s.db.replace(&Snapshot {
+                songs,
+                ..Default::default()
+            })?;
             for i in 0..180 {
                 s.db.want_star(Media::Song, &format!("s{i:03}"), true)?;
             }
-            let view = View::Favorites(Media::Song);
-            let mut original = s.db.favorite_range(Media::Song, 0..180)?;
+            let order = SongOrder {
+                field: SongField::Title,
+                descending: true,
+            };
+            let view = View::Songs {
+                order,
+                favorites: true,
+            };
+            let sorted = s.db.song_ids(order, std::iter::once(0..180).collect())?;
+            assert_ne!(sorted, s.db.favorite_range(Media::Song, 0..180)?);
+            let mut original = sorted.clone();
             s.start_source(
                 view.clone(),
                 if shuffle {
@@ -658,7 +693,11 @@ mod tests {
                 .chain(s.queue.upcoming())
                 .map(|o| o.id.clone())
                 .collect();
-            assert_eq!(ids, s.db.favorite_range(Media::Song, 0..200)?);
+            let mut updated = sorted;
+            updated.retain(|id| id != removed);
+            // The new favorite has no metadata yet, so it follows known songs.
+            updated.push("new".to_owned());
+            assert_eq!(ids, updated);
             assert!(!ids.contains(removed));
         }
         Ok(())
@@ -671,7 +710,10 @@ mod tests {
         for i in 0..250 {
             s.db.want_star(Media::Song, &format!("{i:03}"), true)?;
         }
-        let view = View::Favorites(Media::Song);
+        let view = View::Songs {
+            order: SongOrder::default(),
+            favorites: true,
+        };
         let id = s.db.favorite_range(Media::Song, 75..76)?.remove(0);
         let index = 75;
         s.db.want_star(Media::Song, "newer", true)?;
