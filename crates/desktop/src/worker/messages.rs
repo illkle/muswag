@@ -58,6 +58,7 @@ pub enum Event {
     Playlists(Arc<[Playlist]>, Vec<Change>),
     PlaylistIssues(HashMap<String, String>, Option<std::time::SystemTime>),
     PlaylistRenamed(String, String),
+    PlaylistAppended(String),
     LoggingOut(bool),
     Results(String, Vec<Hit>),
     Status(String),

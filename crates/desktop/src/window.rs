@@ -114,7 +114,7 @@ impl Music {
         let (width, h) = cx.window_size();
         let m = &self.m;
         let zoom = (1. + m.prefs.zoom_steps as f32 * 0.1)
-            .min(width / (NAV + 356. + if m.prefs.queue_open { QUEUE } else { 0. }))
+            .min(width / (NAV + MAIN_MIN + if m.prefs.queue_open { QUEUE } else { 0. }))
             .min(h / 540.);
         self.zoom.set(zoom);
         let (width, h) = (width / zoom, h / zoom);
@@ -130,13 +130,16 @@ impl Music {
                     .scale(zoom),
             )
         };
+        let l = m.layout(width);
         if let Some(section) = m.settings {
             self.set_meter(false);
-            return scaled(self.settings(cx, section, width, h));
+            return scaled(self.settings(cx, section, width, h, l.nav));
         }
-        let l = m.layout(width);
-        self.layout.set(l);
+        let resized = self.layout.replace(l).main != l.main;
         let mut library = col().key("library").w(l.main).scroll_bar_hover("viewport");
+        if resized || m.view.tile_grid() {
+            library = library.instant_changes();
+        }
         let use_shader = m.now.is_some() && cx.is_shader_ready(&playing::SHADER);
         let running =
             use_shader && !cx.is_reduced_motion() && (m.playing || !self.indicator.paused());
@@ -162,9 +165,7 @@ impl Music {
         if m.search.visible() {
             library = library.child(self.results(l))
         }
-        let has_content =
-            m.total > 0 || (m.view == View::Home && m.home.iter().any(|a| !a.is_empty()));
-        if !m.error.is_empty() && has_content {
+        if self.showing_message() {
             let close = line()
                 .key("dismiss-error")
                 .role("button")
@@ -176,34 +177,41 @@ impl Music {
                 .cursor(Cursor::Pointer)
                 .hover_fill(rgb(SELECT))
                 .child(self.icon(X, DIM))
-                .on_press(|s: &mut Self| s.m.error.clear());
-            library = library.child(
-                surface(line())
-                    .key("error-message")
-                    .pin(Some(l.gutter), None, None, Some(PLAYER + 8.))
-                    .max_w((l.main - 2. * l.gutter).min(580.))
-                    .pl(12.)
-                    .pr(6.)
-                    .py(6.)
-                    .gap(10.)
-                    .on_press(|_: &mut Self| {})
-                    .child(self.icon_at(WarningCircle, theme::DANGER, 18.))
-                    .child(
-                        label(&m.error, 14., INK)
-                            .max_lines(3)
-                            .help(&m.error)
-                            .shrink(),
-                    )
-                    .child(close),
-            )
+                .on_press(|s: &mut Self, tx: &mut Tx| {
+                    motion::pointer(tx);
+                    s.m.error.clear();
+                });
+            let message = surface(line())
+                .animated_changes()
+                .key("error-message")
+                .pin(Some(l.gutter), None, None, Some(PLAYER + 8.))
+                .max_w((l.main - 2. * l.gutter).min(580.))
+                .pl(12.)
+                .pr(6.)
+                .py(6.)
+                .gap(10.)
+                .on_press(|_: &mut Self| {})
+                .child(self.icon_at(WarningCircle, theme::DANGER, 18.))
+                .child(
+                    label(&m.error, 14., INK)
+                        .max_lines(3)
+                        .help(&m.error)
+                        .shrink(),
+                )
+                .child(close);
+            library =
+                library.child(motion::Surface::Message.apply(message, cx.is_reduced_motion()));
         }
         let app = row()
             .key("root")
             .fill(rgb(BG))
-            .child(self.sidebar())
+            .child(self.sidebar(l.nav, cx.is_reduced_motion()))
             .child(library);
         let app = if m.prefs.queue_open {
-            app.child(self.queue(cx.is_reduced_motion()))
+            app.child(motion::Surface::Queue.apply(
+                self.queue(l.queue, cx.is_reduced_motion()),
+                cx.is_reduced_motion(),
+            ))
         } else {
             app
         };
@@ -219,7 +227,7 @@ impl Music {
         let app = if let Some(drag) = &self.dragging {
             let [x, y] = drag.point;
             let x = if drag.playlist.is_some() {
-                NAV + 10.
+                l.nav + 10.
             } else {
                 (x / zoom + 12.).min(width - 254.)
             };
@@ -239,7 +247,7 @@ impl Music {
             app
         };
         scaled(if let Some(dialog) = m.dialog {
-            app.child(self.panel(dialog, width, h))
+            self.with_panel(app, dialog, width, h, cx.is_reduced_motion())
         } else {
             app
         })

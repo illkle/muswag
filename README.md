@@ -72,6 +72,7 @@ See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-li
 
 ## Controls
 
+- Drag the inner edge of the sidebar or queue to resize it. Double-click the divider to restore its default width. Muswag remembers both widths and leaves room for the library in narrow windows.
 - In Home, scroll **Recently played** and **Frequently played** independently with a horizontal swipe, a mouse wheel or a drag. Play counts appear in **Frequently played**.
 - In Albums, Artists or Songs, select **Favorites** to keep only starred items. Select **All** to show everything. The artist index and discography stay together. With keyboard focus on the filter, use the arrow keys to switch.
 - In **Favorite songs**, click **Date added** (**Added** in narrow windows) for the most recently starred songs first. Click again for the oldest first. Songs without a known date come last in both directions. **All** keeps the regular song order.

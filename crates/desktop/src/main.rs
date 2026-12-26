@@ -4,6 +4,7 @@ mod context_menu;
 mod drag;
 mod input;
 mod library;
+mod motion;
 mod navigation;
 mod palette;
 mod panel;
@@ -59,6 +60,7 @@ struct Music {
     fields: Vec<TextEdit>,
     pending_setting: Option<(usize, f64)>,
     pending_badge: sidebar::PendingBadge,
+    playlist_feedback: HashMap<String, f64>,
     settings_menu: Option<preferences::Menu>,
     custom_intervals: [bool; AUDIO_LIMIT],
     search: TextEdit,
@@ -109,6 +111,7 @@ impl Music {
             fields: vec![],
             pending_setting: None,
             pending_badge: Default::default(),
+            playlist_feedback: HashMap::new(),
             settings_menu: None,
             custom_intervals: [false; AUDIO_LIMIT],
             search: TextEdit::new(""),
@@ -134,8 +137,14 @@ fn desktop_app() -> App<Music> {
             if s.pending_setting.is_some_and(|(_, due)| now >= due) {
                 s.flush_setting();
             }
+            let count = s.playlist_feedback.len();
+            s.playlist_feedback.retain(|_, until| now < *until);
+            let fading = count != s.playlist_feedback.len();
+            if fading {
+                motion::animate(tx);
+            }
             let badge_changed = s.pending_badge.poll(now);
-            s.poll(now, tx) || badge_changed
+            s.poll(now, tx) || badge_changed || fading
         }),
         min_size: Some((900., 600.)),
         ..AppSpec::new("muswag", (WIDTH, HEIGHT), || unreachable!(), Music::view)

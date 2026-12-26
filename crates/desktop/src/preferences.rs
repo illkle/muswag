@@ -57,10 +57,17 @@ impl Music {
         }
     }
 
-    pub(super) fn settings(&self, cx: &Cx<Self>, section: Section, width: f32, height: f32) -> El {
+    pub(super) fn settings(
+        &self,
+        cx: &Cx<Self>,
+        section: Section,
+        width: f32,
+        height: f32,
+        nav_width: f32,
+    ) -> El {
         let m = &self.m;
-        let compact = width < 840.;
-        let inset = ((width - NAV - 756.) / 2.).max(if compact { 18. } else { 32. });
+        let compact = width - nav_width < 840. - NAV;
+        let inset = ((width - nav_width - 756.) / 2.).max(if compact { 18. } else { 32. });
         let mut links = sidebar_links();
         // Read a threshold, not every scroll position. Rune invalidates the
         // highlight only as a heading crosses the top of the reading area.
@@ -121,7 +128,11 @@ impl Music {
                 self.sidebar_link(
                     "reset-settings",
                     ArrowCounterClockwise,
-                    "Reset to defaults",
+                    if nav_width < NAV {
+                        "Reset settings"
+                    } else {
+                        "Reset to defaults"
+                    },
                     false,
                     A::ResetSettings,
                 )
@@ -151,6 +162,7 @@ impl Music {
             "Close settings"
         };
         let nav = sidebar_frame(
+            nav_width,
             line().window_drag().justify_end().child(
                 click("close-settings", A::Cancel)
                     .label(close)
@@ -163,7 +175,8 @@ impl Music {
             links,
         )
         .child(el().grow(1.))
-        .child(footer);
+        .child(footer)
+        .child(self.resize_handle(Pane::Sidebar, nav_width));
         let mut main = col().grow(1.).min_w(0.).child(
             col()
                 .key("settings-scroll")
@@ -186,12 +199,15 @@ impl Music {
             .key("settings")
             .size(width, height)
             .fill(rgb(BG))
-            .child(nav)
-            .child(main);
+            .child(nav.instant_changes())
+            .child(main.instant_changes());
         if let Some(dialog) = m.dialog {
-            page.child(self.panel(dialog, width, height))
+            self.with_panel(page, dialog, width, height, cx.is_reduced_motion())
         } else if let Some(menu) = self.settings_menu {
-            page.child(self.settings_popup(menu))
+            page.child(
+                motion::Surface::Menu("settings-menu")
+                    .apply(self.settings_popup(menu), cx.is_reduced_motion()),
+            )
         } else {
             page
         }

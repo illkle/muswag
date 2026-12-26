@@ -1,5 +1,6 @@
 //! Headless Rune interactions. Most scenes use a disconnected model.
 mod interactions;
+mod panels;
 mod profile;
 use super::*;
 use muswag_library::player::{BAND_COUNT, Update};
@@ -1240,6 +1241,14 @@ fn settings_menu_fits_a_narrow_window_and_opens_above_the_last_row() {
     draw(&mut rt);
     let [x, y, w, h] = rt.presented("settings-menu").unwrap().0;
     assert!(x > 0. && x + w < 640. && y > 0. && y + h <= rt.presented("interval-4").unwrap().0[1]);
+    rt.frame(0.20);
+    let [_, end_y, _, end_h] = rt.presented("settings-menu").unwrap().0;
+    assert!(
+        (y + h - end_y - end_h).abs() <= 1.,
+        "menu bottom {} -> {}",
+        y + h,
+        end_y + end_h
+    );
     rt.click("preset-15");
     draw(&mut rt);
     assert_eq!(rt.state.m.prefs.favorites_minutes, 15);
@@ -1285,6 +1294,10 @@ fn settings_menus_handle_presets_keyboard_and_custom_values() {
     assert!(rt.presented("reset").is_none());
     rt.click("check");
     draw(&mut rt);
+    // The exiting menu is painted, but stops accepting input immediately.
+    assert!(rt.state.settings_menu.is_none());
+    assert!(rt.find("check").is_none());
+    rt.frame(0.20);
     assert!(rt.presented("settings-menu").is_none());
     assert_eq!(rt.state.m.settings, Some(Section::Playback));
 }

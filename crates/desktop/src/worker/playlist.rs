@@ -78,7 +78,9 @@ impl State {
                 attempted: false,
             },
             Some(Operation::Insert(gap, ids)),
-        )
+        )?;
+        self.emit(Event::PlaylistAppended(id));
+        Ok(())
     }
 
     pub(super) fn flush_edits(&mut self) -> Result<()> {

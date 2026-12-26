@@ -116,7 +116,7 @@ impl Music {
         }
         true
     }
-    pub(super) fn queue(&self, reduced_motion: bool) -> El {
+    pub(super) fn queue(&self, width: f32, reduced_motion: bool) -> El {
         // Live bindings let just the header animate through instant transport updates.
         let shown = f32::from(self.m.shuffle);
         for (signal, target) in [
@@ -183,10 +183,11 @@ impl Music {
         panel
             .key("queue")
             .data(DropTarget::Queue(count))
-            .w(QUEUE)
+            .w(width)
             .fill(background)
             .child(body)
             .child(el().absolute(0., 0.).w(1.).h_full().fill(rgb(BORDER)))
+            .child(self.resize_handle(Pane::Queue, width))
     }
     fn close_queue(&self) -> El {
         click("close-queue", A::ShowQueue)

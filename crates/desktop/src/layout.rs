@@ -18,6 +18,11 @@ pub const HEIGHT: f32 = 760.;
 pub const ROW: f32 = 52.;
 pub const QUEUE: f32 = 288.;
 pub const NAV: f32 = 208.;
+pub const NAV_MIN: f32 = 184.;
+pub const NAV_MAX: f32 = 256.;
+pub const QUEUE_MIN: f32 = 248.;
+pub const QUEUE_MAX: f32 = 352.;
+pub const MAIN_MIN: f32 = 356.;
 pub const TOP: f32 = 60.;
 pub const PLAYER: f32 = 98.;
 pub const CONTENT_INSET: f32 = 8.;
@@ -32,7 +37,15 @@ pub const ARTIST_ACTIONS: f32 = 50.;
 pub const ARTIST_SECTION: f32 = 46.;
 
 #[derive(Clone, Copy)]
+pub enum Pane {
+    Sidebar,
+    Queue,
+}
+
+#[derive(Clone, Copy)]
 pub struct Layout {
+    pub nav: f32,
+    pub queue: f32,
     pub main: f32,
     pub gutter: f32,
     pub list: f32,
@@ -48,7 +61,11 @@ pub struct Layout {
 
 impl Layout {
     pub fn new(width: f32, queue: bool, detail: bool) -> Self {
-        let main = width - NAV - if queue { QUEUE } else { 0. };
+        Self::with_panels(width, NAV, if queue { QUEUE } else { 0. }, detail)
+    }
+
+    fn with_panels(width: f32, nav: f32, queue: f32, detail: bool) -> Self {
+        let main = width - nav - queue;
         let gutter = if main < 560. { 16. } else { 28. };
         // Both cover tiles and rows have an 8pt inset inside the hit area.
         let list = (main - 2. * (gutter - CONTENT_INSET)).max(1.);
@@ -76,6 +93,8 @@ impl Layout {
         // At the minimum width both sides still fit two 38pt segments.
         let search = ((main - 2. * gutter) * 0.46).round().clamp(148., 420.);
         Self {
+            nav,
+            queue,
             main,
             gutter,
             list,
@@ -127,9 +146,27 @@ impl Layout {
 impl<I> Model<I> {
     pub fn layout(&self, width: f32) -> Layout {
         let artist = matches!(self.view, View::Discography { .. });
-        let mut layout = Layout::new(
+        // Fit a narrow window without overwriting the user's preferred sizes.
+        let (nav, queue) = match self.panel_preview {
+            Some((Pane::Sidebar, w)) => (w, self.prefs.queue_width),
+            Some((Pane::Queue, w)) => (self.prefs.sidebar_width, w),
+            None => (self.prefs.sidebar_width, self.prefs.queue_width),
+        };
+        let available = width - MAIN_MIN;
+        let nav = f32::from(nav)
+            .clamp(NAV_MIN, NAV_MAX)
+            .min(available - if self.prefs.queue_open { QUEUE_MIN } else { 0. });
+        let queue = if self.prefs.queue_open {
+            f32::from(queue)
+                .clamp(QUEUE_MIN, QUEUE_MAX)
+                .min(available - nav)
+        } else {
+            0.
+        };
+        let mut layout = Layout::with_panels(
             width,
-            self.prefs.queue_open,
+            nav,
+            queue,
             artist || matches!(self.view, View::Album { .. }),
         );
         if matches!(self.view, View::Album { .. }) && !self.show_credits && layout.album > 0. {
@@ -160,7 +197,7 @@ impl<I> Model<I> {
             layout.tile = layout.list / layout.cols as f32;
         }
         if artist {
-            let compact = Layout::new(width - layout.index_width(), self.prefs.queue_open, true);
+            let compact = Layout::with_panels(width - layout.index_width(), nav, queue, true);
             layout.title = compact.title;
             layout.album = compact.album;
             layout.list = compact.list;

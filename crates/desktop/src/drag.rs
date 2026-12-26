@@ -233,14 +233,16 @@ impl Music {
     // refreshes the hit list on each repeat, so the gap follows the rows.
     fn scroll_drag(&self, x: f32, y: f32, tx: &mut Tx) {
         let (x, y) = (x / self.zoom.get(), y / self.zoom.get());
-        let left = NAV + self.layout.get().main;
+        let layout = self.layout.get();
+        let left = layout.nav + layout.main;
         let (key, pos, top, bottom) = if self.m.prefs.queue_open
-            && (left..left + QUEUE).contains(&x)
+            && (left..left + layout.queue).contains(&x)
             && (self.m.now.is_some() || !self.m.queue_keys.is_empty())
         {
             let pos = self.queue_offset.get();
             ("queue-scroll", pos, 0., pos.viewport[1])
-        } else if (NAV..left).contains(&x) && self.m.current_playlist().is_some_and(|p| !p.readonly)
+        } else if (layout.nav..left).contains(&x)
+            && self.m.current_playlist().is_some_and(|p| !p.readonly)
         {
             let pos = self.offset.get();
             ("viewport", pos, TOP, pos.viewport[1] - PLAYER)

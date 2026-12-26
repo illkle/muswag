@@ -10,7 +10,10 @@ fn popup(key: &str, width: f32) -> El {
         .w(width)
         .padding(6.)
         .gap(2.)
-        .modal_tx(true, |s: &mut Music, tx| s.act(A::Cancel, tx))
+        .modal_tx(true, |s: &mut Music, tx| {
+            s.act(A::Cancel, tx);
+            motion::animate(tx);
+        })
 }
 
 fn segment(key: impl Into<String>, action: A, on: bool) -> El {
@@ -24,7 +27,7 @@ fn segment(key: impl Into<String>, action: A, on: bool) -> El {
 }
 
 impl Music {
-    pub(super) fn album_menu(&self) -> El {
+    pub(super) fn album_menu(&self, reduced: bool) -> El {
         let prefs = &self.m.prefs;
         let mut menu = popup("panel-AlbumMenu", 228.)
             .anchored(
@@ -68,9 +71,11 @@ impl Music {
                     ),
                 );
         }
-        menu.child(el().h(4.))
+        let menu = menu
+            .child(el().h(4.))
             .child(divider())
             .child(weight("Cover size", 12., DIM, 500.).px(8.).py(4.))
-            .child(sizes)
+            .child(sizes);
+        motion::Surface::Menu("panel-AlbumMenu").apply(menu, reduced)
     }
 }

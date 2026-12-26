@@ -67,7 +67,7 @@ impl Music {
                 .px(11.)
                 .border(1., rgb(if open { QUIET } else { SELECT }))
                 .on_press(move |s: &mut Self, tx: &mut Tx| {
-                    tx.instant();
+                    motion::pointer(tx);
                     s.flush_setting();
                     s.settings_menu = Some(menu);
                     let key = match menu {
@@ -122,7 +122,7 @@ impl Music {
     }
 
     fn choose_interval(&mut self, field: usize, value: Option<u32>, tx: &mut Tx) {
-        tx.instant();
+        motion::pointer(tx);
         self.settings_menu = None;
         self.custom_intervals[field] = value.is_none();
         if let Some(minutes) = value {
@@ -146,7 +146,7 @@ impl Music {
             .w(if menu == Menu::Engine { 202. } else { 146. })
             .padding(5.)
             .modal_tx(true, |s: &mut Self, tx| {
-                tx.instant();
+                motion::animate(tx);
                 s.settings_menu = None;
             })
             .modal_wheel_outside(true);

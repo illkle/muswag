@@ -5,6 +5,7 @@ impl Music {
         use muswag_library::player::Update;
         tx.instant();
         let old = self.m.dialog;
+        let had_message = self.showing_message();
         let oldest_edit = self.oldest_edit();
         let previous_shuffle = self.m.shuffle;
         let had_source = self.m.queue_keys.len() > self.m.manual_len;
@@ -16,7 +17,8 @@ impl Music {
         if batch.iter().any(|e| {
             !matches!(
                 e,
-                Event::Position(..)
+                Event::PlaylistAppended(_)
+                    | Event::Position(..)
                     | Event::SeekHandled(..)
                     | Event::Player(
                         Update::Position(_) | Update::CacheFill(_) | Update::Buffered(_)
@@ -27,6 +29,7 @@ impl Music {
         }
         for event in batch {
             if matches!(event, Event::Session(..)) {
+                self.playlist_feedback.clear();
                 self.history = Default::default();
                 self.home_offsets = Default::default();
             }
@@ -44,6 +47,13 @@ impl Music {
             }
             if let Event::Image(key, Some(_)) = &event {
                 self.palettes.get_mut().invalidate(key);
+            }
+            if let Event::PlaylistAppended(id) = event {
+                // Hold each confirmation briefly, then let its exit transition fade it.
+                let until = tx.clock() + 0.05;
+                self.playlist_feedback.insert(id, until);
+                tx.wake_at(until);
+                continue;
             }
             self.m.update(event, make);
         }
@@ -63,6 +73,9 @@ impl Music {
         self.seek_bar.update(&self.m, transport, tx);
         self.refresh_inputs(old, tx);
         self.scroll(tx);
+        if !had_message && self.showing_message() {
+            motion::animate(tx);
+        }
         // Animate the replacement only when the worker delivers the new order.
         if self.m.prefs.queue_open
             && had_source
@@ -100,6 +113,10 @@ impl Music {
             self.m.dialog = None;
         }
         let was_settings = self.m.settings.is_some();
+        let generation = self.m.generation;
+        let was_menu = self.settings_menu.is_some();
+        let toggle_queue = matches!(a, A::ShowQueue);
+        let had_message = self.showing_message();
         self.settings_menu = None;
         let confirming_reset = old == Some(Dialog::ResetSettings) && matches!(a, A::Submit);
         if confirming_reset || !was_settings {
@@ -136,8 +153,25 @@ impl Music {
         if search {
             tx.focus("search", false);
         }
-        self.scroll(tx)
+        self.scroll(tx);
+        if toggle_queue
+            || was_menu
+            || (old != self.m.dialog && (motion::dialog(old) || motion::dialog(self.m.dialog)))
+            || (generation == self.m.generation
+                && was_settings == self.m.settings.is_some()
+                && had_message != self.showing_message())
+        {
+            motion::pointer(tx);
+        }
     }
+
+    pub(super) fn showing_message(&self) -> bool {
+        let m = &self.m;
+        m.settings.is_none()
+            && !m.error.is_empty()
+            && (m.total > 0 || (m.view == View::Home && m.home.iter().any(|a| !a.is_empty())))
+    }
+
     pub(super) fn key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
         // Only animate steps within a track list. Animating a replaced
         // virtual list can leave Rune with stale layout nodes.
@@ -175,7 +209,7 @@ impl Music {
             self.open_menu(
                 source,
                 rune::PointerPress {
-                    x: NAV + 60.,
+                    x: self.layout.get().nav + 60.,
                     y: 180.,
                 },
                 tx,

@@ -31,13 +31,18 @@ pub(super) fn sidebar_links() -> El {
     col().gap(3.)
 }
 
-pub(super) fn sidebar_frame(header: El, links: El) -> El {
+pub(super) fn sidebar_frame(width: f32, header: El, links: El) -> El {
     col()
-        .w(NAV)
+        .w(width)
         .pl(12.)
         .pr(13.)
         .fill(rgb(SIDE))
-        .child(el().absolute(NAV - 1., 0.).w(1.).h_full().fill(rgb(BORDER)))
+        .child(
+            el().absolute(width - 1., 0.)
+                .w(1.)
+                .h_full()
+                .fill(rgb(BORDER)),
+        )
         .child(header.h(TOP).pb(8.))
         .child(links)
 }
@@ -103,7 +108,7 @@ impl Music {
         }
     }
 
-    pub(super) fn sidebar(&self) -> El {
+    pub(super) fn sidebar(&self, width: f32, reduced: bool) -> El {
         let m = &self.m;
         let mut history = line()
             .justify_end()
@@ -169,6 +174,20 @@ impl Music {
             );
             if !p.readonly {
                 link = link.data(DropTarget::Playlist(id.clone()));
+                if self.playlist_feedback.contains_key(id) {
+                    link = link.child(
+                        el().key("playlist-added")
+                            .absolute(0., 0.)
+                            .w_full()
+                            .h_full()
+                            .radius(9.)
+                            .fill(rgb(INK).alpha(0.12))
+                            .border(1.5, rgb(INK).alpha(0.85))
+                            .transition(rune::Transition::opacity())
+                            .transition_motion(rune::Anim::INSTANT, motion::confirmation(reduced))
+                            .animated_changes(),
+                    );
+                }
                 if self.dragging.as_ref().and_then(|d| d.playlist.as_ref()) == Some(id) {
                     link = link.fill(rgb(SELECT)).hover_fill(rgb(SELECT)).child(
                         el().key("playlist-drop")
@@ -229,7 +248,7 @@ impl Music {
             )
             .child(server)
             .child(gear);
-        let mut sidebar = sidebar_frame(history, links)
+        let mut sidebar = sidebar_frame(width, history, links)
             .child(popovers::divider().mx(10.).mt(12.).mb(10.))
             .child(head)
             .child(playlists.pb(6.).scroll_bar_styled(bar_style()))
@@ -247,5 +266,89 @@ impl Music {
         sidebar
             .child(popovers::divider().mx(10.))
             .child(col().py(10.).child(footer))
+            .child(self.resize_handle(Pane::Sidebar, width))
+    }
+
+    pub(super) fn resize_handle(&self, pane: Pane, width: f32) -> El {
+        let (key, label, x, direction, min, max, default) = match pane {
+            Pane::Sidebar => (
+                "resize-sidebar",
+                "Resize sidebar",
+                width - 6.,
+                1.,
+                NAV_MIN,
+                NAV_MAX,
+                NAV,
+            ),
+            Pane::Queue => (
+                "resize-queue",
+                "Resize queue",
+                -1.,
+                -1.,
+                QUEUE_MIN,
+                QUEUE_MAX,
+                QUEUE,
+            ),
+        };
+        el().key(key)
+            .role("separator")
+            .orientation(rune::Orientation::Vertical)
+            .label(label)
+            .absolute(x, 0.)
+            .w(7.)
+            .h_full()
+            .cursor(Cursor::ResizeColumn)
+            .hover_group_pointer()
+            .child(
+                el().absolute(if direction > 0. { 4. } else { 1. }, 0.)
+                    .w(2.)
+                    .h_full()
+                    .fill(rgb(INK).alpha(0.35))
+                    .group_opacity(0., 1.),
+            )
+            .press_fill(rgb(INK).alpha(0.12))
+            .on_drag(move |s: &mut Self, d, tx| {
+                tx.instant();
+                // A concurrent save (e.g. zoom) must never persist an unfinished drag.
+                s.m.panel_preview = None;
+                if d.cancelled() {
+                    return;
+                }
+                if d.phase == Phase::Down {
+                    // Travel is in window points. Keep the initial bounds fixed
+                    // even as the divider and the library move under the pointer.
+                    let limit = if s.m.settings.is_some() {
+                        max
+                    } else {
+                        max.min(width + s.layout.get().main - MAIN_MIN)
+                    };
+                    d.set_data_xy([width, limit.floor().max(width)]);
+                    return;
+                }
+                let [start, limit] = d.data_xy();
+                let next = if d.phase == Phase::Up && d.clicks == 2 && d.dx.abs() < 4. {
+                    default
+                } else {
+                    let delta = (direction * d.dx / s.zoom.get()).round();
+                    let width = (start + delta).clamp(min, limit);
+                    // A constrained pane may already be narrower than its saved width.
+                    if width == start {
+                        return;
+                    }
+                    width.round()
+                } as u16;
+                if d.phase == Phase::Move {
+                    s.m.panel_preview = Some((pane, next));
+                    return;
+                }
+                let pref = match pane {
+                    Pane::Sidebar => &mut s.m.prefs.sidebar_width,
+                    Pane::Queue => &mut s.m.prefs.queue_width,
+                };
+                if *pref != next {
+                    *pref = next;
+                    s.m.save_preferences();
+                }
+            })
     }
 }

@@ -67,6 +67,8 @@ pub struct Preferences {
     pub home_minutes: u32,
     pub favorites_minutes: u32,
     pub queue_open: bool,
+    pub sidebar_width: u16,
+    pub queue_width: u16,
     pub album_order: AlbumOrder,
     pub tile_size: usize,
     pub setup_done: bool,
@@ -89,6 +91,8 @@ impl Default for Preferences {
             favorites_minutes: 1,
             tile_size: 1,
             queue_open: false,
+            sidebar_width: NAV as u16,
+            queue_width: QUEUE as u16,
             album_order: AlbumOrder::default(),
             setup_done: false,
         }
@@ -147,6 +151,7 @@ pub struct Model<I> {
     pub playlist_issues: HashMap<String, String>,
     pub logging_out: bool,
     pub prefs: Preferences,
+    pub panel_preview: Option<(Pane, u16)>,
     pub engine: Option<Result<muswag_library::engine::Engine, String>>,
     pub meter_available: bool,
     pub installers: muswag_library::engine::Installers,
@@ -274,6 +279,7 @@ impl<I> Model<I> {
             playlist_issues: Default::default(),
             logging_out: false,
             prefs: Preferences::default(),
+            panel_preview: None,
             engine: None,
             meter_available: false,
             installers: Default::default(),
@@ -435,7 +441,7 @@ impl<I> Model<I> {
         };
         self.save_preferences();
     }
-    fn save_preferences(&self) {
+    pub fn save_preferences(&self) {
         self.send(Request::Preferences(self.prefs.clone()))
     }
 }

@@ -199,8 +199,33 @@ fn dropping_a_song_adds_it_only_to_the_highlighted_playlist() -> Result<()> {
     }
     let (x, y) = rt.find("playlist-1").unwrap();
     rt.pointer_up(x, y);
-    wait(&mut rt, &events, |m| !m.pending_changes.is_empty())?;
+    draw(&mut rt);
     assert!(rt.presented("playlist-drop").is_none());
+    assert!(rt.presented("playlist-added").is_none());
+    // The local playlist snapshot and its acknowledgement may arrive in separate frames.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        ensure!(Instant::now() < deadline, "missing append acknowledgement");
+        let Ok(event) = events.try_recv() else {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        let confirmed = matches!(&event, Event::PlaylistAppended(id) if *id == target);
+        rt.update(|s, tx| s.events(vec![event], tx));
+        draw(&mut rt);
+        if confirmed {
+            break;
+        }
+    }
+    assert!(!rt.state.m.pending_changes.is_empty());
+    let (rect, alpha) = rt.presented("playlist-added").unwrap();
+    assert_eq!(rect, rt.presented("playlist-1").unwrap().0);
+    assert!(alpha > 0., "missing confirmation");
+    rt.frame(0.10);
+    let mid = rt.presented("playlist-added").unwrap().1;
+    assert!(mid > 0. && mid < alpha, "confirmation {alpha} -> {mid}");
+    rt.frame(0.20);
+    assert!(rt.presented("playlist-added").is_none());
     drop(rt);
     let db = Library::open(profile.dir.path(), None)?;
     let pending = db.pending()?;
@@ -510,5 +535,42 @@ fn dragging_duplicate_occurrences_across_pages_survives_restart() -> Result<()> 
         assert!(saved.previous());
         assert_eq!(saved.current.as_ref().unwrap().key, keys[97]);
     }
+    Ok(())
+}
+
+#[test]
+fn divider_sizes_survive_restart() -> Result<()> {
+    let (profile, db) = Profile::new()?;
+    drop(db);
+    let (mut rt, _) = profile.launch()?;
+    panels::drag(&mut rt, "resize-sidebar", 24.);
+    panels::drag(&mut rt, "resize-queue", -30.);
+    drop(rt);
+    let (rt, _) = profile.launch()?;
+    assert_eq!(rt.state.layout.get().nav, NAV + 24.);
+    assert_eq!(rt.state.layout.get().queue, QUEUE + 30.);
+    Ok(())
+}
+
+#[test]
+fn cancelling_a_resize_keeps_the_saved_width_when_zoom_changes() -> Result<()> {
+    let (profile, db) = Profile::new()?;
+    drop(db);
+    let (mut rt, _) = profile.launch()?;
+    let (x, y) = rt.find("resize-sidebar").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 25., y);
+    draw(&mut rt);
+    assert_eq!(rt.state.layout.get().nav, NAV + 25.);
+    // Zoom saves all preferences while the divider is still captured.
+    key(&mut rt, Key::Command('='), false, true);
+    key(&mut rt, Key::Escape, false, false);
+    rt.pointer_up(x + 25., y);
+    draw(&mut rt);
+    assert_eq!(rt.state.layout.get().nav, NAV);
+    drop(rt);
+    let (rt, _) = profile.launch()?;
+    assert_eq!(rt.state.m.prefs.zoom_steps, 1);
+    assert_eq!(rt.state.layout.get().nav, NAV);
     Ok(())
 }

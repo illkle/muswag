@@ -32,6 +32,7 @@ impl Music {
         let left = (x as f32).clamp(4., width - WIDTH - 4.);
         let mut menu = surface(col())
             .key("context-menu")
+            .transition(rune::Transition::none())
             .w(WIDTH)
             .max_h(HEIGHT)
             .padding(6.)

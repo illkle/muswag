@@ -262,14 +262,23 @@ impl Music {
             .child(el().absolute(0., 0.).w_full().h(44.).window_drag())
     }
 
-    pub fn panel(&self, d: Dialog, width: f32, height: f32) -> El {
+    pub(super) fn with_panel(
+        &self,
+        app: El,
+        d: Dialog,
+        width: f32,
+        height: f32,
+        reduced: bool,
+    ) -> El {
         use Dialog::*;
         let m = &self.m;
         let (title, submit) = match d {
-            TrackMenu(x, y) | SidebarMenu(x, y) => return self.menu(x, y, width, height),
-            AlbumMenu => return self.album_menu(),
-            Login if m.url.is_empty() => return self.welcome(width, height, false),
-            Setup => return self.welcome(width, height, true),
+            TrackMenu(x, y) | SidebarMenu(x, y) => {
+                return app.child(self.menu(x, y, width, height));
+            }
+            AlbumMenu => return app.child(self.album_menu(reduced)),
+            Login if m.url.is_empty() => return app.child(self.welcome(width, height, false)),
+            Setup => return app.child(self.welcome(width, height, true)),
             Login => ("Update login", "Log in"),
             Create => ("New playlist", "Create"),
             Edit => ("Playlist details", "Save"),
@@ -283,7 +292,10 @@ impl Music {
             .scroll(ScrollSpec::default())
             .padding(24.)
             .gap(22.)
-            .modal_tx(true, |s: &mut Self, tx| s.act(A::Cancel, tx))
+            .modal_tx(true, |s: &mut Self, tx| {
+                s.act(A::Cancel, tx);
+                motion::animate(tx);
+            })
             .child(weight(title, 20., INK, 650.).pr(22.));
         panel = match d {
             Login | Create | Edit => panel.child(self.fields(d)),
@@ -354,6 +366,16 @@ impl Music {
             .w_full()
             .h_full()
             .fill(Color::srgb(0).alpha(if theme::light() { 0.25 } else { 0.61 }));
-        overlay.center().child(panel)
+        // Siblings exit independently. A disappearing scrim would otherwise
+        // take the dialog with it before its scale transition finishes.
+        let layer = col()
+            .key(format!("dialog-{d:?}"))
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .center()
+            .child(panel);
+        app.child(motion::Surface::Scrim.apply(overlay, reduced))
+            .child(motion::Surface::Dialog.apply(layer, reduced))
     }
 }
