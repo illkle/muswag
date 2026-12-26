@@ -16,8 +16,14 @@ impl<I> Model<I> {
                 A::Open(self.library_view(kind, false)),
             )
         };
+        let home = self.view == View::Home;
         [
-            (House, "Home", self.view == View::Home, A::Open(View::Home)),
+            (
+                if home { HouseFill } else { House },
+                "Home",
+                home,
+                A::Open(View::Home),
+            ),
             link(Media::Album, VinylRecord, VinylRecordFill, "Albums"),
             link(
                 Media::Artist,

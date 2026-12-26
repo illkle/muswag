@@ -124,7 +124,7 @@ impl Item {
             .collect::<Vec<_>>()
             .join(" • ")
     }
-    pub fn initial(&self) -> String {
+    pub fn initial(&self) -> Option<String> {
         let name = if self.album.is_empty() {
             &self.title
         } else {
@@ -132,8 +132,6 @@ impl Item {
         };
         name.chars()
             .find(|c| c.is_alphanumeric())
-            .unwrap_or('♪')
-            .to_uppercase()
-            .collect()
+            .map(|c| c.to_uppercase().collect())
     }
 }

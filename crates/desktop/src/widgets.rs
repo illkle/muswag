@@ -18,18 +18,16 @@ impl Music {
     }
 
     pub(super) fn icon_at(&self, i: Icon, c: u32, size: f32) -> El {
-        // Use the two strokes of the outline caret in all navigation controls.
-        let (glyph, turn) = match i {
-            CaretLeftFill => (CaretDown, std::f32::consts::FRAC_PI_2),
-            CaretRightFill => (CaretDown, -std::f32::consts::FRAC_PI_2),
-            _ => (i, 0.),
-        };
         el().size(size, size)
-            .pixels_fit(
-                &self.icons.get(glyph, theme::color(c)),
-                rune::SurfaceFit::Fill,
-            )
-            .rotate(turn)
+            .pixels_fit(&self.icons.get(i, theme::color(c)), rune::SurfaceFit::Fill)
+    }
+
+    fn cover_initial(&self, it: &Item, size: f32, color: u32) -> El {
+        let size = (size * 0.4).clamp(14., 64.);
+        match it.initial() {
+            Some(initial) => weight(initial, size, color, 550.),
+            None => self.icon_at(MusicNotes, color, size),
+        }
     }
 
     pub(super) fn art(&self, it: &Item, n: f32) -> El {
@@ -44,12 +42,9 @@ impl Music {
         } else if it.portrait {
             // Keep the avatar distinct from the selected artist's background,
             // including while a portrait is loading.
-            d.fill(rgb(PANEL)).border(1., rgb(TRACK)).child(weight(
-                it.initial(),
-                (n * 0.4).clamp(14., 64.),
-                NAV_INK,
-                550.,
-            ))
+            d.fill(rgb(PANEL))
+                .border(1., rgb(TRACK))
+                .child(self.cover_initial(it, n, NAV_INK))
         } else if !self.m.cover_id(it).is_empty() && !self.m.cover_failed(it) {
             d
         } else if n >= 100. && !it.portrait {
@@ -74,7 +69,7 @@ impl Music {
                 ))
                 .child(label(&it.artist, (n * 0.067).max(12.), DIM))
         } else {
-            d.child(weight(it.initial(), (n * 0.4).clamp(14., 64.), DIM, 550.))
+            d.child(self.cover_initial(it, n, DIM))
         }
     }
 

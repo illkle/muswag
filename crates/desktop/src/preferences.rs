@@ -223,7 +223,7 @@ impl Music {
                     .disabled(scale <= -3)
                     .size(34., 30.)
                     .center()
-                    .child(label("−", 18., INK)),
+                    .child(self.icon(Minus, INK)),
             )
             .child(
                 click("zoom-reset", A::Zoom(0))
@@ -243,7 +243,7 @@ impl Music {
                     .disabled(scale >= 5)
                     .size(34., 30.)
                     .center()
-                    .child(label("+", 18., INK)),
+                    .child(self.icon(Plus, INK)),
             );
         body.child(setting("Theme", "", modes))
             .child(divider())
