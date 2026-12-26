@@ -12,8 +12,26 @@ const LIMIT: usize = 20;
 const MAX_WORDS: usize = 32;
 const MAX_BYTES: usize = 512;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchLimit {
+    Words(usize),
+    Bytes(usize),
+}
+fn exceeded(q: &str) -> Option<SearchLimit> {
+    if q.len() > MAX_BYTES {
+        Some(SearchLimit::Bytes(MAX_BYTES))
+    } else if q.split_whitespace().count() > MAX_WORDS {
+        Some(SearchLimit::Words(MAX_WORDS))
+    } else {
+        None
+    }
+}
+/// Explain an empty result using the same normalized text as the index.
+pub fn search_limit(query: &str) -> Option<SearchLimit> {
+    exceeded(&text::phrase(query))
+}
 fn valid_query(q: &str) -> bool {
-    !q.is_empty() && q.len() <= MAX_BYTES && q.split_whitespace().count() <= MAX_WORDS
+    !q.is_empty() && exceeded(q).is_none()
 }
 
 impl Library {

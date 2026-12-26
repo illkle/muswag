@@ -183,18 +183,23 @@ pub(super) fn right(t: impl Into<String>, w: f32) -> El {
 }
 pub(super) fn row_title(name: &str, playing: bool) -> El {
     weight(name, 14., INK, if playing { 620. } else { 460. })
+        .truncate_middle()
+        .help_when_truncated(name)
 }
 pub(super) fn row_metadata(playing: bool) -> u32 {
     if playing { theme::ROW_TEXT } else { DIM }
 }
 pub(super) fn row_time(time: &str, playing: bool) -> El {
     line()
-        .w(48.)
+        .w(TIME_WIDTH)
         .justify_end()
-        .child(figure(time, row_metadata(playing)))
+        .child(figure(time, row_metadata(playing)).help_when_truncated(time))
 }
 pub(super) fn link(name: &str, id: &str, artist: bool, size: f32, color: u32) -> El {
-    let entry = label(name, size, color).min_w(0.).shrink();
+    let entry = label(name, size, color)
+        .min_w(0.)
+        .shrink()
+        .help_when_truncated(name);
     if id.is_empty() {
         return entry;
     }
@@ -227,30 +232,11 @@ pub(super) fn link(name: &str, id: &str, artist: bool, size: f32, color: u32) ->
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut Music, tx: &mut Tx| s.act(A::Open(target.clone()), tx))
 }
-pub(super) fn credits(it: &Item, size: f32) -> El {
-    row_credits(it, size, DIM)
-}
-pub(super) fn row_credits(it: &Item, size: f32, color: u32) -> El {
-    let mut row = line().min_w(0.);
-    if it.credits.is_empty() {
-        return row.child(
-            link(&it.artist, &it.artist_id, true, size, color)
-                .key(format!("artist-0-{}", it.artist_id)),
-        );
-    }
-    for (i, (id, name)) in it.credits.iter().enumerate() {
-        if i != 0 {
-            row = row.child(label(", ", size, color).key(format!("comma-{i}")))
-        }
-        row = row.child(link(name, id, true, size, color).key(format!("artist-{i}-{id}")))
-    }
-    row
-}
-pub(super) fn track_info(it: &Item, active: bool) -> El {
+pub(super) fn track_info(it: &Item, active: bool, source: Credits) -> El {
     col()
         .min_w(0.)
         .child(row_title(&it.title, active))
-        .child(row_credits(it, 13., row_metadata(active)))
+        .child(row_credits(it, 13., row_metadata(active), source))
 }
 pub(super) fn primary(node: El) -> El {
     node.fill(rgb(PRIMARY))

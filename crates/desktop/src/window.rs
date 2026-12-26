@@ -136,7 +136,13 @@ impl Music {
             return scaled(self.settings(cx, section, width, h, l.nav));
         }
         let resized = self.layout.replace(l).main != l.main;
-        let mut library = col().key("library").w(l.main).scroll_bar_hover("viewport");
+        let mut library = col()
+            .key("library")
+            // Isolate Rune's cached paint spans when the sidebar and
+            // the library virtualize rows in separate scroll viewports.
+            .cache()
+            .w(l.main)
+            .scroll_bar_hover("viewport");
         if resized || m.view.tile_grid() {
             library = library.instant_changes();
         }
@@ -248,6 +254,10 @@ impl Music {
         };
         scaled(if let Some(dialog) = m.dialog {
             self.with_panel(app, dialog, width, h, cx.is_reduced_motion())
+        } else if let Some(source) = self.credit_menu
+            && let Some(menu) = source.menu(self)
+        {
+            app.child(menu)
         } else {
             app
         })

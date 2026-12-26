@@ -322,12 +322,18 @@ impl Music {
             });
         }
         if search.hits.is_empty() {
+            use muswag_library::SearchLimit;
+            let message = match search.limit {
+                Some(SearchLimit::Bytes(n)) => format!("Search is limited to {n} bytes"),
+                Some(SearchLimit::Words(n)) => format!("Search is limited to {n} words"),
+                None => "No results".into(),
+            };
             list = line()
                 .h(ROW)
                 .px(12.)
                 .gap(10.)
                 .child(self.icon(MagnifyingGlass, DIM))
-                .child(label("No results", 14., DIM).key("no-results"));
+                .child(panel::prose(message, 14., DIM).shrink().key("no-results"));
         }
         surface(col())
             .key("results")

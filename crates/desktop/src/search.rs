@@ -8,6 +8,7 @@ pub struct Search {
     pub hits: Vec<(Item, View)>,
     pub cursor: Option<usize>,
     displayed_query: Option<String>,
+    pub limit: Option<muswag_library::SearchLimit>,
 }
 impl Search {
     pub fn visible(&self) -> bool {
@@ -23,6 +24,11 @@ impl Search {
         if query != self.text || query.is_empty() {
             return;
         }
+        self.limit = if hits.is_empty() {
+            muswag_library::search_limit(&query)
+        } else {
+            None
+        };
         self.displayed_query = Some(query);
         self.cursor = None;
         self.hits = hits
@@ -54,7 +60,7 @@ impl Search {
                         ("Artist", View::Artist { id, name })
                     }
                     Kind::Playlist => {
-                        item.artist = format!("{count} songs");
+                        item.artist = crate::item::song_count(count);
                         ("Playlist", View::Playlist { id, name })
                     }
                 };

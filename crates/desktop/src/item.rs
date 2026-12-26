@@ -24,6 +24,10 @@ pub struct Item {
     pub track: Option<usize>,
     pub seconds: f64,
 }
+pub(crate) fn song_count(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "song" } else { "songs" })
+}
+
 pub fn time(seconds: f64) -> String {
     if !seconds.is_finite() {
         return "-".into();
@@ -39,7 +43,11 @@ impl From<Record> for Item {
     fn from(r: Record) -> Self {
         Self {
             id: r.id,
-            title: r.title,
+            title: if r.title.trim().is_empty() {
+                "Untitled".into()
+            } else {
+                r.title
+            },
             artist: r.artist,
             album: r.album,
             album_id: r.album_id,
@@ -48,7 +56,7 @@ impl From<Record> for Item {
                 .credits
                 .into_iter()
                 .zip(r.credit_names)
-                .filter(|(_, name)| !name.is_empty())
+                .filter(|(_, name)| !name.trim().is_empty())
                 .collect(),
             cover: r.cover,
             time: if r.duration > 0. {
@@ -134,4 +142,16 @@ impl Item {
             .find(|c| c.is_alphanumeric())
             .map(|c| c.to_uppercase().collect())
     }
+}
+
+#[test]
+fn display_missing_title_and_song_counts() {
+    let item = Item::from(Record {
+        title: "  \n".into(),
+        ..Record::default()
+    });
+    assert_eq!(item.title, "Untitled");
+    assert_eq!(song_count(0), "0 songs");
+    assert_eq!(song_count(1), "1 song");
+    assert_eq!(song_count(2), "2 songs");
 }

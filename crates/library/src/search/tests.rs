@@ -709,3 +709,17 @@ fn only_cold_builds_need_a_helper_and_failure_falls_back() -> Result<()> {
     assert!(!root.path().join("missing.db").exists());
     Ok(())
 }
+
+#[test]
+fn query_limits_use_normalized_words_and_bytes() {
+    assert_eq!(search_limit(&"song   ".repeat(32)), None);
+    assert_eq!(
+        search_limit(&"song ".repeat(33)),
+        Some(SearchLimit::Words(32))
+    );
+    assert_eq!(search_limit(&"я".repeat(256)), None);
+    assert_eq!(
+        search_limit(&"я".repeat(257)),
+        Some(SearchLimit::Bytes(512))
+    );
+}

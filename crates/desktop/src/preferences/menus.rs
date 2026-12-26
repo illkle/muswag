@@ -109,7 +109,11 @@ impl Music {
         } else {
             line()
                 .gap(6.)
-                .child(self.form_input(field, "0", false).w(79.).h(34.))
+                .child(
+                    self.form_input(field, "0", false)
+                        .w(if field == 0 { 79. } else { 116. })
+                        .h(34.),
+                )
                 .child(
                     self.menu_trigger(menu, &format!("{name}, custom minutes"))
                         .w(61.)

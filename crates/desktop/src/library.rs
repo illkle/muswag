@@ -64,6 +64,9 @@ impl Music {
 
     pub(super) fn empty_library(&self) -> El {
         let m = &self.m;
+        if !m.error.is_empty() && self.shows_form_feedback() {
+            return el().grow(1.);
+        }
         if m.loading || !m.error.is_empty() || !m.progress.is_empty() || !m.online {
             let (icon, color) = if m.error.is_empty() {
                 (ArrowsClockwise, DIM)
@@ -255,7 +258,7 @@ impl Music {
         }
         headers = headers
             .child(el().w(28.))
-            .child(right("Time", 48.).key("time-column"));
+            .child(right("Time", TIME_WIDTH).key("time-column"));
         if l.show_plays() {
             headers = headers.child(right("Plays", 44.).key("plays-column"));
         }
@@ -278,12 +281,17 @@ impl Music {
             .hover_fill(rgb(HOVER))
     }
 
-    fn media_info(&self, it: &Item, size: f32, playing: bool) -> El {
+    fn media_info(&self, it: &Item, size: f32, playing: bool, source: Credits) -> El {
         line()
             .gap(12.)
             .min_w(0.)
             .child(self.art(it, size).key("track-art"))
-            .child(track_info(it, playing).key("track-info").grow(1.).shrink())
+            .child(
+                track_info(it, playing, source)
+                    .key("track-info")
+                    .grow(1.)
+                    .shrink(),
+            )
     }
 
     pub(super) fn track(&self, i: usize, l: Layout, use_shader: bool) -> El {
@@ -368,7 +376,7 @@ impl Music {
         });
         if detail {
             let title = if self.m.show_credits && l.album == 0. && !it.hide_credit {
-                track_info(it, playing)
+                track_info(it, playing, Credits::Row(i))
             } else {
                 row_title(&it.title, playing)
             };
@@ -377,12 +385,16 @@ impl Music {
                 let credits = if it.hide_credit {
                     el().key("empty-credits")
                 } else {
-                    row_credits(it, 14., row_metadata(playing)).key("track-credits")
+                    row_credits(it, 14., row_metadata(playing), Credits::Row(i))
+                        .key("track-credits")
                 };
                 song = song.child(credits.w(l.album));
             }
         } else {
-            song = song.child(self.media_info(it, 40., playing).w(40. + 12. + l.title));
+            song = song.child(
+                self.media_info(it, 40., playing, Credits::Row(i))
+                    .w(40. + 12. + l.title),
+            );
             if l.album > 0. {
                 let album = link(&it.album, &it.album_id, false, 14., row_metadata(playing));
                 song = song.child(line().key("track-album").w(l.album).child(album));
@@ -409,12 +421,10 @@ impl Music {
             .child(row_time(&it.time, playing).key("track-time"));
         if l.show_plays() {
             song = song.child(
-                right(
-                    self.m
-                        .plays(Media::Song, &it.id)
-                        .map_or_else(|| "–".into(), |n| n.to_string()),
-                    44.,
-                )
+                match self.m.plays(Media::Song, &it.id) {
+                    Some(n) => right(compact_plays(n), 44.).help(play_label(n)),
+                    None => right("–", 44.),
+                }
                 .key("play-count"),
             );
         }
@@ -436,9 +446,47 @@ impl Music {
     }
 }
 
+// Keep counts through 9999 exact. Round down so a milestone is never shown early.
+fn compact_plays(n: i64) -> String {
+    if n < 10_000 {
+        return n.to_string();
+    }
+    let group = n.ilog(1000);
+    let unit = ["", "k", "m", "b", "t", "q", "qi"][group as usize];
+    format!("{}{unit}", n / 1000_i64.pow(group))
+}
+
 fn play_label(n: i64) -> String {
     format!("{n} {}", if n == 1 { "play" } else { "plays" })
 }
+
+fn compact_play_label(n: i64) -> String {
+    if n < 10_000 {
+        play_label(n)
+    } else {
+        format!("{} plays", compact_plays(n))
+    }
+}
+
+#[test]
+fn play_counts_fit_the_column_without_rounding_up() {
+    for (n, expected) in [
+        (0, "0"),
+        (9999, "9999"),
+        (10_000, "10k"),
+        (10_999, "10k"),
+        (200_000, "200k"),
+        (999_999, "999k"),
+        (1_000_000, "1m"),
+        (i64::MAX, "9qi"),
+    ] {
+        assert_eq!(compact_plays(n), expected);
+    }
+    assert_eq!(compact_play_label(1), "1 play");
+    assert_eq!(compact_play_label(1_000_100), "1m plays");
+    assert_eq!(play_label(1_000_100), "1000100 plays");
+}
+
 impl Music {
     pub(super) fn heart(&self, key: impl Into<String>, kind: Media, it: &Item) -> El {
         let on = self.m.starred(kind, &it.id);

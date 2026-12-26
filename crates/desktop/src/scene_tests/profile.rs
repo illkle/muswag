@@ -161,6 +161,54 @@ fn context_menu_creates_a_playlist_with_the_selected_tracks_in_display_order() -
 }
 
 #[test]
+fn scrolled_append_menu_skips_read_only_playlists() -> Result<()> {
+    use muswag_library::{Record, Snapshot};
+    let (profile, mut db) = Profile::new()?;
+    db.replace(&Snapshot {
+        songs: vec![Record {
+            id: "track".into(),
+            title: "Song".into(),
+            ..Default::default()
+        }],
+        playlists: (0..32)
+            .map(|i| Playlist {
+                id: format!("list-{i}"),
+                name: format!("Night {i:02}"),
+                readonly: i % 2 == 0,
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    })?;
+    db.prepare_search();
+    drop(db);
+    let (mut rt, events) = profile.launch()?;
+    wait(&mut rt, &events, |m| {
+        m.item(0).is_some() && m.entries.len() == 32
+    })?;
+    let (i, playlist) = rt
+        .state
+        .m
+        .entries
+        .iter()
+        .enumerate()
+        .rfind(|(_, p)| !p.readonly)
+        .unwrap();
+    let target = playlist.id.clone();
+    secondary(&mut rt, "row-0");
+    rt.update(|_, tx| tx.scroll_to_instant("add-list", 0., 10000.));
+    draw(&mut rt);
+    rt.click(&format!("append-{i}"));
+    wait(&mut rt, &events, |m| !m.pending_changes.is_empty())?;
+    let pending = &rt.state.m.pending_changes;
+    assert_eq!(pending.len(), 1);
+    let saved = pending[0].local.as_ref().unwrap();
+    assert_eq!(saved.id, target);
+    assert_eq!(saved.songs, ["track"]);
+    Ok(())
+}
+
+#[test]
 fn dropping_a_song_adds_it_only_to_the_highlighted_playlist() -> Result<()> {
     use muswag_library::{Record, Snapshot};
     let (profile, mut db) = Profile::new()?;

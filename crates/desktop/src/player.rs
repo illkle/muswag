@@ -244,7 +244,7 @@ impl Music {
             .shrink()
             .gap(1.)
             .child(weight(&it.title, title_size, INK, 570.).help(&it.title))
-            .child(credits(it, 13.));
+            .child(row_credits(it, 13., DIM, Credits::Player(it.key)));
         current = current
             .key("now-playing")
             .label(format!("{} by {}", it.title, it.artist))
@@ -313,7 +313,13 @@ impl Music {
 
     fn timeline(&self, reduced: bool) -> El {
         let m = &self.m;
-        let time_width = if m.duration >= 3600. { 54. } else { 34. };
+        let time_width = if m.duration >= 36_000. {
+            TIME_WIDTH
+        } else if m.duration >= 3600. {
+            54.
+        } else {
+            34.
+        };
         let stamp = |t| {
             if m.now.is_some() {
                 time(t)

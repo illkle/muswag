@@ -374,7 +374,7 @@ impl Music {
             "Set the limit to 0 to clear and disable caching.",
             line()
                 .gap(9.)
-                .child(self.form_input(AUDIO_LIMIT, "0", false).w(103.))
+                .child(self.form_input(AUDIO_LIMIT, "0", false).w(116.))
                 .child(label("MB", 13., theme::DESCRIPTION).w(34.)),
         );
         self.engine_panel(
@@ -424,7 +424,7 @@ impl Music {
             row()
                 .gap(32.)
                 .child(description.grow(1.))
-                .child(pages.w(302.))
+                .child(pages.w(334.))
         };
         body.child(divider())
             .child(setting("Cover cache", covers, clear))
@@ -458,12 +458,20 @@ impl Music {
             .grow(1.)
             .min_w(0.)
             .gap(3.)
-            .child(weight(&m.server, 16., INK, 550.))
-            .child(label(
-                format!("Signed in as {}", m.username),
-                13.5,
-                theme::DESCRIPTION,
-            ));
+            .child(
+                weight(&m.server, 16., INK, 550.)
+                    .truncate_middle()
+                    .help_when_truncated(&m.server),
+            )
+            .child(
+                label(
+                    format!("Signed in as {}", m.username),
+                    13.5,
+                    theme::DESCRIPTION,
+                )
+                .truncate_middle()
+                .help_when_truncated(&m.username),
+            );
         let account = line().gap(14.);
         let account = if compact {
             account.child(info.child(status))
@@ -610,9 +618,12 @@ impl Music {
                 ));
             }
             for (i, issue) in outbox.issues.iter().enumerate() {
-                let mut actions = line()
-                    .gap(6.)
-                    .child(label(&issue.title, 13., INK).grow(1.).shrink());
+                let mut actions = line().gap(6.).child(
+                    prose(&issue.title, 13., INK)
+                        .wrap_anywhere()
+                        .grow(1.)
+                        .min_w(0.),
+                );
                 if issue.retryable {
                     actions = actions.child(button(
                         format!("retry-favorite-{i}"),
@@ -651,11 +662,11 @@ impl Music {
                 let Some(p) = change.local.as_ref().or(change.base.as_ref()) else {
                     continue;
                 };
-                let mut copy = col()
-                    .gap(3.)
-                    .min_w(0.)
-                    .grow(1.)
-                    .child(weight(&p.name, 14., INK, 540.).help(&p.name));
+                let mut copy = col().gap(3.).min_w(0.).grow(1.).child(
+                    weight(&p.name, 14., INK, 540.)
+                        .wrap_anywhere()
+                        .help(&p.name),
+                );
                 if let Some(issue) = m.playlist_issues.get(change.id()) {
                     copy = copy.child(prose(issue, 13., DIM));
                 }

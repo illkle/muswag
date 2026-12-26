@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod commands;
 mod context_menu;
+mod credits;
 mod drag;
 mod input;
 mod library;
@@ -22,6 +23,7 @@ mod updates;
 mod widgets;
 mod window;
 
+use credits::{Credits, row_credits};
 use drag::{DropTarget, Source};
 use muswag::{Action as A, Icon::*, *};
 use rune::{
@@ -62,6 +64,7 @@ struct Music {
     pending_badge: sidebar::PendingBadge,
     playlist_feedback: HashMap<String, f64>,
     settings_menu: Option<preferences::Menu>,
+    credit_menu: Option<Credits>,
     custom_intervals: [bool; AUDIO_LIMIT],
     search: TextEdit,
     seeking: Option<(u64, f64)>,
@@ -113,6 +116,7 @@ impl Music {
             pending_badge: Default::default(),
             playlist_feedback: HashMap::new(),
             settings_menu: None,
+            credit_menu: None,
             custom_intervals: [false; AUDIO_LIMIT],
             search: TextEdit::new(""),
             seeking: None,

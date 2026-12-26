@@ -173,18 +173,28 @@ impl Music {
                         .help(&it.artist)
                         .h(if small { 19. } else { 21. })
                 } else {
-                    row_credits(it, if small { 15. } else { 18. }, theme::ROW_TEXT)
+                    row_credits(
+                        it,
+                        if small { 15. } else { 18. },
+                        theme::ROW_TEXT,
+                        Credits::Detail,
+                    )
                 });
         }
         if !m.metadata.is_empty() {
             let album = matches!(m.view, View::Album { .. });
-            let full = if album && let Some(n) = m.plays(Media::Album, &it.id).filter(|n| *n > 0) {
+            let plays = if album {
+                m.plays(Media::Album, &it.id).filter(|n| *n > 0)
+            } else {
+                None
+            };
+            let full = if let Some(n) = plays {
                 &format!("{} • {}", m.metadata, play_label(n))
             } else {
                 &m.metadata
             };
-            let metadata = if !small {
-                full
+            let metadata = if !small && let Some(n) = plays {
+                &format!("{} • {}", m.metadata, compact_play_label(n))
             } else if l.main < 480. && album {
                 compact_release(&m.metadata, 3)
             } else {

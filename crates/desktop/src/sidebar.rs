@@ -100,12 +100,62 @@ impl Music {
             } else {
                 icon
             })
-            .child(weight(name, 14., c, if on { 610. } else { 450. }).shrink());
+            .child(
+                weight(name, 14., c, if on { 610. } else { 450. })
+                    .truncate_middle()
+                    .help_when_truncated(name)
+                    .shrink(),
+            );
         if on {
             link.fill(rgb(SELECT)).hover_fill(rgb(SELECT))
         } else {
             link
         }
+    }
+
+    fn playlist_link(&self, i: usize, reduced: bool) -> El {
+        let m = &self.m;
+        let p = &m.entries[i];
+        let (id, name) = (&p.id, &p.name);
+        let on = matches!(&m.view,View::Playlist{id:k,..} if k==id);
+        let mut link = self.sidebar_link(
+            format!("playlist-{i}"),
+            if on { PlaylistFill } else { Playlist },
+            name,
+            on,
+            A::Open(View::Playlist {
+                id: id.clone(),
+                name: name.clone(),
+            }),
+        );
+        if !p.readonly {
+            link = link.data(DropTarget::Playlist(id.clone()));
+            if self.playlist_feedback.contains_key(id) {
+                link = link.child(
+                    el().key("playlist-added")
+                        .absolute(0., 0.)
+                        .w_full()
+                        .h_full()
+                        .radius(9.)
+                        .fill(rgb(INK).alpha(0.12))
+                        .border(1.5, rgb(INK).alpha(0.85))
+                        .transition(rune::Transition::opacity())
+                        .transition_motion(rune::Anim::INSTANT, motion::confirmation(reduced))
+                        .animated_changes(),
+                );
+            }
+            if self.dragging.as_ref().and_then(|d| d.playlist.as_ref()) == Some(id) {
+                link = link.fill(rgb(SELECT)).hover_fill(rgb(SELECT)).child(
+                    el().key("playlist-drop")
+                        .absolute(0., 0.)
+                        .w_full()
+                        .h_full()
+                        .radius(9.)
+                        .border(1.5, rgb(INK).alpha(0.85)),
+                );
+            }
+        }
+        self.draggable(link, Source::Playlist(id.clone()))
     }
 
     pub(super) fn sidebar(&self, width: f32, reduced: bool) -> El {
@@ -157,62 +207,41 @@ impl Music {
             .key("playlists")
             .grow(1.)
             .min_h(0.)
-            .scroll(ScrollSpec::default())
-            .gap(2.);
-        for (i, p) in m.entries.iter().enumerate() {
-            let (id, name) = (&p.id, &p.name);
-            let on = matches!(&m.view,View::Playlist{id:k,..} if k==id);
-            let mut link = self.sidebar_link(
-                format!("playlist-{i}"),
-                if on { PlaylistFill } else { Playlist },
-                name,
-                on,
-                A::Open(View::Playlist {
-                    id: id.clone(),
-                    name: name.clone(),
-                }),
+            .scroll(ScrollSpec::default());
+        if !m.entries.is_empty() {
+            playlists = playlists.child(
+                col()
+                    .key("playlist-items")
+                    .gap(2.)
+                    .growth(GrowthSpec::default())
+                    .virtual_rows(
+                        m.entries.len(),
+                        34.,
+                        |_: &Self, i| format!("playlist-{i}").into(),
+                        move |s, i| s.playlist_link(i, reduced),
+                    ),
             );
-            if !p.readonly {
-                link = link.data(DropTarget::Playlist(id.clone()));
-                if self.playlist_feedback.contains_key(id) {
-                    link = link.child(
-                        el().key("playlist-added")
-                            .absolute(0., 0.)
-                            .w_full()
-                            .h_full()
-                            .radius(9.)
-                            .fill(rgb(INK).alpha(0.12))
-                            .border(1.5, rgb(INK).alpha(0.85))
-                            .transition(rune::Transition::opacity())
-                            .transition_motion(rune::Anim::INSTANT, motion::confirmation(reduced))
-                            .animated_changes(),
-                    );
-                }
-                if self.dragging.as_ref().and_then(|d| d.playlist.as_ref()) == Some(id) {
-                    link = link.fill(rgb(SELECT)).hover_fill(rgb(SELECT)).child(
-                        el().key("playlist-drop")
-                            .absolute(0., 0.)
-                            .w_full()
-                            .h_full()
-                            .radius(9.)
-                            .border(1.5, rgb(INK).alpha(0.85)),
-                    );
-                }
-            }
-            playlists = playlists.child(self.draggable(link, Source::Playlist(id.clone())));
         }
-        let mut server = col().grow(1.).min_w(0.).child(weight(
-            if m.server.is_empty() {
-                "Settings"
-            } else {
-                &m.server
-            },
-            14.,
-            INK,
-            560.,
-        ));
+        let mut server = col().grow(1.).min_w(0.).child(
+            weight(
+                if m.server.is_empty() {
+                    "Settings"
+                } else {
+                    &m.server
+                },
+                14.,
+                INK,
+                560.,
+            )
+            .truncate_middle()
+            .help_when_truncated(&m.server),
+        );
         if !m.username.is_empty() {
-            server = server.child(label(&m.username, 12., DIM));
+            server = server.child(
+                label(&m.username, 12., DIM)
+                    .truncate_middle()
+                    .help_when_truncated(&m.username),
+            );
         }
         let mut gear = el()
             .size(19., 19.)

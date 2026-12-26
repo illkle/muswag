@@ -307,16 +307,28 @@ impl Music {
             }
             item = item
                 .child(self.art(it, 40.).key(format!("queue-cover-{}", it.key)))
-                .child(track_info(it, section == 0).grow(1.).shrink());
+                .child(
+                    track_info(
+                        it,
+                        section == 0,
+                        if section == 0 {
+                            Credits::QueueNow(it.key)
+                        } else {
+                            Credits::Queue(j, it.key)
+                        },
+                    )
+                    .grow(1.)
+                    .shrink(),
+                );
             if section != 0 {
                 item = item.hover_group().data(DropTarget::Queued(it.key)).child(
                     line()
-                        .size(38., 32.)
+                        .size(if it.time.len() > 5 { TIME_WIDTH } else { 38. }, 32.)
                         .justify_end()
                         .child(figure(&it.time, DIM).group_opacity(1., 0.))
                         .child(
                             click(format!("remove-{j}"), A::RemoveQueued(vec![it.key]))
-                                .absolute(6., 0.)
+                                .pin(None, Some(0.), Some(0.), None)
                                 .size(32., 32.)
                                 .center()
                                 .group_opacity(0., 1.)

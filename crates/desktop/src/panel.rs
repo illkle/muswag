@@ -100,26 +100,38 @@ impl Music {
             .placeholder(hint, rgb(QUIET))
             .color(rgb(INK))
             .w_full()
-            .h(if multi {
-                84.
-            } else if self.m.settings.is_some() {
-                36.
-            } else {
-                42.
-            })
+            .on_edit_opt(move |s: &mut Self| s.fields.get_mut(i));
+        let border = rgb(if edit.focused { QUIET } else { TRACK });
+        if multi {
+            return col()
+                .key("description-scroll")
+                .h(84.)
+                .w_full()
+                .clip_rounded(9.)
+                .fill(rgb(theme::FIELD))
+                .border(1., border)
+                .scroll(ScrollSpec::default())
+                .child(
+                    field
+                        .min_h(84.)
+                        .px(11.)
+                        .py(8.)
+                        .wrap_anywhere()
+                        .return_inserts_newline(true)
+                        .on_submit(|s: &mut Self, tx| s.act(A::Submit, tx)),
+                )
+                .scroll_bar_styled(bar_style());
+        }
+        let field = field
+            .single_line()
+            .h(if self.m.settings.is_some() { 36. } else { 42. })
             .px(11.)
-            .py(if multi || self.m.settings.is_some() {
-                8.
-            } else {
-                11.
-            })
+            .py(if self.m.settings.is_some() { 8. } else { 11. })
             .radius(9.)
             .fill(rgb(theme::FIELD))
-            .border(1., rgb(if edit.focused { QUIET } else { TRACK }))
-            .on_edit_opt(move |s: &mut Self| s.fields.get_mut(i));
+            .border(1., border);
         if self.m.settings.is_some() {
             return field
-                .single_line()
                 .on_input_change(move |s: &mut Self, tx: &mut Tx| {
                     tx.instant();
                     if i < AUDIO_LIMIT {
@@ -138,12 +150,7 @@ impl Music {
                 })
                 .on_submit(|s: &mut Self, _| s.flush_setting());
         }
-        let field = field.on_submit(|s: &mut Self, tx| s.act(A::Submit, tx));
-        if multi {
-            field.return_inserts_newline(true)
-        } else {
-            field.single_line()
-        }
+        field.on_submit(|s: &mut Self, tx| s.act(A::Submit, tx))
     }
 
     fn fields(&self, d: Dialog) -> El {
@@ -194,12 +201,19 @@ impl Music {
         fields
     }
 
+    pub(super) fn shows_form_feedback(&self) -> bool {
+        matches!(
+            self.m.dialog,
+            Some(Dialog::Login | Dialog::Setup | Dialog::Create | Dialog::Edit | Dialog::Delete)
+        )
+    }
+
     fn feedback(&self, mut body: El) -> El {
         if !self.m.progress.is_empty() {
             body = body.child(prose(&self.m.progress, 13., DIM))
         }
         if !self.m.error.is_empty() {
-            body = body.child(prose(&self.m.error, 13., theme::DANGER))
+            body = body.child(prose(&self.m.error, 13., theme::DANGER).key("form-error"))
         }
         body
     }
@@ -312,7 +326,7 @@ impl Music {
             }
             _ => unreachable!(),
         };
-        if d != ResetSettings {
+        if self.shows_form_feedback() {
             panel = self.feedback(panel);
         }
         panel = panel.child(

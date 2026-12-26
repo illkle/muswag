@@ -2,6 +2,7 @@
 mod interactions;
 mod panels;
 mod profile;
+mod stress;
 use super::*;
 use muswag_library::player::{BAND_COUNT, Update};
 use rune::{Env, Mods, Runtime};

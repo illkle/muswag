@@ -6,11 +6,18 @@ const SCROLL_SPACE: f32 = 12.;
 const TILE_GAP: f32 = 2.;
 
 impl Music {
-    fn album_card(&self, it: &Item, size: f32, star: String, year_only: bool) -> El {
+    fn album_card(
+        &self,
+        it: &Item,
+        size: f32,
+        star: String,
+        year_only: bool,
+        source: Credits,
+    ) -> El {
         let cover = size - 2. * CONTENT_INSET;
         let mut caption = line().min_w(0.).w_full();
         if !year_only {
-            caption = caption.child(credits(it, 13.).shrink());
+            caption = caption.child(row_credits(it, 13., DIM, source).shrink());
         }
         let has_artist = !year_only && !it.artist.is_empty();
         if !it.year.is_empty() && (!has_artist || cover >= 148.) {
@@ -62,7 +69,7 @@ impl Music {
             && it.credits.len() <= 1;
         let selected = self.m.selected.rows.contains(&i);
         let mut tile = self
-            .album_card(it, n, format!("tile-star-{i}"), year_only)
+            .album_card(it, n, format!("tile-star-{i}"), year_only, Credits::Row(i))
             .key(key)
             .role("option")
             .a11y_selected(selected);
@@ -80,18 +87,22 @@ impl Music {
     fn home_entry(&self, list: usize, j: usize, it: &Item, width: f32, step: f32) -> El {
         let star = format!("home-star-{list}-{j}");
         let entry = if list == 0 {
-            self.album_card(it, width, star, false)
+            self.album_card(it, width, star, false, Credits::Home(list, j))
         } else {
             let mut row = Self::media_row(step - 4.)
                 .w(width)
                 .px(CONTENT_INSET)
                 .label(&it.title)
                 .child(figure(format!("{:02}", j + 1), QUIET).w(20.))
-                .child(self.media_info(it, step - 18., false).grow(1.).shrink());
+                .child(
+                    self.media_info(it, step - 18., false, Credits::Home(list, j))
+                        .grow(1.)
+                        .shrink(),
+                );
             if width >= 340.
                 && let Some(n) = self.m.plays(Media::Album, &it.id)
             {
-                row = row.child(figure(play_label(n), DIM));
+                row = row.child(figure(compact_play_label(n), DIM).help(play_label(n)));
             }
             row.child(self.heart(star, Media::Album, it))
         };

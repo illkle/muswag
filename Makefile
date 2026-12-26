@@ -18,3 +18,8 @@ check:
 	$(CARGO) test --locked --workspace
 	$(SNAP_TEST)
 	$(CARGO) test --locked -p muswag-library --lib player::tests -- --ignored
+
+.PHONY: break-ui
+break-ui:
+	$(SNAP_TEST) scene_tests::stress::stress_gallery -- --ignored --exact
+	@echo "Open target/break-ui/index.html"

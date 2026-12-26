@@ -30,6 +30,7 @@ pub const CONTENT_INSET: f32 = 8.;
 // the play count to the mirrored edge of a one-digit track number.
 pub const PLAYS_INSET: f32 = 12.;
 pub const TILE_CAPTION: f32 = 56.;
+pub const TIME_WIDTH: f32 = 64.;
 pub const COLUMNS: f32 = 42.;
 pub const INDEX_WIDTH: f32 = 216.;
 pub const RELEASE: f32 = 152.;
@@ -73,7 +74,7 @@ impl Layout {
         let tile = list / cols as f32;
         // Two margins, number, heart and time, including their 12pt gaps.
         // On narrow layouts put the credits below the title and drop the album link.
-        let mut available = list - 16. - (32. + 28. + 48.) - 3. * 12.;
+        let mut available = list - 16. - (32. + 28. + TIME_WIDTH) - 3. * 12.;
         if list >= 500. {
             available -= 44. + 12. + PLAYS_INSET;
         }

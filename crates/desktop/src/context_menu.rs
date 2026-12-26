@@ -6,6 +6,7 @@ impl Music {
         {
             return;
         }
+        self.credit_menu = None;
         self.refresh_library();
         tx.instant();
         tx.blur();
@@ -25,6 +26,36 @@ impl Music {
             Dialog::TrackMenu(x, y)
         });
         self.target = source;
+    }
+    fn add_target(&self, key: String, title: &str, id: Option<String>) -> El {
+        let (name, icon) = if id.is_some() {
+            (format!("Add to {title}"), Playlist)
+        } else {
+            (title.to_owned(), Queue)
+        };
+        line()
+            .key(key)
+            .role("button")
+            .focusable(true)
+            .label(&name)
+            .cursor(Cursor::Pointer)
+            .h(34.)
+            .gap(10.)
+            .px(10.)
+            .radius(7.)
+            .hover_fill(rgb(SELECT))
+            .child(self.icon(icon, NAV_INK))
+            .child(
+                label(title, 14., INK)
+                    .truncate_middle()
+                    .help_when_truncated(title)
+                    .shrink(),
+            )
+            .on_press(move |s: &mut Self, tx: &mut Tx| {
+                tx.instant();
+                s.m.dialog = None;
+                s.add_to(&s.target.clone(), id.clone())
+            })
     }
     pub(super) fn menu(&self, x: i32, y: i32, width: f32, height: f32) -> El {
         const WIDTH: f32 = 262.;
@@ -72,31 +103,6 @@ impl Music {
                 menu.child(popovers::divider())
                     .child(item("new", "New playlist", Plus, A::Create));
         } else {
-            let add = |key: String, title: &str, id: Option<String>| {
-                let (name, icon) = if id.is_some() {
-                    (format!("Add to {title}"), Playlist)
-                } else {
-                    (title.to_owned(), Queue)
-                };
-                line()
-                    .key(key)
-                    .role("button")
-                    .focusable(true)
-                    .label(&name)
-                    .cursor(Cursor::Pointer)
-                    .h(34.)
-                    .gap(10.)
-                    .px(10.)
-                    .radius(7.)
-                    .hover_fill(rgb(SELECT))
-                    .child(self.icon(icon, NAV_INK))
-                    .child(label(title, 14., INK).shrink())
-                    .on_press(move |s: &mut Self, tx: &mut Tx| {
-                        tx.instant();
-                        s.m.dialog = None;
-                        s.add_to(&s.target.clone(), id.clone())
-                    })
-            };
             let new = match &self.target {
                 Source::Rows(_) => A::CreateSelected,
                 Source::Queued(k) => A::CreateQueued(self.queue_keys(*k)),
@@ -127,7 +133,7 @@ impl Music {
                 Source::Playlist(_) => unreachable!(),
             };
             menu = menu
-                .child(add("add-queue".into(), "Add to queue", None))
+                .child(self.add_target("add-queue".into(), "Add to queue", None))
                 .child(item(
                     "new-from-selection",
                     "New playlist from selection",
@@ -153,20 +159,35 @@ impl Music {
                 }
                 _ => (),
             }
-            let mut lists = col()
-                .key("add-list")
-                .max_h(180.)
-                .scroll(ScrollSpec::default());
-            for (i, p) in self
+            // Keep the original index in the action key while skipping read-only lists.
+            let writable: Rc<[_]> = self
                 .m
                 .entries
                 .iter()
                 .enumerate()
-                .filter(|(_, p)| !p.readonly)
-            {
-                lists = lists.child(add(format!("append-{i}"), &p.name, Some(p.id.clone())));
-            }
-            if self.m.entries.iter().any(|p| !p.readonly) {
+                .filter_map(|(i, p)| (!p.readonly).then_some(i))
+                .collect();
+            if !writable.is_empty() {
+                let indices = writable.clone();
+                let lists = col()
+                    .key("add-list")
+                    .h((34. * writable.len() as f32).min(180.))
+                    .scroll(ScrollSpec::default())
+                    .child(
+                        col()
+                            .key("add-items")
+                            .growth(GrowthSpec::default())
+                            .virtual_rows(
+                                writable.len(),
+                                34.,
+                                move |_: &Self, j| format!("append-{}", indices[j]).into(),
+                                move |s, j| {
+                                    let i = writable[j];
+                                    let p = &s.m.entries[i];
+                                    s.add_target(format!("append-{i}"), &p.name, Some(p.id.clone()))
+                                },
+                            ),
+                    );
                 menu = menu
                     .child(popovers::divider())
                     .child(weight("Add to playlist", 12., DIM, 520.).px(10.).py(5.))

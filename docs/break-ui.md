@@ -1,0 +1,38 @@
+# Desktop UI stress gallery
+
+Run `make break-ui` from the repository root and open [the gallery](../target/break-ui/index.html) locally. The first selector changes the screen. The second changes window size, theme or zoom. Choose a dataset at the bottom. Click the image to inspect pixels at actual size. The URL fragment keeps the selection on reload.
+
+The gallery uses CPU snapshots of `Music::view` in the headless Rune runtime. The controls switch images. Actions inside the captured window are inert. All data comes from [test fixtures](../crates/desktop/src/scene_tests/stress.rs). Search limit runs the real playlist search against a temporary profile before constructing the UI. No session, server, updater or player is started.
+
+- Demo data and Worst case cover every window preset. Empty, One and 1,284 rows use the default dark window. Sizes count catalog records. A playlist editor still needs a playlist when its song list is empty. Home and search keep their own limits.
+- Normal window size is 1180 × 760. The minimum is 900 × 600. There is no app maximum. The wide preset uses 2560 × 1080. The 320 px preset triggers Rune's app-level scale reduction. The 200% preset injects a test preference beyond the standard 70–150% range. The viewport can further constrain zoom.
+- Arabic metadata exercises bidirectional text in the English layout. There is no RTL layout switch. Snapshots omit GPU shaders, native OS menus, the file chooser, and animation timing. Use `make snap` for interaction tests.
+- The interaction tests cover catalog page boundaries at 100, 101 and 1,284 tracks, scrolling 1,284 playlists, editing a long description, and opening artist links with the mouse and keyboard. The gallery does not benchmark scrolling.
+- Choose **Artist credits** and **Worst case** for the menu on a track with 12 artists. In the app, hover over the count or focus it and press Return. Scroll through the list or use the arrow keys after opening it with Return. Escape closes the list. The menu also closes when its trigger scrolls out of view or playback replaces the track at that position.
+
+## Field inventory
+
+Paths below are relative to [desktop](../crates/desktop/src/) or, where marked `lib/`, to [library](../crates/library/src/). “None found” means no application-specific maximum in the form, API parser or [SQLite schema](../crates/library/src/schema.sql). Server-specific policies can differ.
+
+| Rendered values | Source | Type | Limit or display rule | Optional |
+| --- | --- | --- | --- | --- |
+| Track, album and artist names, links, heart hints and drag labels | lib/catalog.rs:113 → item.rs, widgets.rs, drag.rs:197 | String | None found. Record ID required. Title falls back to name. Blank titles display as Untitled. | Names can be blank |
+| Artist credits, guests, album link | lib/catalog.rs:75, item.rs, credits.rs | String, pairs of IDs and names | None found. Empty names filtered. For three or more artists, show one name and a count with a scrollable list. Names without an ID have no link. | Yes |
+| Cover, portrait, initial, playlist mosaic | covers.rs:75, item.rs:127, widgets.rs:34, library/detail.rs:12 | ID, RGBA, text | Decode up to 8192 per side and 96 MiB allocation limit. Long side 400 or 96. Mosaic uses four covers. | Yes |
+| Track position, number, length, unavailable and playing markers | library.rs:294, item.rs:27 | usize, f64 seconds, flags | 32 pt number slot, 64 pt time. Missing track uses position. Unknown duration uses a dash. | Track, length and flags |
+| Plays, ranking, favorites and date added | lib/catalog.rs, browsing.rs, item.rs:94, library/shelves.rs:80 | i64, usize, bool, local date | 44 pt plays. Counts above 9999 use whole thousands, millions and so on, rounded down, with exact count on hover. Date 62 or 108 pt. Month and day required for date display. | Yes |
+| Release date, genre, year, song count, total duration, play label | worker/pages.rs:182, item.rs:120, library/detail.rs:140 | String, usize, f64, i64 | Four characters for tile year. Month 1–12, day 1–31. No genre length limit found. | Missing fields omitted |
+| Grid, lists, album sections, artist index and home shelves | lib.rs:43, browsing.rs:132, library/shelves.rs, library/detail.rs | Vec, usize, enum | 100 per catalog page, up to 20 per home shelf. No overall limit found. Artist and album details contiguous. | Zero allowed |
+| Sort, filter, history, sidebar shortcuts, tile size | controls.rs, top_bar.rs, preferences.rs, layout.rs | enums, flags, usize | Sidebar 184–256 pt, default 208. Fixed English labels. Four tile widths, three optional favorites links. | Varies with view |
+| Playlist name, description, owner, public flag, read-only state, unavailable count, menu targets | lib/api.rs:61, dialogs.rs:149, worker/pages.rs:110 | String, bool, Vec | None found. Save requires trimmed name. Comment support depends on server. Virtualized sidebar and append lists keep both ends of a long name. Read-only lists excluded from append. | Owner, description and tracks |
+| Editor title, confirmation, visibility, submit action, validation | panel.rs:95, dialogs.rs | enum, fields, bool | 448 pt modal, 84 pt scrolling multiline input. No text cap found. | Depends on dialog |
+| Search text, result type, title, caption, playlist size, cursor | lib/search.rs:11, search.rs:21, top_bar.rs:294 | String, Kind, usize | Input uncapped. Normalized query ≤512 bytes and ≤32 words. Shows which limit was exceeded. 20 hits. | Empty query, no hits or no cursor |
+| Current song, queue sections and source, shuffle, selection, clear and remove actions | transport.rs:146, queue_panel.rs:119, player.rs:225 | Item, u64 keys, String, flags | Queue 248–352 pt, default 288. 100 per page, no source length limit found. | Yes |
+| Elapsed time, duration, volume, mute, seek, buffered spans, pause, recovery and waiting | player.rs:14, transport.rs | f64, f32, ranges, flags | Time 34, 54 or 64 pt. Normalized sliders. Zero duration disables seek. Wait delay 250 ms. | Yes |
+| Server, URL, username, secure login field | lib/api.rs:20, events.rs:285, panel.rs:149 | String | HTTP(S) host without credentials, query or fragment. Nonblank user and nonempty secret. Truncated server and user labels reveal full values on hover. No max found. | Empty before connection |
+| Connectivity, sync progress, last sync, errors, pending dot | preferences.rs:419, sidebar.rs:56, window.rs:165 | Option<bool>, String, u64, SystemTime | Timestamp zero means never. Minutes, hours, then days. Dot after 60 s. Toast three lines with help. Forms show errors inline. | Yes |
+| Pending playlist names, issues, counts, listen timestamps, retry and discard labels | lib/personal/outbox.rs:119, preferences.rs:577 | String, i64, usize, flags | Up to 50 favorite and 50 listen issues. No playlist limit found. Conflict titles wrap. | Yes |
+| Logout confirmation and pending totals | preferences.rs:520 | String, i64, usize, flags | None found. Actions depend on pending edits. | Yes |
+| Theme, zoom, version, update action and error | preferences.rs:200, updates.rs, window.rs:116 | enum, i8, String | Three themes. Zoom steps −3 through 5. No message length limit found. | Update status varies by build |
+| mpv version, source, error, selected path, installation instructions and copy state | preferences/engine.rs, lib/engine/install.rs | Result, String, enum, bool | Fixed manager commands. No path or error length limit found. | Yes |
+| Automatic sync, page refresh, cache MB, presets and validation | settings.rs:26, preferences/menus.rs:93, preferences.rs:355 | u64, u32, text | Sync 0 or 5–525600 minutes. Refresh and cache 0–4294967295 in 116 pt fields. | Stored defaults, invalid drafts allowed |

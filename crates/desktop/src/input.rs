@@ -57,6 +57,9 @@ impl Music {
             }
             self.m.update(event, make);
         }
+        if transport {
+            self.credit_menu = self.credit_menu.filter(|source| source.current(&self.m));
+        }
         if self.oldest_edit() != oldest_edit {
             self.update_pending_badge(tx);
         }
@@ -90,6 +93,7 @@ impl Music {
         self.m.begin_frame(drop);
     }
     pub(super) fn act(&mut self, a: A, tx: &mut Tx) {
+        self.credit_menu = None;
         tx.instant();
         self.refresh_library();
         let search = matches!(a, A::FocusSearch | A::ClearSearch);
@@ -168,6 +172,7 @@ impl Music {
     pub(super) fn showing_message(&self) -> bool {
         let m = &self.m;
         m.settings.is_none()
+            && !self.shows_form_feedback()
             && !m.error.is_empty()
             && (m.total > 0 || (m.view == View::Home && m.home.iter().any(|a| !a.is_empty())))
     }
@@ -182,6 +187,27 @@ impl Music {
             return true;
         }
         self.refresh_library();
+        if let Some(source) = self.credit_menu {
+            if e.key == Key::Escape {
+                self.credit_menu = None;
+                if tx.focus_within("credit-menu") {
+                    tx.focus(source.anchor(), true);
+                }
+                return true;
+            }
+            if tx.focus_within("credit-menu") && !cmd {
+                return false;
+            }
+        }
+        if !cmd
+            && (e.key == Key::Enter || matches!(&e.key, Key::Text(t) if t == " "))
+            && tx.focus_visible()
+            && tx
+                .focused()
+                .is_some_and(|key| key.starts_with("more-artists-"))
+        {
+            return false;
+        }
         if self.m.settings.is_some() {
             if e.key == Key::Escape {
                 if let Some(menu) = self.settings_menu.take() {

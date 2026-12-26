@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>muswag · Rune snapshots</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; background: #e6e6e8; color: #242426; font: 13px system-ui; display: grid; grid-template-rows: auto minmax(0,1fr) auto; height: 100dvh }
+header, footer, nav { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:6px; padding:10px }
+nav { background:#cccdd0; padding:4px; border-radius:20px; gap:0 }
+select, button { font:inherit; border:0; border-radius:16px; padding:6px 12px; color:inherit; background:white; cursor:pointer }
+button { background:transparent }
+button[aria-pressed=true] { background:white; box-shadow:0 1px 3px #0001 }
+main { overflow:auto; display:flex }
+img { margin:auto; max-width:100%; max-height:100%; object-fit:contain; cursor:zoom-in; flex:none }
+img.full { max-width:none; max-height:none; cursor:zoom-out }
+</style>
+<header>
+  <strong>muswag · Rune</strong>
+  <select id="scene" aria-label="Screen"></select>
+  <select id="size" aria-label="Window"></select>
+</header>
+<main><img id="frame" alt="" tabindex="0" role="button" title="Toggle actual size"></main>
+<footer><nav aria-label="Fixture"></nav></footer>
+<script>
+const scenes = SCENES_JSON, cases = CASES_JSON, sizes = SIZES_JSON;
+const scene = document.querySelector('#scene'), size = document.querySelector('#size');
+const frame = document.querySelector('#frame'), nav = document.querySelector('nav');
+scenes.forEach((s,i) => scene.add(new Option(s,i)));
+sizes.forEach((s,i) => size.add(new Option(s,i)));
+let data = 1;
+function selectCase(i) {
+    data = i;
+    if (i > 1) size.value = '0';
+    update();
+}
+cases.forEach((name,i) => {
+    const button = document.createElement('button');
+    button.textContent = name;
+    button.onclick = () => selectCase(i);
+    nav.append(button);
+});
+function update() {
+    if (+size.value && data > 1) data = 1;
+    [...nav.children].forEach((el,i) => el.setAttribute('aria-pressed', i === data));
+    const key = [scene.value, data, size.value].join('-');
+    frame.alt = [scenes[scene.value], cases[data], sizes[size.value]].join(' · ');
+    frame.src = key + '.png';
+    if (location.hash !== '#' + key) location.replace('#' + key);
+}
+function restore() {
+    const [page,fixture,layout] = location.hash.slice(1).split('-');
+    scene.value = scenes[page] ? page : 0;
+    size.value = sizes[layout] ? layout : 0;
+    data = cases[fixture] ? Number(fixture) : 1;
+    update();
+}
+scene.onchange = size.onchange = update;
+frame.onclick = () => frame.classList.toggle('full');
+frame.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); frame.click(); } };
+window.onhashchange = restore;
+restore();
+</script>
+</html>

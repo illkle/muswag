@@ -120,9 +120,8 @@ impl State {
                         .collect();
                     page.metadata = p.comment.clone();
                     let mut summary = format!(
-                        "{} {} • {}",
-                        page.total,
-                        if page.total == 1 { "song" } else { "songs" },
+                        "{} • {}",
+                        crate::item::song_count(page.total),
                         time(layout.seconds)
                     );
                     if p.readonly {
@@ -192,10 +191,8 @@ fn metadata(a: &Record, include_track_count: bool) -> String {
         display_release(&a.release),
         if !include_track_count {
             String::new()
-        } else if a.count == 1 {
-            "1 song".into()
         } else {
-            format!("{} songs", a.count)
+            crate::item::song_count(a.count)
         },
         if a.duration > 0. && a.duration.is_finite() {
             time(a.duration)
