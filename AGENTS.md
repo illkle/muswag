@@ -2,13 +2,19 @@
 
 ## Workspace
 
-Use stable Rust. Run `cargo run --locked -p muswag` locally. Keep Rune in `crates/desktop`. The library crate owns Subsonic, SQLite, queue ordering and mpv IPC. Keep network and database work off the Rune thread. The desktop has no browser bridge.
+Use stable Rust. Run `make run` from the repository root for `cargo run --locked -p muswag`. The Makefile puts rustup on PATH. If a shell cannot find Cargo for a direct command, run `. "$HOME/.cargo/env"` in that shell.
+
+Keep Rune in `crates/desktop`. The library crate owns Subsonic, SQLite, queue ordering and mpv IPC. Keep network and database work off the Rune thread. The desktop has no browser bridge.
 
 For an isolated run, set `MUSWAG_HOME` to a fresh directory. Set `MUSWAG_IMPORT_DB` only when testing first-launch credentials import. Never print tokens, signed stream URLs or passwords. A test profile with a real account can still modify that account's server playlists. Use disposable fixtures for write tests. Set `MUSWAG_AUDIO_DEVICE=null` for silent playback.
 
 The initial schema is `crates/library/src/schema.sql`. Add upgrades in the transaction in `profile.rs` for existing native profiles. Keep login import restricted to version zero. Preserve pending edits across catalog refreshes.
 
 ## Checks
+
+Run `make check` for the five checks below. For UI work, start with `make snap` or narrow it with `make snap FILTER=scene_tests`. Run the relevant test directly and let it build what it needs. Concurrent Cargo builds in the same target directory wait on each other.
+
+Keep each worktree's `target/` separate. Where the common worktree parent configures `sccache` in `.cargo/config.toml`, Cargo reuses dependency builds automatically. Leave incremental builds enabled. Check reuse with `sccache --show-stats` if needed.
 
 ```sh
 cargo fmt --all --check
@@ -20,7 +26,9 @@ cargo test --locked -p muswag-library --lib player::tests -- --ignored
 
 The last test requires mpv and uses null audio. The `snap` tests run on Rune’s headless runtime without a server. Debug builds can also replay the scripts in `crates/desktop/scenes` with `--realtime --script` and `--snap`. Use a disposable profile. See README.md for the native end-to-end checks with Rune’s stdin inspector.
 
-After changing Subsonic or sync behavior, check Navidrome, gonic and LMS separately. Use a disposable loopback fixture with artwork, a track longer than ten seconds, and a user who can manage playlists. Set `MUSWAG_TEST_URL`, `MUSWAG_TEST_USER` and `MUSWAG_TEST_PASSWORD` for that server. LMS takes an API key. The server test streams via mpv, creates a playlist, updates it and deletes it.
+After changing Subsonic or sync behavior, check Navidrome, gonic and LMS separately. With Docker, ffmpeg and mpv installed, use the disposable fixtures in README.md. Set `MUSWAG_TEST_SERVER` to `navidrome`, `gonic` or `lms` for the command below. These fixtures need no account credentials. The server test streams via mpv, creates a playlist, updates it and deletes it.
+
+For an existing disposable loopback fixture instead, unset `MUSWAG_TEST_SERVER` and set `MUSWAG_TEST_URL`, `MUSWAG_TEST_USER` and `MUSWAG_TEST_PASSWORD`. LMS takes an API key. The fixture needs artwork, a track longer than ten seconds and a user who can manage playlists.
 
 ```sh
 cargo test --locked -p muswag-library --test server -- --ignored
