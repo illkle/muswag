@@ -37,6 +37,11 @@ impl Music {
                 }
                 match d.phase {
                     Phase::Down => {
+                        match source {
+                            Source::Queued(_) => s.focus_queue(),
+                            Source::Rows(_) | Source::Album(..) => s.queue_selection.clear(),
+                            _ => (),
+                        }
                         s.dragging = None;
                         s.marker = None;
                     }
@@ -145,17 +150,14 @@ impl Music {
                     Phase::Up => {
                         let mods = d.press_mods();
                         match &source {
-                            Source::Rows(i) => {
-                                s.queue_selection.clear();
-                                s.act(
-                                    if d.clicks == 2 {
-                                        A::Activate(*i)
-                                    } else {
-                                        A::Select(*i, mods.shift, mods.cmd || mods.ctrl)
-                                    },
-                                    tx,
-                                )
-                            }
+                            Source::Rows(i) => s.act(
+                                if d.clicks == 2 {
+                                    A::Activate(*i)
+                                } else {
+                                    A::Select(*i, mods.shift, mods.cmd || mods.ctrl)
+                                },
+                                tx,
+                            ),
                             Source::Queued(k) if d.clicks == 2 => s.act(A::Queue(*k), tx),
                             Source::Queued(k) => s.select_queue(*k, mods),
                             Source::Playlist(id) => {
@@ -216,7 +218,12 @@ impl Music {
                 })
             }
             Source::Track(_) => m.now.as_ref(),
-            Source::Album(_, Some(i)) => m.item(*i),
+            Source::Album(_, Some(i)) => {
+                if let Some(n) = self.selected_albums(*i) {
+                    return format!("{n} albums");
+                }
+                m.item(*i)
+            }
             Source::Album(..) => return "Album".into(),
             Source::Playlist(id) => {
                 return m
@@ -240,7 +247,8 @@ impl Music {
             && (self.m.now.is_some() || !self.m.queue_keys.is_empty())
         {
             let pos = self.queue_offset.get();
-            ("queue-scroll", pos, 0., pos.viewport[1])
+            let top = ROW * self.pinned_queue_rows() as f32;
+            ("queue-scroll", pos, top, top + pos.viewport[1])
         } else if (layout.nav..left).contains(&x)
             && self.m.current_playlist().is_some_and(|p| !p.readonly)
         {
@@ -263,6 +271,10 @@ impl Music {
         }
     }
 
+    pub(super) fn selected_albums(&self, index: usize) -> Option<usize> {
+        let rows = &self.m.selected.rows;
+        (rows.len() > 1 && rows.contains(&index)).then_some(rows.len())
+    }
     fn queue_drop(&mut self, source: &Source, before: QueueGap) {
         match source {
             Source::Queued(key) => {
@@ -272,6 +284,9 @@ impl Music {
                 } else {
                     self.m.act(A::MoveQueued(keys, before));
                 }
+            }
+            Source::Album(_, Some(i)) if self.selected_albums(*i).is_some() => {
+                self.m.enqueue_before(before)
             }
             Source::Album(id, _) => self.m.drop_album_before(id.clone(), before),
             Source::Track(id) => self.m.drop_song_before(id.clone(), before),
@@ -287,6 +302,9 @@ impl Music {
     pub(super) fn add_to(&mut self, source: &Source, playlist: Option<String>) {
         if let Some(target) = playlist {
             match source {
+                Source::Album(_, Some(i)) if self.selected_albums(*i).is_some() => {
+                    self.m.act(A::Append(target))
+                }
                 Source::Album(id, _) => self.m.drop_album(id.clone(), Some(target)),
                 Source::Track(id) => self.m.drop_song(id.clone(), Some(target)),
                 Source::Queued(k) => self.m.append_queued(self.queue_keys(*k), target),
@@ -321,7 +339,9 @@ impl Music {
                     self.m.act(A::InsertSongs(gap, p.songs.clone()));
                 }
             }
-            Source::Album(..) => (),
+            Source::Album(..) => return,
         }
+        // The playlist will select the inserted rows when the edit is acknowledged.
+        self.queue_selection.clear();
     }
 }

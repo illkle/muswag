@@ -128,6 +128,7 @@ impl<I> Model<I> {
                 };
                 self.recent.retain(|(v, _)| !affected(v));
                 if affected(&self.view) {
+                    self.keep_search_selection();
                     self.show(self.view.clone());
                     self.scroll = None;
                 }
@@ -320,6 +321,8 @@ impl<I> Model<I> {
             self.server = host.to_string()
         }
         self.now = None;
+        self.playlist_row = None;
+        self.playing_row = None;
         self.pending_seek = None;
         self.download = None;
         self.buffered.clear();
@@ -343,6 +346,7 @@ impl<I> Model<I> {
         self.back.clear();
         self.forward.clear();
         self.search = Search::default();
+        self.reveal_song = None;
         self.album_art.clear();
         self.reset_art()
     }

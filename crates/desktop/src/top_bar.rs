@@ -293,16 +293,17 @@ impl Music {
 
     pub(super) fn results(&self, l: Layout) -> El {
         let search = &self.m.search;
-        let width = l.search.max(348.).min(l.main - 2. * l.gutter);
+        let width = l.search.max(460.).min(l.main - 2. * l.gutter);
         let mut list = col().key("matches").grow(1.).scroll(ScrollSpec::default());
-        for (i, (item, view)) in search.hits.iter().enumerate() {
+        for (i, result) in search.hits.iter().enumerate() {
+            let item = &result.item;
             let selected = search.cursor == Some(i);
-            let hit = click(format!("hit-{i}"), A::Open(view.clone()))
+            let mut hit = click(format!("hit-{i}"), A::OpenHit(i))
                 .preserve_focus_on_press(true)
                 .disabled(!search.current())
                 .label(format!("{}, {}", item.title, item.artist))
                 .a11y_selected(selected)
-                .h(ROW)
+                .h(result.height())
                 .px(9.)
                 .gap(11.)
                 .child(self.art(item, 38.))
@@ -312,14 +313,28 @@ impl Music {
                         .grow(1.)
                         .shrink()
                         .child(row_title(&item.title, false))
-                        .child(label(&item.artist, 13., DIM)),
+                        .child(
+                            label(&item.artist, 13., DIM).max_lines(if result.is_song() {
+                                2
+                            } else {
+                                1
+                            }),
+                        ),
                 );
-            list = list.child(if selected {
-                hit.fill(rgb(SELECT))
-                    .child(self.icon(CaretRightFill, NAV_INK))
-            } else {
-                hit
-            });
+            if result.is_song() {
+                hit = hit.help(format!("{} — {}", item.title, item.artist)).child(
+                    click(format!("play-hit-{i}"), A::PlayHit(i))
+                        .preserve_focus_on_press(true)
+                        .disabled(!search.current())
+                        .label(format!("Play {}", item.title))
+                        .help("Play song")
+                        .size(32., 32.)
+                        .center()
+                        .hover_fill(rgb(TRACK))
+                        .child(self.icon(PlayFill, INK)),
+                );
+            }
+            list = list.child(if selected { hit.fill(rgb(SELECT)) } else { hit });
         }
         if search.hits.is_empty() {
             use muswag_library::SearchLimit;

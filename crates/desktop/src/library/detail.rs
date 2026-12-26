@@ -301,21 +301,22 @@ impl Music {
                         .w_full()
                         .h(ROW - 4.)
                         .gap(11.)
-                        .px(8.)
-                        .child(s.art(artist, 34.));
-                    if narrow {
-                        entry = entry.help(&artist.title);
-                    } else {
-                        entry = entry.child(
-                            weight(
-                                &artist.title,
-                                14.,
-                                if active { INK } else { NAV_INK },
-                                if active { 600. } else { 430. },
-                            )
-                            .shrink(),
-                        );
+                        .px(if narrow { 5. } else { 8. })
+                        .help(&artist.title);
+                    if !narrow {
+                        entry = entry.child(s.art(artist, 34.));
                     }
+                    entry = entry.child(
+                        weight(
+                            &artist.title,
+                            if narrow { 13. } else { 14. },
+                            if active { INK } else { NAV_INK },
+                            if active { 600. } else { 430. },
+                        )
+                        .key(format!("artist-name-{i}"))
+                        .max_lines(if narrow { 2 } else { 1 })
+                        .shrink(),
+                    );
                     if active {
                         entry = entry.fill(rgb(SELECT)).hover_fill(rgb(SELECT));
                     }
@@ -412,7 +413,12 @@ impl Music {
             let compact = l.list < 460.;
             let n = if compact { 96. } else { 120. };
             let play = self
-                .release_button(format!("release-{i}"), A::Activate(i), album, true)
+                .release_button(
+                    format!("release-{i}"),
+                    A::PlayAlbum(album.id.clone(), album.title.clone()),
+                    album,
+                    true,
+                )
                 .size(78., 32.)
                 .center()
                 .gap(6.)

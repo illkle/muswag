@@ -58,6 +58,11 @@ impl Music {
     pub(super) fn viewport(&self, inset: f32) -> El {
         col()
             .key("viewport")
+            .on_focus_within_change(|s: &mut Self, within, _| {
+                if within {
+                    s.queue_selection.clear();
+                }
+            })
             .grow(1.)
             .min_h(0.)
             .scroll(ScrollSpec::default())
@@ -145,6 +150,18 @@ impl Music {
             .scroll_bar_hover("viewport");
         if resized || m.view.tile_grid() {
             library = library.instant_changes();
+        }
+        if matches!(
+            m.dialog,
+            None | Some(
+                Dialog::TrackMenu(..)
+                    | Dialog::SidebarMenu(..)
+                    | Dialog::AlbumMenu
+                    | Dialog::VolumeMenu
+            )
+        ) {
+            cx.press_on_return();
+            cx.tab_into_view();
         }
         let use_shader = m.now.is_some() && cx.is_shader_ready(&playing::SHADER);
         let running =

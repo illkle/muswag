@@ -5,6 +5,7 @@ use muswag_library::{Change, Credentials, Playlist, playlists::Operation};
 pub enum Dialog {
     Login,
     AlbumMenu,
+    VolumeMenu,
     TrackMenu(i32, i32),
     SidebarMenu(i32, i32),
     Setup,
@@ -46,6 +47,7 @@ impl<I> Model<I> {
     pub(super) fn dialog_action(&mut self, a: A) {
         use Dialog::*;
         match a {
+            A::VolumeMenu => self.dialog = Some(VolumeMenu),
             A::AlbumMenu => {
                 self.dialog = Some(AlbumMenu);
                 self.form = Form::default();

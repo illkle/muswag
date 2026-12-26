@@ -232,6 +232,15 @@ impl Music {
             modes = modes.child(segment(option, on, compact).child(weight(name, 13., color, 500.)));
         }
         let scale = m.prefs.zoom_steps;
+        let requested = 100 + i16::from(scale) * 10;
+        let effective = (self.zoom.get() * 100.).round() as i16;
+        let zoom_hint = if effective < requested {
+            format!(
+                "Window limits zoom to {effective}%. Preferred size: {requested}%. Click to reset."
+            )
+        } else {
+            "Click the percentage to reset to 100%.".into()
+        };
         let zoom = segments()
             .child(
                 click("zoom-out", A::Zoom(-1))
@@ -246,12 +255,7 @@ impl Music {
                     .label("Reset zoom")
                     .size(60., 30.)
                     .center()
-                    .child(weight(
-                        format!("{}%", 100 + i16::from(scale) * 10),
-                        14.,
-                        INK,
-                        500.,
-                    )),
+                    .child(weight(format!("{effective}%"), 14., INK, 500.)),
             )
             .child(
                 click("zoom-in", A::Zoom(1))
@@ -263,11 +267,7 @@ impl Music {
             );
         body.child(setting("Theme", "", modes))
             .child(divider())
-            .child(setting(
-                "Interface size",
-                "Click the percentage to reset to 100%.",
-                zoom,
-            ))
+            .child(setting("Interface size", &zoom_hint, zoom))
             .child(divider())
             .child(self.favorite_links(compact))
             .child(divider())

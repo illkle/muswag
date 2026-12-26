@@ -13,6 +13,7 @@ pub struct Page {
 }
 #[derive(Default)]
 pub struct Transport {
+    pub playlist_row: Option<(String, usize)>,
     pub now: Option<Item>,
     pub upcoming: Vec<Item>,
     pub queue_keys: Arc<[u64]>,
@@ -122,6 +123,7 @@ pub enum Request {
     Searched(u64, String, Arc<[Playlist]>, Result<Vec<Hit>>),
     Search(String),
     Find(u64, SongList, String),
+    LocateSong(u64, SongOrder, String),
     Selection(SelectedRows, Option<String>, QueueGap),
     Control(Control),
     Login(Credentials),

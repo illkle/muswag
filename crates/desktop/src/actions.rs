@@ -8,6 +8,8 @@ pub enum Action {
     ResolvePersonal(muswag_library::personal::Issue, bool),
     FavoriteLink(Media, bool),
     Open(View),
+    OpenHit(usize),
+    PlayHit(usize),
     FocusSearch,
     ClearSearch,
     Sort(SongField),
@@ -20,7 +22,9 @@ pub enum Action {
     ShowQueue,
     Shuffle,
     PlaySource,
+    PlayAlbum(String, String),
     ShuffleSource,
+    VolumeMenu,
     Mute,
     Volume(f64),
     ReloadPlaylists,
@@ -79,10 +83,19 @@ impl<I> Model<I> {
             return;
         }
         self.error.clear();
-        if !matches!(a, Action::FocusSearch) {
+        if !matches!(
+            a,
+            Action::FocusSearch
+                | Action::OpenHit(_)
+                | Action::PlayHit(_)
+                | Action::Back
+                | Action::Forward
+        ) {
             self.search = Search::default();
         }
         match a {
+            Action::OpenHit(i) => self.activate_hit(i, false),
+            Action::PlayHit(i) => self.activate_hit(i, true),
             Action::FocusSearch | Action::ClearSearch => self.search.focused = true,
             Action::SetStar(kind, id, wanted) => {
                 // Capture the rendered intent. Two clicks can arrive before the first
@@ -155,6 +168,9 @@ impl<I> Model<I> {
             Action::CheckServer => self.check_server(),
             Action::SyncLibrary => self.send(Request::Sync),
             Action::Shuffle => self.control(Control::Shuffle(!self.shuffle)),
+            Action::PlayAlbum(id, name) => {
+                self.control(Control::Start(View::Album { id, name }, PlayFrom::First))
+            }
             Action::PlaySource => self.control(Control::Start(self.view.clone(), PlayFrom::First)),
             Action::ShuffleSource => {
                 self.control(Control::Start(self.view.clone(), PlayFrom::Shuffle))

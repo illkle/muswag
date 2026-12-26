@@ -88,7 +88,10 @@ impl State {
         {
             self.queue_keys = self.queue.upcoming().iter().map(|o| o.key).collect();
         }
+        // An unavailable playlist position should not block playback updates.
+        let playlist_row = self.playing_playlist_row().unwrap_or_default();
         self.emit(Event::Transport(Box::new(Transport {
+            playlist_row,
             now: self.rows(self.queue.current.iter().collect())?.pop(),
             upcoming: self.queue_page(0)?,
             queue_keys: self.queue_keys.clone(),

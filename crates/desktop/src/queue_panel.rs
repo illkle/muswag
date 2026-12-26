@@ -9,6 +9,8 @@ const SHUFFLE_MOTION: Curve = Curve::tween(0.25, Easing::EASE_OUT);
 // shift the selection to another song with the same id.
 #[derive(Default)]
 pub(super) struct QueueSelection {
+    // The pane still owns list shortcuts after its last row disappears.
+    pub(super) focused: bool,
     keys: HashSet<u64>,
     pub(super) cursor: Option<u64>,
     anchor: Option<u64>,
@@ -16,6 +18,11 @@ pub(super) struct QueueSelection {
 impl QueueSelection {
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+    pub fn deselect(&mut self) {
+        self.keys.clear();
+        self.cursor = None;
+        self.anchor = None;
     }
     pub fn select(&mut self, order: &[u64], key: u64, shift: bool, toggle: bool) {
         if shift
@@ -34,6 +41,9 @@ impl QueueSelection {
         }
         self.cursor = Some(key);
     }
+    pub fn contains(&self, key: u64) -> bool {
+        self.keys.contains(&key)
+    }
     fn ordered(&self, order: &[u64]) -> Vec<u64> {
         order
             .iter()
@@ -44,6 +54,16 @@ impl QueueSelection {
 }
 
 impl Music {
+    pub(super) fn focus_queue(&mut self) {
+        if !self.queue_selection.focused {
+            if self.m.selected.cursor.is_some() {
+                self.refresh_library();
+            }
+            self.m.clear_library_selection();
+            self.queue_selection.focused = true;
+        }
+    }
+
     fn queue_order(&self) -> Vec<u64> {
         self.m
             .now
@@ -53,7 +73,7 @@ impl Music {
             .collect()
     }
     pub(super) fn pending_selection(&self, key: u64) -> Vec<u64> {
-        if self.queue_selection.keys.contains(&key) {
+        if self.queue_selection.contains(key) {
             self.queue_selection.ordered(&self.m.queue_keys)
         } else if self.m.queue_keys.contains(&key) {
             vec![key]
@@ -62,43 +82,66 @@ impl Music {
         }
     }
     pub(super) fn queue_keys(&self, key: u64) -> Vec<u64> {
-        if self.queue_selection.keys.contains(&key) {
+        if self.queue_selection.contains(key) {
             self.queue_selection.ordered(&self.queue_order())
         } else {
             vec![key]
         }
     }
     pub(super) fn queue_key(&mut self, key: &str, shift: bool, cmd: bool, tx: &mut Tx) -> bool {
-        if self.queue_selection.cursor.is_none() {
+        if !self.queue_selection.focused {
             return false;
         }
         let order = &self.queue_order();
         let q = &mut self.queue_selection;
-        let Some(at) = order.iter().position(|k| Some(*k) == q.cursor) else {
-            q.clear();
-            return false;
-        };
+        let at = q.cursor.and_then(|k| order.iter().position(|&id| id == k));
+        if q.cursor.is_some() && at.is_none() {
+            q.deselect();
+        }
         match key {
-            "a" if cmd => q.keys.extend(order.iter().copied()),
+            "a" if cmd => {
+                q.keys.extend(order.iter().copied());
+                q.cursor = q.cursor.or_else(|| order.first().copied());
+            }
             "escape" => q.clear(),
             "delete" | "backspace" => {
                 let keys = q.ordered(&self.m.queue_keys);
                 if !keys.is_empty() {
                     self.m.act(A::RemoveQueued(keys));
+                    // Keep a cursor nearby, but do not select a new deletion target.
+                    let at = at.unwrap_or(0);
+                    let next = order[at..]
+                        .iter()
+                        .chain(order[..at].iter().rev())
+                        .find(|k| !q.keys.contains(k))
+                        .copied();
+                    q.deselect();
+                    q.cursor = next;
                 }
-                q.clear();
             }
-            "enter" if cmd && shift => self.m.enqueue_queued(q.ordered(order)),
-            "enter" if cmd => q.select(order, order[at], false, true),
-            "enter" => self.m.act(A::Queue(order[at])),
+            "enter" => {
+                if let Some(cursor) = q.cursor {
+                    if cmd && shift {
+                        self.m.enqueue_queued(q.ordered(order));
+                    } else if cmd {
+                        q.select(order, cursor, false, true);
+                    } else {
+                        self.m.act(A::Queue(cursor));
+                    }
+                }
+            }
+            "left" | "right" => (),
             "up" | "down" | "home" | "end" | "pageup" | "pagedown" => {
-                let i = match key {
-                    "home" => 0,
-                    "end" => order.len() - 1,
-                    "up" => at.saturating_sub(1),
-                    "pageup" => at.saturating_sub(10),
-                    "pagedown" => at + 10,
-                    _ => at + 1,
+                if order.is_empty() {
+                    return true;
+                }
+                let i = match (key, at) {
+                    ("end", _) => order.len() - 1,
+                    ("home", _) | (_, None) => 0,
+                    ("up", Some(at)) => at.saturating_sub(1),
+                    ("pageup", Some(at)) => at.saturating_sub(10),
+                    ("pagedown", Some(at)) => at + 10,
+                    (_, Some(at)) => at + 1,
                 }
                 .min(order.len() - 1);
                 if cmd {
@@ -110,7 +153,14 @@ impl Music {
                 if matches!(key, "up" | "down") {
                     tx.animated();
                 }
-                tx.scroll_center_unless_visible_in("queue-scroll", format!("queue-row-{index}"));
+                if index < self.pinned_queue_rows() {
+                    tx.scroll_to("queue-scroll", 0., 0.);
+                } else {
+                    tx.scroll_center_unless_visible_in(
+                        "queue-scroll",
+                        format!("queue-row-{index}"),
+                    );
+                }
             }
             _ => return false,
         }
@@ -150,7 +200,12 @@ impl Music {
                 .child(weight("Queue is empty", 17., INK, 590.))
                 .child(label("Drag music here to play it next.", 13., DIM))
         } else {
-            col()
+            let pinned = self.pinned_queue_rows();
+            let mut header = col().pl(13.).pr(12.);
+            for i in 0..pinned {
+                header = header.child(self.queue_row(i, background));
+            }
+            let scroll = col()
                 .key("queue-scroll")
                 .grow(1.)
                 .min_h(0.)
@@ -167,13 +222,14 @@ impl Music {
                         .key("queue-items")
                         .growth(GrowthSpec::default())
                         .virtual_rows(
-                            count,
+                            count - pinned,
                             ROW,
-                            |_: &Self, i| format!("queue-row-{i}").into(),
-                            move |s, i| s.queue_row(i, background),
+                            move |_: &Self, i| format!("queue-row-{}", i + pinned).into(),
+                            move |s, i| s.queue_row(i + pinned, background),
                         ),
                 )
-                .scroll_bar_styled(bar_style())
+                .scroll_bar_styled(bar_style());
+            col().grow(1.).min_h(0.).child(header).child(scroll)
         };
         let panel = if reduced_motion {
             col().instant_changes()
@@ -182,6 +238,11 @@ impl Music {
         };
         panel
             .key("queue")
+            .on_focus_within_change(|s: &mut Self, within, _| {
+                if within {
+                    s.focus_queue();
+                }
+            })
             .data(DropTarget::Queue(count))
             .w(width)
             .fill(background)
@@ -196,6 +257,10 @@ impl Music {
             .size(30., 30.)
             .center()
             .child(self.icon(X, NAV_INK))
+    }
+    // Keep the close button and the song under “Now playing” together.
+    pub(super) fn pinned_queue_rows(&self) -> usize {
+        1 + usize::from(self.m.now.is_some())
     }
     fn queue_lengths(&self) -> [usize; 3] {
         [
@@ -218,6 +283,7 @@ impl Music {
         row
     }
     pub(super) fn select_queue(&mut self, key: u64, mods: rune::Mods) {
+        self.focus_queue();
         self.queue_selection
             .select(&self.queue_order(), key, mods.shift, mods.cmd || mods.ctrl);
     }
@@ -298,7 +364,8 @@ impl Music {
                 .gap(10.)
                 .radius(7.)
                 .hover_fill(rgb(HOVER));
-            if self.queue_selection.keys.contains(&it.key) {
+            let selected = self.queue_selection.contains(it.key);
+            if selected {
                 item = item.fill(rgb(SELECT)).a11y_selected(true);
             } else if section == 0 {
                 item = item
@@ -320,6 +387,9 @@ impl Music {
                     .grow(1.)
                     .shrink(),
                 );
+            if !selected && self.queue_selection.cursor == Some(it.key) {
+                item = item.border(1., rgb(QUIET));
+            }
             if section != 0 {
                 item = item.hover_group().data(DropTarget::Queued(it.key)).child(
                     line()

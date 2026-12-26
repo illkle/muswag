@@ -330,6 +330,11 @@ impl State {
                     .collect();
                 self.emit(Event::FavoriteArtists(session, artists));
             }
+            Request::LocateSong(g, order, id) => {
+                if let Some(i) = self.db.song_offset(order, &id)? {
+                    self.emit(Event::Jump(g, i))
+                }
+            }
             Request::Find(g, list, text) => {
                 let index = match list {
                     SongList::All(sort) => self.db.song_position(sort, &text)? as usize,

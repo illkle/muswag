@@ -127,7 +127,7 @@ impl Layout {
     }
 
     pub fn index_width(self) -> f32 {
-        if self.main < 640. { 68. } else { INDEX_WIDTH }
+        if self.main < 640. { 108. } else { INDEX_WIDTH }
     }
 
     pub fn hero_size(self) -> f32 {

@@ -1,6 +1,11 @@
 //! View history, page loading and invalidation after catalog changes.
 use super::*;
 
+pub(super) struct HistoryEntry {
+    view: View,
+    pub(super) search: Option<crate::search::SearchBookmark>,
+}
+
 // Enough for the top-level views and a few recent details, at most 600 rows.
 const RECENT_VIEWS: usize = 6;
 
@@ -143,16 +148,47 @@ impl<I> Model<I> {
         self.load(start);
         None
     }
-    pub(super) fn go_back(&mut self) {
-        if let Some(view) = self.back.pop() {
-            self.forward.push(self.view.clone());
-            self.open(view)
+    pub fn previous_view(&self) -> Option<&View> {
+        self.back.last().map(|entry| &entry.view)
+    }
+
+    pub fn next_view(&self) -> Option<&View> {
+        self.forward.last().map(|entry| &entry.view)
+    }
+
+    fn history_entry(&mut self) -> HistoryEntry {
+        HistoryEntry {
+            view: self.view.clone(),
+            search: self.search.take_bookmark(),
         }
     }
+
+    pub(super) fn push_history(&mut self) {
+        let current = self.history_entry();
+        self.back.push(current);
+        self.forward.clear();
+    }
+
+    fn restore_entry(&mut self, entry: HistoryEntry) {
+        self.open(entry.view);
+        if let Some(bookmark) = entry.search {
+            self.restore_search(bookmark);
+        }
+    }
+
+    pub(super) fn go_back(&mut self) {
+        if let Some(entry) = self.back.pop() {
+            let current = self.history_entry();
+            self.forward.push(current);
+            self.restore_entry(entry);
+        }
+    }
+
     pub(super) fn go_forward(&mut self) {
-        if let Some(view) = self.forward.pop() {
-            self.back.push(self.view.clone());
-            self.open(view)
+        if let Some(entry) = self.forward.pop() {
+            let current = self.history_entry();
+            self.back.push(current);
+            self.restore_entry(entry);
         }
     }
     pub(super) fn sort_albums(&mut self, order: AlbumOrder) {
@@ -212,8 +248,7 @@ impl<I> Model<I> {
                 return;
             }
         }
-        self.back.push(self.view.clone());
-        self.forward.clear();
+        self.push_history();
         self.open(view);
     }
     fn open(&mut self, view: View) {
@@ -320,7 +355,11 @@ impl<I> Model<I> {
         self.detail = None;
         self.metadata.clear();
         self.row_revision = 0;
+        if self.view != view {
+            self.reveal_song = None;
+        }
         self.view = view;
+        self.update_playing_row();
         self.generation += 1;
         self.find_id += 1;
         self.prefix.clear();
@@ -354,6 +393,7 @@ impl<I> Model<I> {
             .back
             .iter_mut()
             .chain(&mut self.forward)
+            .map(|entry| &mut entry.view)
             .chain([&mut self.view])
         {
             if let View::Playlist { id, .. } = view
@@ -377,8 +417,8 @@ impl<I> Model<I> {
         }
         // Renamed and removed playlists must also update browser-style history.
         for history in [&mut self.back, &mut self.forward] {
-            history.retain_mut(|view| {
-                let View::Playlist { id, name } = view else {
+            history.retain_mut(|entry| {
+                let View::Playlist { id, name } = &mut entry.view else {
                     return true;
                 };
                 let Some(p) = playlists.iter().find(|p| p.id == *id) else {
@@ -462,6 +502,7 @@ impl<I> Model<I> {
         self.total = data.total;
         self.loading = false;
         self.pages.insert(start, data.rows);
+        self.reveal_album_song();
         if self.pages.len() > 30
             && let Some(&far) = self.pages.keys().max_by_key(|i| i.abs_diff(start))
         {

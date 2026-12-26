@@ -75,6 +75,35 @@ impl<I> Model<I> {
             }
         }
     }
+    pub(super) fn update_playing_row(&mut self) {
+        self.playing_row = None;
+        let (Some(list), Some(now)) = (self.current_playlist(), &self.now) else {
+            return;
+        };
+        // A manual addition or a different source has no reliable position.
+        // Highlight a matching song only when it is unambiguous.
+        self.playing_row = if let Some((id, i)) = &self.playlist_row
+            && id == &list.id
+            && list.songs.get(*i) == Some(&now.id)
+        {
+            Some(*i)
+        } else {
+            let mut rows = list
+                .songs
+                .iter()
+                .enumerate()
+                .filter(|(_, id)| **id == now.id);
+            rows.next()
+                .map(|(i, _)| i)
+                .filter(|_| rows.next().is_none())
+        };
+    }
+
+    pub fn is_playing_row(&self, index: usize, song: &Item) -> bool {
+        self.now.as_ref().is_some_and(|now| now.id == song.id)
+            && (!matches!(self.view, View::Playlist { .. }) || self.playing_row == Some(index))
+    }
+
     pub(super) fn update_transport(&mut self, t: worker::Transport) {
         self.shuffle = t.shuffled;
         // Keep mpv's measured duration when only the queue changed.
@@ -92,7 +121,12 @@ impl<I> Model<I> {
         if changed || self.duration <= 0. {
             self.duration = t.now.as_ref().map_or(0., |i| i.seconds);
         }
+        let refresh_row = changed || self.playlist_row != t.playlist_row;
         self.now = t.now;
+        self.playlist_row = t.playlist_row;
+        if refresh_row {
+            self.update_playing_row();
+        }
         if !Arc::ptr_eq(&self.queue_keys, &t.queue_keys) {
             if t.queue_keys.len() > self.queue_keys.len()
                 && t.queue_keys.starts_with(&self.queue_keys)

@@ -66,7 +66,7 @@ fn album_and_ranking_cards_have_independent_links_and_hearts() {
             matches!(&rt.state.m.view, View::Artist {id,..} if id=="b"),
             "{card}"
         );
-        assert_eq!(rt.state.m.back.last(), Some(&view));
+        assert_eq!(rt.state.m.previous_view(), Some(&view));
     }
 }
 
@@ -519,4 +519,295 @@ fn hovered_tracks_never_dim_during_keyboard_selection_and_album_actions_tween() 
         }
         assert_eq!(sample(&mut rt), start);
     }
+}
+
+#[test]
+fn sidebar_navigation_works_from_the_keyboard() {
+    let mut rt = scene();
+    for _ in 0..12 {
+        key(&mut rt, Key::Tab, false, false);
+        if rt.presented_focus_key() == Some("Albums") {
+            break;
+        }
+    }
+    assert_eq!(rt.presented_focus_key(), Some("Albums"));
+    key(&mut rt, Key::Enter, false, false);
+    assert!(rt.state.m.view.tile_grid());
+}
+
+#[test]
+fn zoom_displays_the_window_limit_and_keeps_the_preference() {
+    let mut rt = scene_size((900., 600.));
+    key(&mut rt, Key::Command(','), false, true);
+    for _ in 0..5 {
+        rt.click("zoom-in");
+        draw(&mut rt);
+    }
+    assert_eq!(rt.state.m.prefs.zoom_steps, 5);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("111%"))
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref().is_some_and(|s| s.contains("150%")))
+    );
+    rt.click("zoom-reset");
+    draw(&mut rt);
+    assert_eq!(rt.state.m.prefs.zoom_steps, 0);
+}
+
+#[test]
+fn queue_header_and_playing_song_stay_together_when_scrolling() {
+    let mut rt = scene_with_long_queue();
+    rt.update(|s, _| {
+        s.m.now = Some(Item {
+            key: 99,
+            title: "Current".into(),
+            ..Default::default()
+        });
+    });
+    draw(&mut rt);
+    let pinned = |rt: &Runtime<Music>| ["close-queue", "q-99"].map(|k| rt.presented(k).unwrap().0);
+    let before = pinned(&rt);
+    rt.update(|_, tx| tx.scroll_to_instant("queue-scroll", 0., ROW * 18.));
+    draw(&mut rt);
+    assert_eq!(pinned(&rt), before);
+    assert_eq!(rt.state.queue_offset.get().offset[1], ROW * 18.);
+    rt.click("q-20");
+    key(&mut rt, Key::Home, false, false);
+    assert_eq!(rt.state.queue_selection.cursor, Some(99));
+    assert_eq!(rt.state.queue_offset.get().offset[1], 0.);
+}
+
+#[test]
+fn keyboard_activation_follows_visible_button_focus() {
+    let mut rt = scene();
+    rt.update(|s, _| {
+        s.m.view = View::Albums { favorites: false };
+        s.refresh_library();
+    });
+    draw(&mut rt);
+    for _ in 0..24 {
+        key(&mut rt, Key::Tab, false, false);
+        if rt.presented_focus_key() == Some("tile-star-1") {
+            break;
+        }
+    }
+    assert_eq!(rt.presented_focus_key(), Some("tile-star-1"));
+    key(&mut rt, Key::Enter, false, false);
+    assert!(rt.state.m.starred(Media::Album, "1"));
+    assert!(rt.state.m.view.tile_grid());
+    key(&mut rt, Key::Right, false, false);
+    assert_eq!(rt.presented_focus_key(), None);
+    assert_eq!(rt.state.m.selected.cursor, Some(0));
+    rt.update(|_, tx| tx.focus("toggle", true));
+    draw(&mut rt);
+    key(&mut rt, Key::Text(" ".into()), false, false);
+    assert!(rt.state.m.prefs.queue_open);
+}
+
+#[test]
+fn compact_player_exposes_volume_and_artist_names() {
+    let mut rt = scene_size((900., 600.));
+    rt.update(|s, _| {
+        s.m.prefs.queue_open = true;
+        s.m.artists = ["Anna", "Angel"]
+            .map(|name| Item {
+                title: name.into(),
+                id: name.into(),
+                ..Default::default()
+            })
+            .to_vec();
+        s.m.view = s.m.artists[0].discography(false);
+        s.refresh_library();
+    });
+    draw(&mut rt);
+    assert!(rt.presented("artist-name-1").is_some());
+    assert!(rt.presented("volume").is_none());
+    rt.click("mute");
+    draw(&mut rt);
+    let [x, y, w, h] = rt.presented("volume").unwrap().0;
+    assert!(x >= NAV && x + w <= 900. - QUEUE && y + h < rt.presented("mute").unwrap().0[1]);
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    draw(&mut rt);
+    assert!(rt.presented("popup-mute").is_some());
+    key(&mut rt, Key::Escape, false, false);
+    assert!(rt.presented("volume-menu").is_none());
+}
+
+#[test]
+fn current_track_button_does_not_change_selection() {
+    let mut rt = scene();
+    rt.update(|s, _| {
+        s.m.now = s.m.item(1).cloned();
+        s.m.selected.select(2, false, false);
+        s.refresh_library();
+    });
+    draw(&mut rt);
+    let (x, y) = rt.find("play-status-1").unwrap();
+    rt.pointer_move(x, y);
+    for _ in 0..18 {
+        rt.frame(0.016);
+    }
+    assert_eq!(rt.presented("toggle-row-1").unwrap().1, 1.);
+    rt.click("toggle-row-1");
+    draw(&mut rt);
+    assert_eq!(rt.state.m.selected.rows, [2].into());
+}
+
+#[test]
+fn song_result_reveals_exact_track_and_back_restores_search() {
+    let mut rt = scene();
+    rt.click("search");
+    key(&mut rt, Key::Text("echo".into()), false, false);
+    let results = |names: &[&str]| {
+        let hits = names.iter().map(|&name| muswag_library::Hit {
+            kind: muswag_library::Kind::Song,
+            record: muswag_library::Record {
+                id: format!("song-{name}"),
+                title: "Echo".into(),
+                artist: "Singer".into(),
+                album_id: name.into(),
+                album: name.into(),
+                ..Default::default()
+            },
+        });
+        Event::Results("echo".into(), hits.collect())
+    };
+    rt.update(|s, tx| s.events(vec![results(&["Studio", "Live"])], tx));
+    draw(&mut rt);
+    assert!(rt.state.m.search.hits[1].item.artist.contains("Live"));
+    rt.click("play-hit-1");
+    draw(&mut rt);
+    assert!(rt.state.m.search.visible());
+    assert_eq!(rt.state.m.view, View::songs());
+    rt.click("hit-1");
+    draw(&mut rt);
+    assert!(matches!(&rt.state.m.view,View::Album{id,..} if id=="Live"));
+    rt.update(|s, tx| {
+        let mut rows = vec![Item::default(); 40];
+        rows[35].id = "song-Live".into();
+        let page = Page {
+            total: 40,
+            rows,
+            detail: Some(Item::default()),
+            ..Default::default()
+        };
+        s.events(vec![Event::Page(s.m.generation, 0, Box::new(page))], tx);
+    });
+    draw(&mut rt);
+    assert_eq!(rt.state.m.selected.cursor, Some(35));
+    let y = rt.presented("row-35").unwrap().0[1];
+    assert!(y >= TOP && y + ROW < HEIGHT - PLAYER);
+    rt.click("history-CaretLeftFill");
+    draw(&mut rt);
+    assert_eq!(rt.state.search.text.as_str(), "echo");
+    assert_eq!(rt.presented_focus_key(), Some("search"));
+    assert!(rt.state.m.search.hits.is_empty());
+    assert!(!rt.state.m.search.current());
+    // A refreshed search can move the song below the first screen of results.
+    rt.update(|s, tx| {
+        let names = [
+            "Studio", "Demo", "Mono", "Mix", "Radio", "Dub", "Edit", "Live",
+        ];
+        s.events(vec![results(&names)], tx);
+    });
+    draw(&mut rt);
+    assert_eq!(rt.state.m.search.cursor, Some(7));
+    let [_, y, _, h] = rt.presented("hit-7").unwrap().0;
+    let [_, top, _, height] = rt.presented("matches").unwrap().0;
+    assert!(y >= top && y + h <= top + height + 0.5);
+}
+
+#[test]
+fn queue_and_library_use_exclusive_selection() {
+    let mut rt = scene_with_long_queue();
+    rt.click("row-0");
+    draw(&mut rt);
+    key(&mut rt, Key::Down, true, false);
+    assert_eq!(rt.state.m.selected.rows, [0, 1].into());
+    rt.click("q-2");
+    draw(&mut rt);
+    assert!(rt.state.m.selected.rows.is_empty());
+    assert_eq!(rt.state.m.selected.cursor, None);
+    key(&mut rt, Key::Down, true, false);
+    assert_eq!(rt.state.queue_keys(2), [2, 3]);
+    secondary(&mut rt, "q-2");
+    assert_eq!(rt.state.queue_keys(2), [2, 3]);
+    key(&mut rt, Key::Escape, false, false);
+    rt.click("row-4");
+    draw(&mut rt);
+    assert!(!rt.state.queue_selection.focused);
+    assert_eq!(rt.state.queue_selection.cursor, None);
+    assert_eq!(rt.state.queue_keys(2), [2]);
+    key(&mut rt, Key::Down, true, false);
+    assert_eq!(rt.state.m.selected.rows, [4, 5].into());
+    secondary(&mut rt, "q-3");
+    assert!(rt.state.m.selected.rows.is_empty());
+    assert_eq!(rt.state.queue_selection.cursor, Some(3));
+    rt.click("remove-tracks");
+    draw(&mut rt);
+    key(&mut rt, Key::Down, false, false);
+    assert!(rt.state.m.selected.cursor.is_none());
+    assert!(rt.state.queue_selection.cursor.is_some());
+    key(&mut rt, Key::Escape, false, false);
+    key(&mut rt, Key::Down, false, false);
+    assert_eq!(rt.state.m.selected.cursor, Some(0));
+}
+
+#[test]
+fn queue_removal_and_playback_changes_keep_shortcuts_in_the_queue() {
+    let mut rt = scene_with_long_queue();
+    rt.click("row-0");
+    draw(&mut rt);
+    let (x, y) = rt.find("remove-1").unwrap();
+    rt.pointer_move(x, y);
+    draw(&mut rt);
+    rt.click("remove-1");
+    draw(&mut rt);
+    assert!(rt.state.m.selected.rows.is_empty());
+    assert!(rt.state.queue_selection.focused);
+    key(&mut rt, Key::Down, false, false);
+    assert_eq!(rt.state.queue_selection.cursor, Some(1));
+
+    // The cursor may disappear at a track boundary without a user action.
+    rt.update(|s, _| {
+        s.m.now = Some(s.m.upcoming[1].clone());
+        s.m.upcoming.drain(..2);
+        s.m.queue_keys = s.m.queue_keys[2..].into();
+        s.refresh_library();
+    });
+    draw(&mut rt);
+    key(&mut rt, Key::Function(10), true, false);
+    assert!(rt.state.m.dialog.is_none());
+    key(&mut rt, Key::Delete, false, false);
+    key(&mut rt, Key::Home, false, false);
+    assert_eq!(rt.state.queue_selection.cursor, Some(2));
+    assert!(rt.state.m.selected.cursor.is_none());
+    rt.click("close-queue");
+    draw(&mut rt);
+    key(&mut rt, Key::Down, false, false);
+    assert_eq!(rt.state.m.selected.cursor, Some(0));
+}
+
+#[test]
+fn clearing_the_queue_cannot_redirect_shortcuts_to_the_library() {
+    let mut rt = scene_with_long_queue();
+    rt.update(|s, _| s.m.manual_len = 60);
+    draw(&mut rt);
+    rt.click("row-0");
+    draw(&mut rt);
+    rt.click("clear-queue");
+    draw(&mut rt);
+    assert!(rt.state.queue_selection.focused);
+    assert!(rt.state.m.selected.rows.is_empty());
+    key(&mut rt, Key::Function(10), true, false);
+    assert!(rt.state.m.dialog.is_none());
+    secondary(&mut rt, "row-2");
+    assert!(!rt.state.queue_selection.focused);
+    assert_eq!(rt.state.m.selected.rows, [2].into());
 }

@@ -65,8 +65,15 @@ impl Profile {
 
     fn launch(&self) -> Result<(Runtime<Music>, async_channel::Receiver<Event>)> {
         let (model, events) = Model::scene_profile(self.dir.path());
-        let mut rt = scene_size((WIDTH, 1200.));
-        rt.update(|s, _| s.m = model);
+        // Mount the profile from the first frame so virtual rows never inherit
+        // the disconnected fixture's cached layout and paint state.
+        let app = desktop_app().recover_panics(false);
+        let handle = app.handle();
+        let mut rt = app
+            .init(move || Music::from_model(model, handle))
+            .on_visibility(Music::visibility)
+            .on_key_capture(Music::key)
+            .headless_runtime((WIDTH, 1200.), Env::default());
         wait(&mut rt, &events, |m| m.online && !m.loading)?;
         Ok((rt, events))
     }
@@ -620,5 +627,300 @@ fn cancelling_a_resize_keeps_the_saved_width_when_zoom_changes() -> Result<()> {
     let (rt, _) = profile.launch()?;
     assert_eq!(rt.state.m.prefs.zoom_steps, 1);
     assert_eq!(rt.state.layout.get().nav, NAV);
+    Ok(())
+}
+
+fn searchable_playlists(names: &[&str]) -> Result<Profile> {
+    let (profile, mut db) = Profile::new()?;
+    let playlists = names
+        .iter()
+        .map(|&name| Playlist {
+            id: name.into(),
+            name: name.into(),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    db.replace_playlists(&playlists)?;
+    db.prepare_search();
+    Ok(profile)
+}
+
+fn open_playlist_hit(
+    rt: &mut Runtime<Music>,
+    events: &async_channel::Receiver<Event>,
+    name: &str,
+) -> Result<()> {
+    rt.click("search");
+    key(rt, Key::Text(name.into()), false, false);
+    wait(rt, events, |m| {
+        m.search.visible() && m.search.hits.len() == 1
+    })?;
+    rt.click("hit-0");
+    draw(rt);
+    wait(rt, events, |m| {
+        matches!(&m.view, View::Playlist { id, .. } if id == name) && !m.loading
+    })
+}
+
+#[test]
+fn search_history_skips_deleted_playlist_results() -> Result<()> {
+    let profile = searchable_playlists(&["Zephyr"])?;
+    let (mut rt, events) = profile.launch()?;
+    open_playlist_hit(&mut rt, &events, "Zephyr")?;
+    secondary(&mut rt, "playlist-0");
+    rt.click("delete-list");
+    draw(&mut rt);
+    rt.click("submit");
+    wait(&mut rt, &events, |m| m.entries.is_empty())?;
+    rt.click("history-CaretLeftFill");
+    draw(&mut rt);
+    assert!(rt.state.m.search.hits.is_empty());
+    wait(&mut rt, &events, |m| {
+        m.search.visible() && m.search.current()
+    })?;
+    assert_eq!(rt.state.m.search.text, "Zephyr");
+    assert!(rt.state.m.search.hits.is_empty());
+    assert_eq!(rt.state.m.search.cursor, None);
+    key(&mut rt, Key::Enter, false, false);
+    assert!(!matches!(rt.state.m.view, View::Playlist { .. }));
+    Ok(())
+}
+
+#[test]
+fn search_history_keeps_each_query_across_back_and_forward() -> Result<()> {
+    let profile = searchable_playlists(&["Zephyr", "Orchid"])?;
+    let (mut rt, events) = profile.launch()?;
+    open_playlist_hit(&mut rt, &events, "Zephyr")?;
+    open_playlist_hit(&mut rt, &events, "Orchid")?;
+    for (button, query) in [
+        ("history-CaretLeftFill", "Orchid"),
+        ("history-CaretLeftFill", "Zephyr"),
+        ("history-CaretRightFill", "Orchid"),
+    ] {
+        rt.click(button);
+        draw(&mut rt);
+        assert_eq!(rt.state.search.text.as_str(), query);
+        assert_eq!(rt.presented_focus_key(), Some("search"));
+        wait(&mut rt, &events, |m| {
+            m.search.current() && m.search.visible()
+        })?;
+        assert_eq!(rt.state.m.search.cursor, Some(0));
+        assert_eq!(rt.state.m.search.hits[0].item.id, query);
+    }
+    rt.click("history-CaretRightFill");
+    draw(&mut rt);
+    assert!(rt.state.m.search.text.is_empty());
+    assert!(matches!(&rt.state.m.view, View::Playlist { id, .. } if id == "Orchid"));
+    Ok(())
+}
+
+#[test]
+fn search_reveals_an_albumless_song_beyond_the_first_page() -> Result<()> {
+    use muswag_library::{Record, Snapshot};
+    let (profile, mut db) = Profile::new()?;
+    db.replace(&Snapshot {
+        songs: (0..125)
+            .map(|i| Record {
+                id: i.to_string(),
+                title: if i == 124 {
+                    "Zephyr".into()
+                } else {
+                    format!("Song {i}")
+                },
+                artist_id: "artist".into(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    })?;
+    db.prepare_search();
+    drop(db);
+    let (mut rt, events) = profile.launch()?;
+    rt.click("search");
+    key(&mut rt, Key::Text("Zephyr".into()), false, false);
+    wait(&mut rt, &events, |m| {
+        m.search.visible() && m.search.hits.len() == 1
+    })?;
+    key(&mut rt, Key::Enter, false, false);
+    wait(&mut rt, &events, |m| {
+        m.selected.cursor == Some(124) && m.item(124).is_some()
+    })?;
+    assert_eq!(rt.state.m.item(124).unwrap().title, "Zephyr");
+    assert!(rt.presented("row-124").is_some());
+    rt.click("history-CaretLeftFill");
+    draw(&mut rt);
+    wait(&mut rt, &events, |m| m.search.visible())?;
+    assert_eq!(rt.state.search.text.as_str(), "Zephyr");
+    assert_eq!(rt.state.m.search.cursor, Some(0));
+    Ok(())
+}
+
+#[test]
+fn album_menu_and_drag_use_all_selected_releases_in_grid_order() -> Result<()> {
+    use muswag_library::{Record, Snapshot};
+    let (profile, mut db) = Profile::new()?;
+    let albums = ["A", "B", "C"].map(|name| Record {
+        id: name.into(),
+        title: name.into(),
+        count: 1,
+        ..Default::default()
+    });
+    db.replace(&Snapshot {
+        albums: albums.to_vec(),
+        songs: albums
+            .iter()
+            .map(|album| Record {
+                id: format!("song-{}", album.id),
+                album_id: album.id.clone(),
+                title: album.title.clone(),
+                ..Default::default()
+            })
+            .collect(),
+        playlists: vec![Playlist {
+            id: "mix".into(),
+            name: "Mix".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })?;
+    db.prepare_search();
+    drop(db);
+    let (mut rt, events) = profile.launch()?;
+    rt.click("Albums");
+    draw(&mut rt);
+    wait(&mut rt, &events, |m| {
+        m.view.tile_grid() && m.item(2).is_some()
+    })?;
+    key(&mut rt, Key::Right, false, false);
+    key(&mut rt, Key::Right, true, false);
+    let expected = [0, 1].map(|i| format!("song-{}", rt.state.m.item(i).unwrap().id));
+    key(&mut rt, Key::Function(10), true, false);
+    if rt.presented_focus_key() != Some("add-album") {
+        key(&mut rt, Key::Tab, false, false);
+    }
+    assert_eq!(rt.presented_focus_key(), Some("add-album"));
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Add 2 albums to queue"))
+    );
+    key(&mut rt, Key::Enter, false, false);
+    assert!(rt.state.m.dialog.is_none());
+    wait(&mut rt, &events, |m| !m.upcoming.is_empty()).context("queue selected albums")?;
+    assert_eq!(
+        rt.state
+            .m
+            .upcoming
+            .iter()
+            .map(|it| &it.id)
+            .collect::<Vec<_>>(),
+        expected.each_ref()
+    );
+    let (x, y) = rt.find("tile-0").unwrap();
+    let (to_x, to_y) = rt.find("playlist-0").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_move(to_x, to_y);
+    draw(&mut rt);
+    assert_eq!(
+        rt.presented("playlist-drop").unwrap().0,
+        rt.presented("playlist-0").unwrap().0
+    );
+    rt.pointer_up(to_x, to_y);
+    // Let Rune resolve the drop hit before waiting on worker events.
+    draw(&mut rt);
+    wait(&mut rt, &events, |m| !m.pending_changes.is_empty())
+        .context("drop selected albums on playlist")?;
+    assert_eq!(
+        rt.state.m.pending_changes[0].local.as_ref().unwrap().songs,
+        expected
+    );
+    Ok(())
+}
+
+#[test]
+fn repeated_backspace_in_the_queue_never_edits_the_playlist() -> Result<()> {
+    use muswag_library::{Queue, QueueGap, Record, Snapshot};
+    let (profile, mut db) = Profile::new()?;
+    let ids = (0..6).map(|i| i.to_string()).collect::<Vec<_>>();
+    db.replace(&Snapshot {
+        songs: ids
+            .iter()
+            .map(|id| Record {
+                id: id.clone(),
+                title: format!("Song {id}"),
+                ..Default::default()
+            })
+            .collect(),
+        playlists: vec![Playlist {
+            id: "p".into(),
+            name: "Mix".into(),
+            songs: ids.clone(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })?;
+    db.prepare_search();
+    let mut queue = Queue::default();
+    queue.insert(ids[2..].to_vec(), QueueGap::Enqueue);
+    db.save_queue(&mut queue, 0., (70, false))?;
+    drop(db);
+    let (mut rt, events) = profile.launch()?;
+    rt.click("playlist-0");
+    draw(&mut rt);
+    wait(&mut rt, &events, |m| {
+        m.current_playlist().is_some() && m.item(5).is_some() && m.upcoming.len() == 4
+    })?;
+    rt.click("row-0");
+    draw(&mut rt);
+    key(&mut rt, Key::Down, true, false);
+    assert_eq!(rt.state.m.selected.rows, [0, 1].into());
+    for _ in 0..80 {
+        key(&mut rt, Key::Tab, false, false);
+        if rt.presented_focus_key() == Some("remove-0") {
+            break;
+        }
+    }
+    assert_eq!(rt.presented_focus_key(), Some("remove-0"));
+    assert!(rt.state.queue_selection.focused);
+    assert!(rt.state.m.selected.rows.is_empty());
+    key(&mut rt, Key::Delete, false, false);
+    key(&mut rt, Key::Backspace, false, false);
+    rt.click("row-0");
+    draw(&mut rt);
+    key(&mut rt, Key::Down, true, false);
+    assert_eq!(rt.state.m.selected.rows, [0, 1].into());
+    let k = rt.state.m.queue_keys[1];
+    rt.click(&format!("q-{k}"));
+    draw(&mut rt);
+    assert_eq!(rt.state.queue_selection.cursor, Some(k));
+    assert!(rt.state.m.selected.rows.is_empty());
+    let next = rt.state.m.queue_keys[2];
+    key(&mut rt, Key::Backspace, false, false);
+    key(&mut rt, Key::Backspace, false, false);
+    wait(&mut rt, &events, |m| m.queue_keys.len() == 3)?;
+    assert!(!rt.state.m.queue_keys.contains(&k));
+    assert_eq!(rt.state.queue_selection.cursor, Some(next));
+    assert!(!rt.state.queue_selection.contains(next));
+    key(&mut rt, Key::Backspace, false, false);
+    assert!(rt.state.m.selected.rows.is_empty());
+    assert!(rt.state.m.selected.cursor.is_none());
+
+    // Select all still belongs to the queue, even with no selected row.
+    key(&mut rt, Key::Command('a'), false, true);
+    assert_eq!(
+        rt.state.pending_selection(rt.state.m.queue_keys[0]).len(),
+        3
+    );
+    key(&mut rt, Key::Delete, false, false);
+    wait(&mut rt, &events, |m| m.queue_keys.is_empty())?;
+    assert!(rt.state.m.now.is_none());
+    key(&mut rt, Key::Down, false, false);
+    key(&mut rt, Key::Backspace, false, false);
+    assert!(rt.state.m.selected.cursor.is_none());
+    drop(rt);
+    let db = Library::open(profile.dir.path(), None)?;
+    assert!(db.load_queue()?.upcoming().is_empty());
+    assert!(db.pending()?.is_empty());
+    assert_eq!(db.playlists()?[0].songs, ids);
     Ok(())
 }

@@ -300,7 +300,7 @@ impl Music {
             return outer;
         };
         let selected = self.m.selected.rows.contains(&i);
-        let playing = self.m.now.as_ref().is_some_and(|n| n.id == it.id);
+        let playing = self.m.is_playing_row(i, it);
 
         let detail = matches!(self.m.view, View::Album { .. } | View::Discography { .. });
         let number = if detail {
@@ -341,13 +341,29 @@ impl Music {
                 .center()
                 .key(format!("play-status-{i}"))
                 .label(status);
-            if use_shader {
+            let slot = if use_shader {
                 slot
             } else if self.m.playing {
                 still_dots(slot)
             } else {
                 slot.child(self.icon(PauseFill, INK))
-            }
+            };
+            let (icon, verb) = if self.m.playing {
+                (PauseFill, "Pause")
+            } else {
+                (PlayFill, "Resume")
+            };
+            slot.child(
+                click(format!("toggle-row-{i}"), A::Toggle)
+                    .label(format!("{verb} {}", it.title))
+                    .help(verb)
+                    .absolute(0., 0.)
+                    .size(32., 32.)
+                    .center()
+                    .fill(rgb(PANEL))
+                    .group_opacity(0., 1.)
+                    .child(self.icon(icon, INK)),
+            )
         } else if it.unavailable || self.m.unplayable.contains(&it.id) {
             line()
                 .key(format!("row-number-{i}"))

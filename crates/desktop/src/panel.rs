@@ -17,8 +17,11 @@ pub(super) fn prose(copy: impl Into<String>, size: f32, c: u32) -> El {
 
 impl Music {
     pub(super) fn refresh_inputs(&mut self, old: Option<Dialog>, tx: &mut Tx) {
-        if self.m.search.text.is_empty() && !self.search.text.is_empty() {
-            self.search = TextEdit::new("");
+        if self.m.search.text != self.search.text.as_str() {
+            self.search = TextEdit::new(&self.m.search.text);
+            if self.m.search.focused {
+                tx.focus("search", false);
+            }
         }
         // The confirmation sits above the settings editors. Keep drafts intact on cancel.
         if self.fields.len() != self.m.form.fields.len()
@@ -290,6 +293,7 @@ impl Music {
             TrackMenu(x, y) | SidebarMenu(x, y) => {
                 return app.child(self.menu(x, y, width, height));
             }
+            VolumeMenu => return app.child(self.volume_menu()),
             AlbumMenu => return app.child(self.album_menu(reduced)),
             Login if m.url.is_empty() => return app.child(self.welcome(width, height, false)),
             Setup => return app.child(self.welcome(width, height, true)),

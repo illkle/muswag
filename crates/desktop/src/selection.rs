@@ -55,6 +55,15 @@ impl Selection {
 }
 
 impl<I> Model<I> {
+    // A delayed type-ahead match or album page must not reselect a row
+    // after the user has switched to the queue.
+    pub fn clear_library_selection(&mut self) {
+        self.selected = Selection::default();
+        self.find_id += 1;
+        self.prefix.clear();
+        self.reveal_song = None;
+    }
+
     pub(super) fn select_row(&mut self, i: usize, shift: bool, toggle: bool) {
         if self.view.tile_grid() && !shift && !toggle {
             self.act(Action::Activate(i))

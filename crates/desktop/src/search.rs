@@ -1,16 +1,55 @@
-use crate::{Action, Item, Model, Request, View};
+use crate::{Action, Control, Item, Model, PlayFrom, Request, SongList, View};
 use muswag_library::{Hit, Kind};
+
+pub struct SearchHit {
+    pub item: Item,
+    pub target: View,
+    kind: Kind,
+}
+
+impl SearchHit {
+    pub fn is_song(&self) -> bool {
+        self.kind == Kind::Song
+    }
+
+    pub fn height(&self) -> f32 {
+        if self.is_song() { 68. } else { crate::ROW }
+    }
+}
+
+// Keep only the query and a stable identity. Results may change while away.
+pub(super) struct SearchBookmark {
+    query: String,
+    selected: Option<(Kind, String)>,
+}
 
 #[derive(Default)]
 pub struct Search {
     pub focused: bool,
     pub text: String,
-    pub hits: Vec<(Item, View)>,
+    pub hits: Vec<SearchHit>,
     pub cursor: Option<usize>,
     displayed_query: Option<String>,
+    restore: Option<(Kind, String)>,
     pub limit: Option<muswag_library::SearchLimit>,
 }
 impl Search {
+    pub(super) fn take_bookmark(&mut self) -> Option<SearchBookmark> {
+        let previous = std::mem::take(self);
+        if previous.text.is_empty() {
+            return None;
+        }
+        let selected = previous
+            .cursor
+            .and_then(|i| previous.hits.get(i))
+            .map(|hit| (hit.kind, hit.item.id.clone()))
+            .or(previous.restore);
+        Some(SearchBookmark {
+            query: previous.text,
+            selected,
+        })
+    }
+
     pub fn visible(&self) -> bool {
         self.focused && self.displayed_query.is_some()
     }
@@ -18,7 +57,12 @@ impl Search {
         self.displayed_query.as_ref() == Some(&self.text)
     }
     pub fn height(&self) -> f32 {
-        (self.hits.len().max(1) as f32 * crate::ROW).min(360.) + 10.
+        self.hits
+            .iter()
+            .map(SearchHit::height)
+            .sum::<f32>()
+            .clamp(crate::ROW, 360.)
+            + 10.
     }
     pub fn set(&mut self, query: String, hits: Vec<Hit>) {
         if query != self.text || query.is_empty() {
@@ -30,7 +74,6 @@ impl Search {
             None
         };
         self.displayed_query = Some(query);
-        self.cursor = None;
         self.hits = hits
             .into_iter()
             .map(|hit| {
@@ -46,13 +89,6 @@ impl Search {
                             name: item.album.clone(),
                         },
                     ),
-                    Kind::Song if !item.artist_id.is_empty() => (
-                        "Song",
-                        View::Artist {
-                            id: item.artist_id.clone(),
-                            name: item.artist.clone(),
-                        },
-                    ),
                     Kind::Song => ("Song", View::songs()),
                     Kind::Album => ("Album", View::Album { id, name }),
                     Kind::Artist => {
@@ -64,17 +100,112 @@ impl Search {
                         ("Playlist", View::Playlist { id, name })
                     }
                 };
-                item.artist = if item.artist.is_empty() {
+                item.artist = if hit.kind == Kind::Song {
+                    let metadata = [
+                        item.artist.as_str(),
+                        item.album.as_str(),
+                        item.year.as_str(),
+                    ]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" • ");
+                    if metadata.is_empty() {
+                        kind.into()
+                    } else {
+                        metadata
+                    }
+                } else if item.artist.is_empty() {
                     kind.into()
                 } else {
                     format!("{kind} • {}", item.artist)
                 };
-                (item, target)
+                SearchHit {
+                    item,
+                    target,
+                    kind: hit.kind,
+                }
             })
-            .collect()
+            .collect();
+        self.cursor = self.restore.take().and_then(|(kind, id)| {
+            self.hits
+                .iter()
+                .position(|hit| hit.kind == kind && hit.item.id == id)
+        });
     }
 }
 impl<I> Model<I> {
+    pub(super) fn activate_hit(&mut self, index: usize, play: bool) {
+        if !self.search.current() {
+            return;
+        }
+        let Some(hit) = self.search.hits.get(index) else {
+            return;
+        };
+        let target = if matches!(hit.target, View::Songs(_)) {
+            View::Songs(SongList::All(self.song_order))
+        } else {
+            hit.target.clone()
+        };
+        let song = hit.is_song().then(|| hit.item.id.clone());
+        if play {
+            if let Some(id) = song {
+                // start_source resolves the recording by ID even if the order changed.
+                self.control(Control::Start(target, PlayFrom::Row { index: 0, id }));
+            }
+            return;
+        }
+        self.search.cursor = Some(index);
+        if self.view == target {
+            // The search overlay is a destination even within the same album.
+            self.push_history();
+        } else {
+            self.navigate(target);
+        }
+        if let Some(id) = song {
+            if let View::Songs(SongList::All(order)) = self.view {
+                self.find_id += 1;
+                self.send(Request::LocateSong(self.find_id, order, id));
+            } else {
+                self.reveal_song = Some(id);
+                self.reveal_album_song();
+            }
+        }
+    }
+
+    // A server refresh may replace the cached album just after navigation.
+    // Only reselect the search hit if the user hasn't moved to another song.
+    pub(super) fn keep_search_selection(&mut self) {
+        if let Some((Kind::Song, id)) = self
+            .back
+            .last()
+            .and_then(|entry| entry.search.as_ref())
+            .and_then(|bookmark| bookmark.selected.as_ref())
+            && matches!(self.view, View::Album { .. })
+            && self.selected.rows.len() == 1
+            && let Some(song) = self.selected.cursor.and_then(|i| self.item(i))
+            && song.id == *id
+        {
+            self.reveal_song = Some(song.id.clone());
+        }
+    }
+
+    pub(super) fn reveal_album_song(&mut self) {
+        if let Some(id) = &self.reveal_song
+            && let Some(rows) = self.pages.get(&0)
+            && let Some(index) = rows.iter().position(|row| row.id == *id)
+        {
+            self.selected.select(index, false, false);
+            self.scroll = Some(index);
+            self.reveal_song = None;
+        }
+    }
+
+    pub(super) fn restore_search(&mut self, bookmark: SearchBookmark) {
+        self.search_changed(bookmark.query);
+        self.search.restore = bookmark.selected;
+    }
+
     pub fn search_changed(&mut self, text: String) {
         // Keep the last response mounted while the worker handles the next
         // keystroke. Only matching results may be activated.
@@ -84,6 +215,7 @@ impl<I> Model<I> {
         self.search.focused = true;
         self.search.text = text;
         self.search.cursor = None;
+        self.search.restore = None;
         if !self.search.text.is_empty() {
             self.send(Request::Search(self.search.text.clone()));
         }
@@ -101,12 +233,8 @@ impl<I> Model<I> {
                 })
             }
             "enter" => {
-                if search.current()
-                    && let Some((_, target)) = search.hits.get(search.cursor.unwrap_or(0))
-                {
-                    let target = target.clone();
-                    self.act(Action::Open(target))
-                }
+                let index = search.cursor.unwrap_or(0);
+                self.act(Action::OpenHit(index));
             }
             _ => return false,
         }

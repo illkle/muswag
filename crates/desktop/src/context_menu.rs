@@ -10,11 +10,21 @@ impl Music {
         self.refresh_library();
         tx.instant();
         tx.blur();
-        if let Source::Rows(i) = source {
-            self.queue_selection.clear();
-            if !self.m.selected.rows.contains(&i) {
-                self.m.selected.select(i, false, false)
+        match source {
+            Source::Queued(key) => {
+                self.focus_queue();
+                if !self.queue_selection.contains(key) {
+                    self.select_queue(key, rune::Mods::default());
+                }
             }
+            Source::Rows(i) => {
+                self.queue_selection.clear();
+                if !self.m.selected.rows.contains(&i) {
+                    self.m.selected.select(i, false, false)
+                }
+            }
+            Source::Album(..) => self.queue_selection.clear(),
+            _ => (),
         }
         let (x, y) = (
             (p.x / self.zoom.get()) as i32,
@@ -107,8 +117,12 @@ impl Music {
                 Source::Rows(_) => A::CreateSelected,
                 Source::Queued(k) => A::CreateQueued(self.queue_keys(*k)),
                 Source::Track(id) => A::CreateWithSongs(vec![id.clone()]),
-                Source::Album(id, _) => {
-                    let id = id.clone();
+                Source::Album(_, index) => {
+                    let title = index.and_then(|i| self.selected_albums(i)).map_or_else(
+                        || "Add album to queue".to_owned(),
+                        |n| format!("Add {n} albums to queue"),
+                    );
+
                     return menu
                         .absolute(left, (y as f32).clamp(4., height - 52.))
                         .child(
@@ -123,9 +137,9 @@ impl Music {
                                 .hover_fill(rgb(SELECT))
                                 .h(34.)
                                 .child(self.icon(Queue, NAV_INK))
-                                .child(label("Add album to queue", 14., INK))
+                                .child(label(title, 14., INK))
                                 .on_press(move |s: &mut Self, tx: &mut Tx| {
-                                    s.m.drop_album(id.clone(), None);
+                                    s.add_to(&s.target.clone(), None);
                                     s.act(A::Cancel, tx)
                                 }),
                         );

@@ -30,6 +30,7 @@ impl Music {
         for event in batch {
             if matches!(event, Event::Session(..)) {
                 self.playlist_feedback.clear();
+                self.queue_selection.clear();
                 self.history = Default::default();
                 self.home_offsets = Default::default();
             }
@@ -38,13 +39,8 @@ impl Music {
             {
                 self.indicator.sample.set(Some((tx.clock(), bands)));
             }
-            if let Event::Results(query, hits) = &event
-                && !hits.is_empty()
-                && query == &self.m.search.text
-                && self.m.search.visible()
-            {
-                tx.scroll_to_instant("matches", 0., 0.);
-            }
+            let results =
+                matches!(&event, Event::Results(query, _) if query == &self.m.search.text);
             if let Event::Image(key, Some(_)) = &event {
                 self.palettes.get_mut().invalidate(key);
             }
@@ -56,9 +52,20 @@ impl Music {
                 continue;
             }
             self.m.update(event, make);
+            if results && self.m.search.visible() {
+                if let Some(i) = self.m.search.cursor {
+                    tx.scroll_into_view(format!("hit-{i}"));
+                } else {
+                    tx.scroll_to_instant("matches", 0., 0.);
+                }
+            }
         }
         if transport {
             self.credit_menu = self.credit_menu.filter(|source| source.current(&self.m));
+        }
+        // A pending playlist drop can finish after focus moved back to the queue.
+        if self.queue_selection.focused && self.m.selected.cursor.is_some() {
+            self.m.clear_library_selection();
         }
         if self.oldest_edit() != oldest_edit {
             self.update_pending_badge(tx);
@@ -96,21 +103,28 @@ impl Music {
         self.credit_menu = None;
         tx.instant();
         self.refresh_library();
-        let search = matches!(a, A::FocusSearch | A::ClearSearch);
+        let search = matches!(a, A::FocusSearch | A::ClearSearch | A::PlayHit(_));
+        let history = matches!(a, A::Back | A::Forward);
         if !search && self.m.search.focused {
             tx.blur();
         }
-        if matches!(
-            a,
+        match a {
             A::Open(..)
-                | A::Back
-                | A::Forward
-                | A::ShowQueue
-                | A::FocusSearch
-                | A::ClearQueue
-                | A::RemoveQueued(_)
-        ) {
-            self.queue_selection.clear();
+            | A::OpenHit(_)
+            | A::Back
+            | A::Forward
+            | A::ShowQueue
+            | A::FocusSearch
+            | A::Select(..)
+            | A::Activate(_)
+            | A::Sort(_)
+            | A::SortByDateAdded
+            | A::AlbumOrder(_) => self.queue_selection.clear(),
+            A::ClearQueue | A::RemoveQueued(_) => {
+                self.focus_queue();
+                self.queue_selection.deselect();
+            }
+            _ => (),
         }
         let old = self.m.dialog;
         if matches!(old, Some(Dialog::TrackMenu(..) | Dialog::SidebarMenu(..))) {
@@ -154,7 +168,7 @@ impl Music {
             tx.scroll_key_to(section.anchor(), 0.);
         }
         self.refresh_inputs(old, tx);
-        if search {
+        if search || (history && self.m.search.focused) {
             tx.focus("search", false);
         }
         self.scroll(tx);
@@ -225,8 +239,19 @@ impl Music {
             && !self.m.search.focused
         {
             let at = self.m.selected.cursor.unwrap_or(0);
-            let source = if let Some(key) = self.queue_selection.cursor {
+            let source = if self.queue_selection.focused {
+                let Some(key) = self.queue_selection.cursor.filter(|&k| {
+                    self.m.now.as_ref().is_some_and(|it| it.key == k)
+                        || self.m.queue_keys.contains(&k)
+                }) else {
+                    return true;
+                };
                 Source::Queued(key)
+            } else if self.m.view.tile_grid() {
+                let Some(item) = self.m.item(at) else {
+                    return false;
+                };
+                Source::Album(item.id.clone(), Some(at))
             } else if self.m.total > at {
                 Source::Rows(at)
             } else {
@@ -289,7 +314,33 @@ impl Music {
         if !cmd && !e.mods.shift && tx.focus_visible() && self.filter_key(&e.key, tx) {
             return true;
         }
+        // Tab can leave a selection behind a focused control. Delete is a
+        // list shortcut. Buttons are activated explicitly with Return/Space.
+        if matches!(key, "delete" | "backspace")
+            && !self.m.search.focused
+            && tx.focus_visible()
+            && tx.focused().is_some()
+        {
+            return true;
+        }
+        // Let Rune activate a visibly focused button before list shortcuts.
+        if !cmd
+            && !e.mods.shift
+            && tx.focus_visible()
+            && tx.focused().is_some()
+            && !self.m.search.focused
+            && matches!(key, "enter" | " ")
+        {
+            return false;
+        }
+        let navigating = matches!(
+            key,
+            "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown"
+        );
         if !self.m.search.focused && self.queue_key(key, e.mods.shift, cmd, tx) {
+            if navigating {
+                tx.blur();
+            }
             return true;
         }
         let was_searching = self.m.search.focused;
@@ -304,7 +355,12 @@ impl Music {
                 (((height - PLAYER) / ROW) as usize).max(1),
             );
         self.refresh_inputs(None, tx);
-        if was_searching && !self.m.search.focused {
+        if (was_searching && !self.m.search.focused && key == "enter")
+            || (handled && !was_searching && !self.m.prefix.is_empty())
+        {
+            self.queue_selection.clear();
+        }
+        if !self.m.search.focused && (was_searching || (handled && navigating)) {
             tx.blur();
         }
         if let Some(i) = self.m.search.cursor {

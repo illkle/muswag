@@ -24,7 +24,7 @@ impl PendingBadge {
 }
 
 fn sidebar_button(key: impl Into<String>, action: A) -> El {
-    click(key, action).focusable(false)
+    click(key, action).keyboard_focus_only()
 }
 
 pub(super) fn sidebar_links() -> El {
@@ -164,8 +164,8 @@ impl Music {
             .justify_end()
             .child(el().grow(1.).h_full().window_drag());
         for (i, disabled, a) in [
-            (CaretLeftFill, m.back.is_empty(), A::Back),
-            (CaretRightFill, m.forward.is_empty(), A::Forward),
+            (CaretLeftFill, m.previous_view().is_none(), A::Back),
+            (CaretRightFill, m.next_view().is_none(), A::Forward),
         ] {
             history = history.child(
                 sidebar_button(format!("history-{i:?}"), a)

@@ -204,6 +204,44 @@ impl State {
         }
     }
 
+    // The source gap counts playable tracks, while a playlist also displays
+    // missing entries. Only use the gap while the queue follows its source.
+    pub(super) fn playing_playlist_row(&mut self) -> Result<Option<(String, usize)>> {
+        let Some(window) = &self.queue.window else {
+            return Ok(None);
+        };
+        let SourceRef::Playlist(id) = &window.source else {
+            return Ok(None);
+        };
+        let Some(now) = &self.queue.current else {
+            return Ok(None);
+        };
+        if self.queue.custom_order()
+            || self.queue.anchor().map(|anchor| anchor.key) != Some(now.key)
+        {
+            return Ok(None);
+        }
+        let id = id.clone();
+        let song = now.id.clone();
+        let mut index = self.queue.source_gap().saturating_sub(1);
+        if let Some(seed) = window.seed {
+            let window = window.clone();
+            let Some((original, _)) = self.shuffled_ids(&window, seed)?.get(index) else {
+                return Ok(None);
+            };
+            index = *original;
+        }
+        let Some((playlist, layout)) = self.playlist_layout(&id)? else {
+            return Ok(None);
+        };
+        Ok(layout
+            .positions
+            .get(index)
+            .copied()
+            .filter(|&i| playlist.songs[i] == song)
+            .map(|i| (id, i)))
+    }
+
     pub(super) fn extend_queue(&mut self) -> Result<()> {
         let Some(mut w) = self.queue.window.clone().filter(|w| w.has_more) else {
             return Ok(());
@@ -877,9 +915,12 @@ mod tests {
         )?;
         s.refresh_source(true)?;
         assert_eq!(s.queue.current.as_ref().unwrap().id, "a");
+        assert_eq!(s.playing_playlist_row()?, Some(("mix".into(), 3)));
         s.shuffle_source(true)?;
         assert_eq!(s.queue.source_gap(), 1);
+        assert_eq!(s.playing_playlist_row()?, Some(("mix".into(), 3)));
         s.shuffle_source(false)?;
+        assert_eq!(s.playing_playlist_row()?, Some(("mix".into(), 3)));
         assert_eq!(s.queue.upcoming().first().unwrap().id, "c");
         Ok(())
     }

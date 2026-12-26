@@ -112,6 +112,7 @@ impl Music {
         if !self.m.loading
             && let Some(p) = self.history.pending.take()
             && self.m.scroll == Some(0)
+            && self.m.selected.cursor.is_none()
         {
             self.m.scroll = None;
             let y = match p {

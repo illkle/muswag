@@ -761,3 +761,66 @@ fn history_cache_does_not_skip_refresh_on_open() {
     assert!(matches!(requests.try_recv(),Ok(Request::OpenPersonal(v,false)) if v==album));
     assert!(requests.is_empty());
 }
+
+#[test]
+fn only_the_source_occurrence_is_current_for_repeated_songs() {
+    let (mut m, _) = model();
+    let song = Item {
+        id: "a".into(),
+        key: 3,
+        ..Default::default()
+    };
+    m.entries = vec![Playlist {
+        id: "p".into(),
+        songs: vec!["a".into(), "a".into()],
+        ..Default::default()
+    }]
+    .into();
+    m.view = View::Playlist {
+        id: "p".into(),
+        name: "mix".into(),
+    };
+    for row in [Some(1), None, Some(0)] {
+        m.update_transport(worker::Transport {
+            now: Some(song.clone()),
+            playlist_row: row.map(|i| ("p".into(), i)),
+            ..Default::default()
+        });
+        for i in 0..2 {
+            assert_eq!(m.is_playing_row(i, &song), row == Some(i));
+        }
+    }
+}
+
+#[test]
+fn search_play_and_release_play_use_their_own_album() {
+    let (mut m, requests) = model();
+    m.view = View::Discography {
+        id: "artist".into(),
+        name: "Artist".into(),
+        favorites: false,
+    };
+    m.act(Action::PlayAlbum("a".into(), "Album".into()));
+    assert!(
+        matches!(requests.try_recv(),Ok(Request::Control(Control::Start(View::Album{id,..},PlayFrom::First))) if id=="a")
+    );
+    m.search.text = "echo".into();
+    m.search.set(
+        "echo".into(),
+        vec![muswag_library::Hit {
+            kind: muswag_library::Kind::Song,
+            record: muswag_library::Record {
+                id: "s".into(),
+                album_id: "b".into(),
+                album: "Live".into(),
+                title: "Echo".into(),
+                ..Default::default()
+            },
+        }],
+    );
+    m.act(Action::PlayHit(0));
+    assert!(
+        matches!(requests.try_recv(),Ok(Request::Control(Control::Start(View::Album{id,..},PlayFrom::Row{id:song,..}))) if id=="b" && song=="s")
+    );
+    assert!(matches!(m.view, View::Discography { .. }));
+}

@@ -23,7 +23,7 @@ pub use image::RgbaImage;
 pub use item::{Item, time};
 pub use layout::*;
 pub use muswag_library::{AlbumOrder, QueueGap, SongField, SongOrder};
-pub use search::Search;
+pub use search::{Search, SearchHit};
 pub use selection::Selection;
 pub use settings::{AUDIO_LIMIT, Section, setting_error};
 pub use worker::{Event, Page};
@@ -127,9 +127,10 @@ pub struct Model<I> {
     song_order: SongOrder,
     favorite_date_descending: Option<bool>,
     pub search: Search,
+    reveal_song: Option<String>,
     pub total: usize,
-    pub back: Vec<View>,
-    pub forward: Vec<View>,
+    back: Vec<browsing::HistoryEntry>,
+    forward: Vec<browsing::HistoryEntry>,
     pub artists: Vec<Item>,
     pub favorite_artists: Vec<Item>,
     pub releases: HashMap<usize, Item>,
@@ -174,6 +175,8 @@ pub struct Model<I> {
     pub selected: Selection,
     pending_placement: Option<(Vec<String>, Range<usize>)>,
     pub now: Option<Item>,
+    playlist_row: Option<(String, usize)>,
+    playing_row: Option<usize>,
     pub upcoming: Vec<Item>,
     pub queue_keys: Arc<[u64]>,
     pub manual_len: usize,
@@ -248,6 +251,7 @@ impl<I> Model<I> {
             home: Default::default(),
             failures: Default::default(),
             search: Search::default(),
+            reveal_song: None,
             song_order: SongOrder::default(),
             favorite_date_descending: None,
             view: if std::env::var("MUSWAG_VIEW").as_deref() == Ok("albums") {
@@ -302,6 +306,8 @@ impl<I> Model<I> {
             selected: Selection::default(),
             pending_placement: None,
             now: None,
+            playlist_row: None,
+            playing_row: None,
             upcoming: vec![],
             queue_keys: Arc::default(),
             manual_len: 0,

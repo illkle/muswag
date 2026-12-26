@@ -222,6 +222,23 @@ impl Music {
         }
     }
 
+    pub(super) fn volume_menu(&self) -> El {
+        surface(line())
+            .key("volume-menu")
+            .anchored("mute", rune::Side::Top, rune::Align::End, 10.)
+            .padding(8.)
+            .gap(8.)
+            .pr(16.)
+            .modal_tx(true, |s: &mut Self, tx| s.act(A::Cancel, tx))
+            .child(
+                click("popup-mute", A::Mute)
+                    .size(30., 30.)
+                    .center()
+                    .child(self.icon_at(self.m.volume_icon(), NAV_INK, 18.)),
+            )
+            .child(self.slider(true, false))
+    }
+
     fn current_track(&self, width: f32, size: f32) -> El {
         let mut current = line()
             .w(width)
@@ -369,13 +386,13 @@ impl Music {
             panel = panel.child(self.artwork_glow(it, [240., 98.], [0., 0.42]).radius(17.));
         }
         let controls = self.controls(size, gap);
+        let slider = width >= 552. && self.m.dialog != Some(Dialog::VolumeMenu);
         let mut volume = line().gap(5.).justify_end().child(
-            click("mute", A::Mute)
+            click("mute", if slider { A::Mute } else { A::VolumeMenu })
                 .size(size, size)
                 .center()
                 .child(self.icon_at(self.m.volume_icon(), NAV_INK, 18.)),
         );
-        let slider = width >= 552.;
         if slider {
             volume = volume.child(self.slider(true, reduced));
         }

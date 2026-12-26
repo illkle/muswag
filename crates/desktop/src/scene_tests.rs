@@ -837,13 +837,13 @@ fn scene_with_long_queue() -> Runtime<Music> {
 #[test]
 fn queue_up_glides_past_the_header() {
     let mut rt = scene_with_long_queue();
-    rt.update(|_, tx| tx.scroll_to_instant("queue-scroll", 0., 10. * ROW));
+    rt.update(|_, tx| tx.scroll_to_instant("queue-scroll", 0., 9. * ROW));
     draw(&mut rt);
     rt.click("q-10");
     key(&mut rt, Key::Up, false, false);
     assert_eq!(rt.state.queue_selection.cursor, Some(9));
     let moving = rt.state.queue_offset.get().offset[1];
-    assert!(moving < 10. * ROW);
+    assert!(moving < 9. * ROW);
     draw(&mut rt);
     assert!(rt.state.queue_offset.get().offset[1] < moving);
     assert_eq!(rt.state.offset.get().offset[1], 0.);
@@ -857,7 +857,7 @@ fn dragging_to_queue_edge_scrolls_until_release() {
     rt.pointer_move(qx, 180.);
     draw(&mut rt);
     let [left, top, width, _] = rt.presented("queue-scroll").unwrap().0;
-    assert_eq!((top, left + width), (0., WIDTH));
+    assert_eq!((top, left + width), (ROW, WIDTH));
     let bar = rt
         .elements()
         .into_iter()
@@ -871,6 +871,7 @@ fn dragging_to_queue_edge_scrolls_until_release() {
     rt.update(|_, tx| tx.scroll_to_instant("queue-scroll", 0., ROW - 10.));
     draw(&mut rt);
     assert_eq!(rt.presented("q-1").unwrap().0[1], 10.);
+    assert!(rt.presented("close-queue").unwrap().0[1] < top);
     assert!(rt.presented("queue-fade").is_none());
     rt.pointer_down(x, y);
     rt.pointer_move(qx, HEIGHT - 6.);

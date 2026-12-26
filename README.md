@@ -77,13 +77,18 @@ See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-li
 - In Albums, Artists or Songs, select **Favorites** to keep only starred items. Select **All** to show everything. The artist index and discography stay together. With keyboard focus on the filter, use the arrow keys to switch.
 - In **Favorite songs**, click **Date added** (**Added** in narrow windows) for the most recently starred songs first. Click again for the oldest first. Songs without a known date come last in both directions. **All** keeps the regular song order.
 - Hover over an album cover or focus its heart with Tab to add or remove a favorite. In a narrow window the heart beside **All** stands for **Favorites**.
-- Click Title, Artist or Album to sort. Type in Songs to jump to a prefix. Double-click a track, click its play icon or press Enter to play. Space pauses or resumes.
+- In Artists, **Play** beside a release plays that album. Starting from a track continues through the discography.
+- In search results, click a song to reveal it in its album or in Songs. Back and Forward restore each query with up-to-date results. Use the play button to listen without leaving the results.
+- Click Title, Artist or Album to sort. Type in Songs to jump to a prefix. Double-click a track, click its play icon or press Enter to play. Click the current track’s indicator to pause or resume. Enter and Space activate a button with keyboard focus. Otherwise Space pauses or resumes.
 - Use Shift and Command or Ctrl for selection. Command or Ctrl with the arrow keys moves the cursor without changing the selection. Command or Ctrl with Enter toggles the current row. Add Shift to that shortcut to enqueue the selection.
+- Right-click a selected album or press Shift+F10 to queue the selected albums in grid order. You can also drag them together to the queue or a playlist.
 - Right-click a track or use Shift+F10 to add the selection to an existing playlist, a new playlist or the queue. Right-click a sidebar playlist to edit or delete it.
+- Clicking or tabbing into the queue clears the library selection and vice versa. Delete and Backspace leave both lists unchanged while a button has keyboard focus. After removal, the queue keeps keyboard focus even when empty. Press Escape or select a library row to return.
 - **Add to queue** puts tracks in **Next in queue**, ahead of the playback source. **Clear** removes only the tracks in that section. The current song keeps playing.
 - Drag songs, albums, playlists or the current track into either section. The insertion line shows where they will land. Move one or more tracks together, hover to remove a track or press Delete to remove the selection. These changes apply only to playback. Songs, favorite songs and playlists load 50 more tracks as you scroll or play near the end, including while dragging.
 - Drag selected songs within a playlist to reorder them. Drop onto a writable sidebar playlist to append songs. Escape cancels a drag.
-- Use Command or Ctrl with F for search, N for a playlist, R for sync and comma for settings. Zoom with Command or Ctrl and +, − or 0. Tab cycles through controls and Escape closes a dialog.
+- In a narrow window, click the speaker to show the volume slider and mute button.
+- Use Command or Ctrl with F for search, N for a playlist, R for sync and comma for settings. Zoom with Command or Ctrl and +, − or 0. Settings shows the current zoom and, if limited by the window, the preferred zoom. Tab cycles through controls and Escape closes a dialog.
 - In Albums, open the sort menu to switch between year, artist and recently added or change cover size. Click a credit to open that artist, or click the current title or cover to open the album. Back restores your place in the list or grid.
 - Open **Settings → Playback → Options** to check mpv or choose a binary. The audio cache limit is in **Playback**. The app checks for mpv 0.38 or newer. When available, **Copy and open terminal** puts the install command on the clipboard and opens a terminal for you to review and run it. `MUSWAG_MPV_PATH` (or `MUSWAG_MPV`) and `MUSWAG_AUDIO_DEVICE` override saved choices.
 
