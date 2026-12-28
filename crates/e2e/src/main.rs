@@ -238,19 +238,21 @@ fn playlists(mut app: App, profile: &Path, faults: &Faults, client: &Client) -> 
     })?;
     app.click("playlist-0")?;
     app.wait("id:delete")?;
-    app.wait("id:row-2")?;
     let first = app.wait("id:row-0 label:'Song 1 by Local Artist'")?;
-    // Drop above the first row midpoint, independent of row height or column layout.
+    let third = app.wait("id:row-2 label:'Song 3 by Local Artist'")?;
+    // Drag from the title area. The row centre can be an album link.
+    // Drop above the first row's midpoint to insert before it.
     let point = |node: &serde_json::Value, fraction: f64| -> Result<(f64, f64)> {
         let coord = |i: usize| node["rect"][i].as_f64().context("missing track bounds");
         Ok((
-            coord(0)? + coord(2)? * 0.5,
+            coord(0)? + coord(2)? * 0.25,
             coord(1)? + coord(3)? * fraction,
         ))
     };
-    let (x, y) = point(&app.wait("id:row-2")?, 0.5)?;
+    let (x, y) = point(&third, 0.35)?;
     let (end_x, end_y) = point(&first, 0.2)?;
     app.input(json!([{"type":"drag","x":x,"y":y,"dx":end_x-x,"dy":end_y-y,"dur":0.2}]))?;
+    app.wait("id:row-0 label:'Song 3 by Local Artist'")?;
     until("dragged order on server", || order(&[3, 1, 2]))?;
     println!("Passed playlist creation and drag reorder");
     until("server acknowledgement", || Ok(db.pending()?.is_empty()))?;
