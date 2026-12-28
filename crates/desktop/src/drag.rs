@@ -113,7 +113,9 @@ impl Music {
                                     DropTarget::Queue(count) if hit.key() == Some("queue") => {
                                         // The blank area below a short list is its final gap.
                                         let zoom = s.zoom.get();
-                                        let end = top + *count as f32 * ROW * zoom;
+                                        let end = top
+                                            + (s.layout.get().caption_height + *count as f32 * ROW)
+                                                * zoom;
                                         if let Some(&key) =
                                             s.m.queue_keys.last().filter(|_| y >= end)
                                         {
@@ -247,7 +249,7 @@ impl Music {
             && (self.m.now.is_some() || !self.m.queue_keys.is_empty())
         {
             let pos = self.queue_offset.get();
-            let top = ROW * self.pinned_queue_rows() as f32;
+            let top = layout.caption_height + ROW * self.pinned_queue_rows() as f32;
             ("queue-scroll", pos, top, top + pos.viewport[1])
         } else if (layout.nav..left).contains(&x)
             && self.m.current_playlist().is_some_and(|p| !p.readonly)

@@ -415,6 +415,7 @@ impl Music {
             let rail = inside - 2. * side;
             panel.child(
                 line()
+                    .key("player-wide")
                     .child(self.current_track(side, if side < 224. { 44. } else { 52. }))
                     .child(
                         col()

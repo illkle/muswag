@@ -487,7 +487,7 @@ fn hovered_tracks_never_dim_during_keyboard_selection_and_album_actions_tween() 
             id: item.id.clone(),
             name: item.title.clone(),
         };
-        let art = s.m.art_key(&item, true).unwrap();
+        let art = s.m.art_key(&item, Art::FULL).unwrap();
         s.m.detail = Some(item);
         let image = RgbaImage::from_pixel(32, 32, image::Rgba([218, 66, 43, 255]));
         s.events(vec![Event::Image(art, Some(image))], tx);

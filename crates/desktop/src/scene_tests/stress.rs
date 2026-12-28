@@ -157,7 +157,7 @@ fn song(i: usize, worst: bool) -> Item {
 // The circular mark makes unequal scaling visible in both orientations.
 fn artwork(m: &mut Model<Pixels>, rows: &[Item]) {
     for (i, it) in rows.iter().take(4).enumerate() {
-        let Some(key) = m.art_key(it, true) else {
+        let Some(key) = m.art_key(it, Art::FULL) else {
             continue;
         };
         let (w, h) = match i {

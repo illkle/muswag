@@ -122,6 +122,15 @@ impl Music {
             .min(width / (NAV + MAIN_MIN + if m.prefs.queue_open { QUEUE } else { 0. }))
             .min(h / 540.);
         self.zoom.set(zoom);
+        // Rune draws the caption outside our scaled content. Its button
+        // widths stay fixed in window points even as the header zooms.
+        let caption = if cfg!(windows) {
+            cx.caption_color(rgb(INK));
+            cx.titlebar_height(TOP * zoom);
+            cx.chrome_insets().trailing / zoom
+        } else {
+            0.
+        };
         let (width, h) = (width / zoom, h / zoom);
         cx.focus_ring(1.5, 2., rgb(NAV_INK));
         // Rune sizes the root to the physical viewport. Scale a logical child
@@ -135,10 +144,12 @@ impl Music {
                     .scale(zoom),
             )
         };
-        let l = m.layout(width);
+        let l = m.layout_with_caption(width, caption);
+        let pixel_scale = cx.env().scale * zoom;
+        m.set_cover_layout(pixel_scale, l.tile);
         if let Some(section) = m.settings {
             self.set_meter(false);
-            return scaled(self.settings(cx, section, width, h, l.nav));
+            return scaled(self.settings(cx, section, width, h, l));
         }
         let resized = self.layout.replace(l).main != l.main;
         let mut library = col()
@@ -174,6 +185,7 @@ impl Music {
             self.revision,
             m.generation,
             l.main.to_bits(),
+            pixel_scale.to_bits(),
             h.to_bits(),
             theme::color(INK),
         );
@@ -232,7 +244,7 @@ impl Music {
             .child(library);
         let app = if m.prefs.queue_open {
             app.child(motion::Surface::Queue.apply(
-                self.queue(l.queue, cx.is_reduced_motion()),
+                self.queue(l, cx.is_reduced_motion()),
                 cx.is_reduced_motion(),
             ))
         } else {

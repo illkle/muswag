@@ -19,6 +19,15 @@ $process = Start-Process -FilePath $setup -ArgumentList '--updated', '/S' -Wait 
 if ($process.ExitCode -ne 0 -or (Get-FileHash $exe).Hash -ne (Get-FileHash 'target\debug\muswag.exe').Hash) {
     throw 'Silent update failed to replace the previous executable'
 }
+# Check the executable itself. A shortcut with a separate .ico can hide a missing resource.
+Add-Type -Name AppIcons -Namespace Muswag -MemberDefinition @'
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    public static extern uint ExtractIconEx(string path, int index, IntPtr large, IntPtr small, uint count);
+'@
+$icons = [Muswag.AppIcons]::ExtractIconEx($exe, -1, [IntPtr]::Zero, [IntPtr]::Zero, 0)
+if ($icons -eq 0 -or $icons -eq [uint32]::MaxValue) {
+    throw 'Windows could not find an icon in the installed muswag.exe'
+}
 if ((Get-ItemProperty $uninstall).DisplayVersion -ne $version) {
     throw 'Wrong uninstall entry'
 }

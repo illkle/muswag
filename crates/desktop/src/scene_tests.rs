@@ -468,7 +468,7 @@ fn playlist_layout_stays_put_as_tracks_and_covers_arrive() {
         assert_eq!(tracks(&rt), initial);
         for i in [0, 1, 2, 100] {
             rt.update(|s, tx| {
-                let key = s.m.art_key(s.m.item(i).unwrap(), true).unwrap();
+                let key = s.m.art_key(s.m.item(i).unwrap(), Art::FULL).unwrap();
                 s.events(vec![Event::Image(key, Some(RgbaImage::new(400, 300)))], tx);
             });
             draw(&mut rt);
@@ -519,6 +519,58 @@ fn window_can_reload_after_a_ui_panic() {
     rt.click("search-icon");
     draw(&mut rt);
     assert_eq!(rt.presented_focus_key(), Some("search"));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_caption_buttons_share_the_app_header() {
+    let rt = scene();
+    let insets = rt.chrome_insets();
+    assert_eq!(insets.height, TOP);
+    let mut left = WIDTH - insets.trailing;
+    for button in ["minimize", "maximize", "close"] {
+        let [x, y, w, h] = rt.presented(&format!("rune-caption-{button}")).unwrap().0;
+        assert_eq!([x, y, h], [left, 0., TOP]);
+        assert!(w > 0.);
+        left += w;
+    }
+    assert_eq!(left, WIDTH);
+}
+
+#[cfg(windows)]
+#[test]
+fn caption_buttons_leave_library_queue_and_settings_controls_reachable() {
+    let mut rt = scene_size((900., 1240.));
+    rt.set_system_reduced_motion(true);
+    for steps in [-3, 0, 5] {
+        rt.update(|s, _| {
+            s.m.prefs.sidebar_width = NAV_MAX as u16;
+            s.m.prefs.zoom_steps = steps;
+        });
+        for (page, action) in [("Albums", "album-order-controls"), ("Songs", "shuffle")] {
+            rt.click(page);
+            draw(&mut rt);
+            let [x, _, w, _] = rt.presented("search-field").unwrap().0;
+            let [fx, _, fw, _] = rt.presented("library-filter").unwrap().0;
+            let [ax, _, aw, _] = rt.presented(action).unwrap().0;
+            let [left, _, _, h] = rt.presented("rune-caption-minimize").unwrap().0;
+            assert!(fx + fw < x && x + w < ax && ax + aw < left);
+            assert!((h - rt.presented("top-bar").unwrap().0[3]).abs() <= 1.);
+        }
+        rt.click("toggle");
+        draw(&mut rt);
+        let bottom = rt.presented("rune-caption-close").unwrap().0[3];
+        assert!(rt.presented("close-queue").unwrap().0[1] >= bottom);
+        rt.click("close-queue");
+        draw(&mut rt);
+        assert!(!rt.state.m.prefs.queue_open);
+        rt.click("server");
+        draw(&mut rt);
+        let bottom = rt.presented("rune-caption-close").unwrap().0[3];
+        assert!(rt.presented("settings-scroll").unwrap().0[1] >= bottom - 1.);
+        rt.click("close-settings");
+        draw(&mut rt);
+    }
 }
 
 #[test]
@@ -673,7 +725,10 @@ fn queue_headers_and_keyboard_follow_the_manual_section() {
     draw(&mut rt);
     assert!(rt.presented("clear-queue").is_none());
     assert_eq!(rt.presented("queue-shuffle").unwrap().1, 1.);
-    assert_eq!(rt.presented("q-12").unwrap().0[1], 3. * ROW);
+    assert_eq!(
+        rt.presented("q-12").unwrap().0[1],
+        rt.presented("queue-row-0").unwrap().0[1] + 3. * ROW
+    );
 }
 
 #[test]
@@ -857,7 +912,8 @@ fn dragging_to_queue_edge_scrolls_until_release() {
     rt.pointer_move(qx, 180.);
     draw(&mut rt);
     let [left, top, width, _] = rt.presented("queue-scroll").unwrap().0;
-    assert_eq!((top, left + width), (ROW, WIDTH));
+    let header = rt.presented("queue-row-0").unwrap().0;
+    assert_eq!((top, left + width), (header[1] + ROW, WIDTH));
     let bar = rt
         .elements()
         .into_iter()
@@ -870,7 +926,7 @@ fn dragging_to_queue_edge_scrolls_until_release() {
     assert!(bx + bw >= WIDTH - 4. && row_x + row_w < bx);
     rt.update(|_, tx| tx.scroll_to_instant("queue-scroll", 0., ROW - 10.));
     draw(&mut rt);
-    assert_eq!(rt.presented("q-1").unwrap().0[1], 10.);
+    assert_eq!(rt.presented("q-1").unwrap().0[1], header[1] + 10.);
     assert!(rt.presented("close-queue").unwrap().0[1] < top);
     assert!(rt.presented("queue-fade").is_none());
     rt.pointer_down(x, y);
@@ -1122,7 +1178,7 @@ fn settings_follow_the_scroll_position_in_both_directions() {
     let mut rt = scene();
     key(&mut rt, Key::Command(','), false, true);
     let at = |rt: &Runtime<Music>, key: &str| rt.presented(key).unwrap().0[1];
-    let playback = at(&rt, "settings-playback");
+    let playback = at(&rt, "settings-playback") - at(&rt, "settings-scroll");
     let controls = [
         "settings-playback",
         "field-5",
@@ -1456,7 +1512,7 @@ fn cover_palette_follows_artwork_across_tracks_and_sessions() {
         cover: "other".into(),
         ..Default::default()
     };
-    let key = rt.state.m.art_key(&track, true).unwrap();
+    let key = rt.state.m.art_key(&track, Art::FULL).unwrap();
     let image = RgbaImage::from_pixel(32, 32, image::Rgba([218, 77, 29, 255]));
     rt.update(|s, tx| {
         s.m.now = Some(track.clone());
@@ -1485,7 +1541,7 @@ fn cover_palette_follows_artwork_across_tracks_and_sessions() {
     rt.update(|s, _| s.m.now = Some(shared.clone()));
     assert_eq!(rt.state.playing_palette(), previous);
     // Refreshing the same cover ID must invalidate the old palette.
-    let key = rt.state.m.art_key(&shared, false).unwrap();
+    let key = rt.state.m.art_key(&shared, Art::THUMBNAIL).unwrap();
     let image = RgbaImage::from_pixel(32, 32, image::Rgba([22, 90, 225, 255]));
     rt.update(|s, tx| s.events(vec![Event::Image(key, Some(image))], tx));
     assert_eq!(rt.state.palette(&track), palette::NEUTRAL);

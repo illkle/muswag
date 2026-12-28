@@ -257,17 +257,19 @@ impl Music {
         } else {
             self.filter_kind.set(None);
         }
-        let trailing = line().w(side).justify_end();
+        let space = l.main - l.header_right - l.search_x - l.search;
+        let trailing = line().w(space).justify_end();
         let trailing = match m.view {
-            View::Albums { .. } => trailing.child(self.album_order(side < 166.)),
-            View::Songs(_) => trailing.child(self.shuffle_button(side < 122.)),
+            View::Albums { .. } => trailing.child(self.album_order(space < 166.)),
+            View::Songs(_) => trailing.child(self.shuffle_button(space < 122.)),
             _ => trailing,
         };
         line()
             .key("top-bar")
             .absolute(0., 0.)
             .size(l.main, TOP)
-            .px(l.gutter)
+            .pl(l.gutter)
+            .pr(l.header_right)
             .window_drag()
             .wheel_passes_below()
             // Hold the shade behind the floating controls, then fade it to
@@ -359,7 +361,7 @@ impl Music {
             .absolute(
                 (l.search_x + (l.search - width) / 2.)
                     .clamp(l.gutter, (l.main - l.gutter - width).max(l.gutter)),
-                (TOP + 38.) / 2. + 6.,
+                ((TOP + 38.) / 2. + 6.).max(l.caption_height),
             )
             .size(width, search.height())
             .padding(5.)

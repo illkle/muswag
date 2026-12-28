@@ -219,20 +219,12 @@ impl<I> Model<I> {
                 if !remaining.is_zero() {
                     self.waiting.get_mut().remove(&key.id);
                 }
-                removed.extend(self.cache_image(key, make(img), remaining));
+                removed.extend(self.cache_image(key, img, remaining, make));
             }
             Event::Image(key, img) if key.session == self.session => {
                 self.waiting.get_mut().remove(&key.id);
                 if let Some(img) = img {
-                    // A fresh download replaces both sizes, even if the
-                    // server reused the cover ID.
-                    if let Some(old) = self.art.remove(&Art {
-                        large: !key.large,
-                        ..key.clone()
-                    }) {
-                        removed.push(old.image);
-                    }
-                    removed.extend(self.cache_image(key, make(img), covers::LIFETIME));
+                    removed.extend(self.cache_image(key, img, covers::LIFETIME, make));
                 } else {
                     self.failed.insert(key.id, Instant::now());
                 }
@@ -261,13 +253,21 @@ impl<I> Model<I> {
         removed
     }
 
-    fn cache_image(&mut self, key: Art, image: I, remaining: Duration) -> Option<I> {
+    fn cache_image(
+        &mut self,
+        key: Art,
+        image: RgbaImage,
+        remaining: Duration,
+        make: impl FnOnce(RgbaImage) -> I,
+    ) -> Option<I> {
         self.failed.remove(&key.id);
         self.art
             .insert(
-                key,
+                key.id,
                 covers::Cached {
-                    image,
+                    side: key.side,
+                    bytes: image.as_raw().capacity(),
+                    image: make(image),
                     expires: Instant::now() + remaining,
                     last_seen: self.frame.into(),
                 },

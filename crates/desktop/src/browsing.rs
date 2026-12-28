@@ -489,14 +489,15 @@ impl<I> Model<I> {
             self.detail = data.detail;
             self.metadata = data.metadata;
             // Warm the first viewport even when the OS has suspended presentation.
-            for row in data.rows.iter().take(if self.view.tile_grid() {
-                8
+            let (count, side) = if self.view.tile_grid() {
+                (8, self.grid_side.get())
             } else if matches!(self.view, View::Songs(_)) {
-                12
+                (12, Art::THUMBNAIL)
             } else {
-                0
-            }) {
-                self.artwork(row, self.view.tile_grid());
+                (0, 0)
+            };
+            for row in data.rows.iter().take(count) {
+                self.artwork(row, side);
             }
         }
         self.total = data.total;

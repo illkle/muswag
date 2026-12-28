@@ -37,7 +37,7 @@ impl Music {
             (n * 0.14).clamp(4., 10.)
         };
         let d = el().size(n, n).radius(radius).fill(rgb(SELECT)).center();
-        if let Some(pic) = self.m.artwork(it, n > 60.) {
+        if let Some(pic) = self.m.artwork(it, self.m.cover_side(n)) {
             d.pixels_fit(pic, rune::SurfaceFit::Fill)
         } else if it.portrait {
             // Keep the avatar distinct from the selected artist's background,

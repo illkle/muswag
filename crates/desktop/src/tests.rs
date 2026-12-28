@@ -456,6 +456,99 @@ fn measured_duration_follows_the_current_occurrence() {
     assert_eq!(m.duration, 0.);
 }
 #[test]
+fn cover_resolution_follows_display_scale_and_reuses_one_image_per_id() {
+    let (mut m, requests) = model();
+    let item = Item {
+        cover: "cover".into(),
+        ..Default::default()
+    };
+    for (scale, side) in [(1., 200), (1.25, 256), (1.5, 256), (2., 400)] {
+        m.set_cover_layout(scale, 186.);
+        assert_eq!(m.grid_side.get(), side);
+        assert_eq!(m.cover_side(170.), side);
+        assert_eq!(m.cover_side(40.), Art::THUMBNAIL);
+    }
+    let key = m.art_key(&item, 200).unwrap();
+    m.update(
+        Event::CachedImage(key, RgbaImage::new(200, 200), covers::LIFETIME),
+        drop,
+    );
+    // Keep painting the current image while the larger one is prepared.
+    for _ in 0..2 {
+        assert!(m.artwork(&item, Art::FULL).is_some());
+    }
+    let Request::Art(key, _) = requests.try_recv().unwrap() else {
+        panic!("no upgrade")
+    };
+    assert_eq!(key.side, Art::FULL);
+    // The source may have fewer pixels than we requested.
+    let released = m.update(
+        Event::CachedImage(key, RgbaImage::new(300, 300), covers::LIFETIME),
+        drop,
+    );
+    assert_eq!(released.len(), 1);
+    assert_eq!(m.art.len(), 1);
+    for side in [Art::THUMBNAIL, 200, Art::FULL] {
+        assert!(m.artwork(&item, side).is_some());
+    }
+    assert!(requests.is_empty());
+}
+
+#[test]
+fn smaller_album_cards_release_scrolled_off_images_earlier() {
+    let (mut m, _) = model();
+    m.view = View::Albums { favorites: false };
+    m.set_cover_layout(1., 186.);
+    for i in 0..80 {
+        let row = Item {
+            cover: i.to_string(),
+            ..Default::default()
+        };
+        let key = m.art_key(&row, m.grid_side.get()).unwrap();
+        m.update(Event::Image(key, Some(RgbaImage::new(200, 200))), drop);
+        m.begin_frame(drop);
+    }
+    assert_eq!(m.art.len(), 40);
+    assert!(m.art.contains_key("79"));
+    assert!(!m.art.contains_key("0"));
+}
+
+#[test]
+fn scrolling_evicts_old_covers_by_decoded_size() {
+    let (mut m, requests) = model();
+    let rows = (0..200)
+        .map(|i| Item {
+            cover: i.to_string(),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    // Keep a small thumbnail in view while scrolling past full covers.
+    let thumb = m.art_key(&rows[0], Art::THUMBNAIL).unwrap();
+    m.update(Event::Image(thumb, Some(RgbaImage::new(96, 96))), drop);
+    for (i, row) in rows.iter().enumerate().skip(1) {
+        let key = m.art_key(row, Art::FULL).unwrap();
+        let img = RgbaImage::new(400, 400);
+        let event = if i % 2 == 0 {
+            Event::CachedImage(key, img, covers::LIFETIME)
+        } else {
+            Event::Image(key, Some(img))
+        };
+        m.update(event, drop);
+        assert!(m.artwork(&rows[0], Art::THUMBNAIL).is_some());
+        assert!(m.artwork(row, Art::FULL).is_some());
+        m.begin_frame(drop);
+    }
+    let full = (covers::MEMORY_TARGET - 96 * 96 * 4) / (400 * 400 * 4);
+    assert_eq!(m.art.len(), full + 1);
+    for row in rows.iter().rev().take(full) {
+        assert!(m.artwork(row, Art::FULL).is_some());
+    }
+    assert!(requests.is_empty());
+    assert!(m.artwork(&rows[1], Art::FULL).is_none());
+    assert!(matches!(requests.try_recv(), Ok(Request::Art(..))));
+}
+
+#[test]
 fn a_large_visible_grid_does_not_evict_itself() {
     let (mut m, requests) = model();
     let rows = (0..220)
@@ -468,23 +561,23 @@ fn a_large_visible_grid_does_not_evict_itself() {
         let key = Art {
             session: m.session,
             id: row.cover.clone(),
-            large: true,
+            side: Art::FULL,
         };
         m.update(Event::Image(key, Some(RgbaImage::new(1, 1))), |_| ());
     }
     for _ in 0..3 {
         m.begin_frame(|_| panic!("evicted visible cover"));
         for row in &rows {
-            assert!(m.artwork(row, true).is_some());
+            assert!(m.artwork(row, Art::FULL).is_some());
         }
     }
     assert!(requests.is_empty());
     m.begin_frame(|_| ());
-    m.artwork(&rows[0], true);
+    m.artwork(&rows[0], Art::FULL);
     let mut evictions = 0;
     m.begin_frame(|_| evictions += 1);
     assert_eq!(evictions, 60);
-    assert!(m.artwork(&rows[0], true).is_some());
+    assert!(m.artwork(&rows[0], Art::FULL).is_some());
 }
 #[test]
 fn disjoint_selection_resolves_in_library_order() {
@@ -541,7 +634,7 @@ fn new_session_releases_images_and_ignores_late_artwork() {
     let key = Art {
         session: m.session,
         id: "art".into(),
-        large: false,
+        side: Art::THUMBNAIL,
     };
     m.update(
         Event::Image(key.clone(), Some(RgbaImage::default())),
@@ -567,17 +660,17 @@ fn expired_art_survives_refresh_failure_and_clear_rejects_late_downloads() {
         ..Default::default()
     };
     m.begin_frame(drop);
-    let key = m.art_key(&item, false).unwrap();
-    assert!(m.artwork(&item, false).is_none());
+    let key = m.art_key(&item, Art::THUMBNAIL).unwrap();
+    assert!(m.artwork(&item, Art::THUMBNAIL).is_none());
     assert!(matches!(requests.try_recv(), Ok(Request::Art(..))));
     m.update(
         Event::CachedImage(key.clone(), RgbaImage::default(), Duration::ZERO),
         |_| (),
     );
-    assert!(m.artwork(&item, false).is_some());
+    assert!(m.artwork(&item, Art::THUMBNAIL).is_some());
     assert!(requests.is_empty());
     m.update(Event::Image(key.clone(), None), |_| ());
-    assert!(m.artwork(&item, false).is_some());
+    assert!(m.artwork(&item, Art::THUMBNAIL).is_some());
     assert!(requests.is_empty());
     m.act(Action::ClearCovers);
     assert!(matches!(requests.try_recv(),Ok(Request::ClearCovers(s)) if s==key.session));

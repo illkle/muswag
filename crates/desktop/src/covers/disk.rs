@@ -72,11 +72,9 @@ impl Disk {
 
     pub fn read(&self, key: &str, side: u32) -> Option<(RgbaImage, Duration)> {
         let path = self.file(key, side);
-        let mut file = fs::File::open(path).ok()?;
+        let file = fs::File::open(path).ok()?;
         let modified = file.metadata().ok()?.modified().ok()?;
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut file, &mut bytes).ok()?;
-        let image = decode(&bytes)?;
+        let image = decode(std::io::BufReader::new(file))?;
         if let Some(entry) = self.index.lock().unwrap().entries.get_mut(key) {
             entry.used = SystemTime::now();
         }

@@ -62,7 +62,9 @@ The playing row shows a soft gradient with three slowly orbiting highlights. Bas
 
 The seek bar shows played audio in the foreground and downloaded sections in a muted shade. Gaps show sections still missing after a seek. The mapping from file bytes to time is approximate for variable bitrate recordings. When the file size is unknown or disk caching is off, the bar uses mpv’s seekable time ranges if available. If playback has to wait for 250 ms, a soft highlight travels from left to right along the bar. It turns red during reconnection and stays still with reduced motion. Background downloads, quick seeks and cache hits skip the animation. The title and artist remain visible throughout.
 
-The artwork cache stores full covers and thumbnails together under a 512 MB limit per profile. It removes the least recently used covers first. When you view a cover after seven days, muswag shows the cached copy while it checks for a replacement. If the server is offline, the cached copy stays available. To remove all cached covers in this profile, open **Settings → Server & sync → Cover cache → Clear cache**. Visible artwork downloads again on demand.
+The disk cache stores full covers and thumbnails together under a 512 MB limit per profile. It removes the least recently used covers first. When you view a cover after seven days, muswag shows the cached copy while it checks for a replacement. If the server is offline, the cached copy stays available. To remove all cached covers in this profile, open **Settings → Server & sync → Cover cache → Clear cache**. Visible artwork downloads again on demand.
+
+Album cards use covers sized for the display scale and app zoom. The in-memory cache keeps one decoded image per cover and targets 6–24 MiB in album grids, depending on card size. Other views target 24 MiB. Visible covers can exceed that target. Older covers are released as you scroll.
 
 The shared artwork cache supplies cover pixels for Material Color Utilities’ Celebi quantizer and Score ranking. A background worker keeps the ranked colours and tonal accents in memory by server session and cover ID. Missing, loading and monochrome covers use neutral greys.
 
@@ -72,6 +74,7 @@ See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-li
 
 ## Controls
 
+- On Windows, use the buttons at the top right to minimize, maximize, restore or close the window. Drag empty space in the top bar to move the window or double-click to maximize or restore it.
 - Drag the inner edge of the sidebar or queue to resize it. Double-click the divider to restore its default width. Muswag remembers both widths and leaves room for the library in narrow windows.
 - In Home, scroll **Recently played** and **Frequently played** independently with a horizontal swipe, a mouse wheel or a drag. Play counts appear in **Frequently played**.
 - In Albums, Artists or Songs, select **Favorites** to keep only starred items. Select **All** to show everything. The artist index and discography stay together. With keyboard focus on the filter, use the arrow keys to switch.

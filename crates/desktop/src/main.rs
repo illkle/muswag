@@ -153,6 +153,10 @@ fn desktop_app() -> App<Music> {
         min_size: Some((900., 600.)),
         ..AppSpec::new("muswag", (WIDTH, HEIGHT), || unreachable!(), Music::view)
     });
+    // Overlay the Windows caption buttons on our own header. This also
+    // prevents Rune from attaching a separate Win32 menu bar.
+    #[cfg(windows)]
+    let app = app.titlebar(rune::Titlebar::new(TOP));
     commands::menus(app)
         .chrome(rune::Chrome {
             // Align the native buttons with the sidebar icons and history arrows.
@@ -175,6 +179,9 @@ fn main() {
         }
         return;
     }
+    // Use the same icon group as Explorer for the taskbar and Alt+Tab.
+    #[cfg(windows)]
+    rune::set_app_icon_resource(1);
     let app = desktop_app();
     let handle = app.handle();
     app.prewarm_shaders([playing::SHADER.clone()])

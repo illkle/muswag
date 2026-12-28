@@ -5,8 +5,8 @@ version = "0.1.0"
 publish.workspace = true
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
-rune-kit-core = { default-features = false, git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "b78a8852b1348eb025400c1cc30b784f3bc2955b" }
+rune-kit-core = { default-features = false, git = "https://github.com/anomalyco/rune", rev = "b78a8852b1348eb025400c1cc30b784f3bc2955b" }
 muswag-library = { path = "../library" }
 async-channel = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
@@ -27,6 +27,9 @@ libc = "0.2"
 
 [features]
 snap = []
+
+[build-dependencies]
+embed-resource = "3.0.12"
 
 [dev-dependencies]
 tiny_http = "0.12"

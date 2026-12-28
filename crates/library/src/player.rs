@@ -1,4 +1,6 @@
 //! mpv receives the local playback URL over IPC, never in argv.
+#[cfg(windows)]
+mod job;
 pub(crate) mod meter;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -33,10 +35,23 @@ pub enum Update {
     Exited,
 }
 pub struct Player {
-    child: Child,
+    _process: Process,
     meter: meter::Meter,
     pipe: Pipe,
     generation: u64,
+}
+
+struct Process {
+    child: Child,
+    #[cfg(windows)]
+    job: std::os::windows::io::OwnedHandle,
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 /// A replacement can acknowledge before mpv finishes announcing the old
@@ -134,34 +149,36 @@ impl Decoder {
 }
 
 #[cfg(unix)]
-fn spawn(cmd: &mut Command) -> Result<(Child, Pipe)> {
+fn spawn(cmd: &mut Command) -> Result<(Process, Pipe)> {
     let (parent, child) = Pipe::pair()?;
     let fd: std::os::fd::OwnedFd = child.into();
-    let process = cmd
+    let child = cmd
         .stdin(Stdio::from(fd))
         .arg("--input-ipc-client=fd://0")
         .spawn()?;
-    Ok((process, parent))
+    Ok((Process { child }, parent))
 }
 #[cfg(windows)]
-fn spawn(cmd: &mut Command) -> Result<(Child, Pipe)> {
+fn spawn(cmd: &mut Command) -> Result<(Process, Pipe)> {
     use std::{fs::OpenOptions, os::windows::process::CommandExt, time::Duration};
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
     let pipe = format!(r"\\.\pipe\muswag-{:032x}", rand::random::<u128>());
-    let mut child = cmd
-        .creation_flags(0x08000000)
+    let job = job::create()?;
+    let child = cmd
+        .creation_flags(CREATE_NO_WINDOW)
         .arg(format!("--input-ipc-server={pipe}"))
         .spawn()?;
+    let mut process = Process { child, job };
+    job::assign(&process.job, &process.child)?;
     for _ in 0..100 {
         if let Ok(file) = OpenOptions::new().read(true).write(true).open(&pipe) {
-            return Ok((child, file));
+            return Ok((process, file));
         }
-        if child.try_wait()?.is_some() {
+        if process.child.try_wait()?.is_some() {
             break;
         }
         thread::sleep(Duration::from_millis(40));
     }
-    let _ = child.kill();
-    let _ = child.wait();
     bail!("mpv did not open its control pipe")
 }
 impl Player {
@@ -210,11 +227,11 @@ impl Player {
         } else if !audio.is_empty() {
             cmd.arg(format!("--audio-device={audio}"));
         }
-        let (mut child, pipe) =
+        let (mut process, pipe) =
             spawn(&mut cmd).context("Could not start mpv. Install mpv or set MUSWAG_MPV")?;
         let mut player = Self {
-            meter: meter::Meter::drain(child.stdout.take().unwrap()),
-            child,
+            meter: meter::Meter::drain(process.child.stdout.take().unwrap()),
+            _process: process,
             pipe,
             generation: 0,
         };
@@ -317,13 +334,6 @@ impl Player {
         self.command(json!(["stop"]))
     }
 }
-impl Drop for Player {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

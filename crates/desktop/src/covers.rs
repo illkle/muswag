@@ -21,8 +21,14 @@ use std::{
 
 pub type Priority = Arc<AtomicU64>;
 
+// Decoded RGBA pixels, independent of the on-disk PNG cache.
+pub(crate) const MEMORY_TARGET: usize = 24 * 1024 * 1024;
+
 pub struct Cached<I> {
     pub image: I,
+    // Requested size, even if the source itself was smaller.
+    pub side: u32,
+    pub bytes: usize,
     pub expires: Instant,
     pub last_seen: std::cell::Cell<u64>,
 }
@@ -43,39 +49,42 @@ impl Job {
     }
     fn cached(&self, disk: &Disk) -> Option<(RgbaImage, Duration)> {
         let key = self.key();
-        if !self.art.large
-            && let Some(small) = disk.read(&key, 96)
+        if self.art.side == Art::THUMBNAIL
+            && let Some(small) = disk.read(&key, Art::THUMBNAIL)
         {
             return Some(small);
         }
-        let (full, remaining) = disk.read(&key, 400)?;
-        Some((self.sized(disk, &key, full, remaining), remaining))
+        let (full, remaining) = disk.read(&key, Art::FULL)?;
+        Some((self.sized(disk, &key, full, remaining)?, remaining))
     }
-    fn sized(&self, disk: &Disk, key: &str, full: RgbaImage, remaining: Duration) -> RgbaImage {
-        if self.art.large {
-            return full;
+    fn sized(
+        &self,
+        disk: &Disk,
+        key: &str,
+        full: RgbaImage,
+        remaining: Duration,
+    ) -> Option<RgbaImage> {
+        let small = fit(full, self.art.side)?;
+        if self.art.side == Art::THUMBNAIL {
+            let _ = disk.save(key, self.art.session, Art::THUMBNAIL, &small, remaining);
         }
-        let small = fit(full, 96);
-        let _ = disk.save(key, self.art.session, 96, &small, remaining);
-        small
+        Some(small)
     }
     fn fetch(&self, disk: &Disk) -> Option<RgbaImage> {
-        let data = self.client.cover(&self.art.id, 400).ok()?;
-        let full = fit(decode(&data)?, 400);
+        let data = self.client.cover(&self.art.id, Art::FULL).ok()?;
+        let full = fit(decode(Cursor::new(data))?, Art::FULL)?;
         let key = self.key();
         if disk
-            .save(&key, self.art.session, 400, &full, LIFETIME)
+            .save(&key, self.art.session, Art::FULL, &full, LIFETIME)
             .is_err()
         {
-            return Some(if self.art.large { full } else { fit(full, 96) });
+            return fit(full, self.art.side);
         }
-        Some(self.sized(disk, &key, full, LIFETIME))
+        self.sized(disk, &key, full, LIFETIME)
     }
 }
-fn decode(data: &[u8]) -> Option<RgbaImage> {
-    let mut reader = ImageReader::new(Cursor::new(data))
-        .with_guessed_format()
-        .ok()?;
+fn decode(data: impl std::io::BufRead + std::io::Seek) -> Option<RgbaImage> {
+    let mut reader = ImageReader::new(data).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(96 * 1024 * 1024);
     limits.max_image_width = Some(8192);
@@ -83,16 +92,14 @@ fn decode(data: &[u8]) -> Option<RgbaImage> {
     reader.limits(limits);
     Some(reader.decode().ok()?.into_rgba8())
 }
-fn fit(img: RgbaImage, side: u32) -> RgbaImage {
-    let edge = img.width().max(img.height());
-    if edge <= side {
-        return img;
+fn fit(img: RgbaImage, side: u32) -> Option<RgbaImage> {
+    let (w, h) = img.dimensions();
+    if w.max(h) <= side {
+        return Some(img);
     }
-    image::imageops::thumbnail(
-        &img,
-        (img.width() * side / edge).max(1),
-        (img.height() * side / edge).max(1),
-    )
+    let (nw, nh) = rune::image::scaled_dimensions(w, h, side);
+    let pixels = rune::downsample_rgba(w, h, &img, nw, nh).ok()?;
+    RgbaImage::from_raw(nw, nh, pixels)
 }
 fn newest(queue: &mut Vec<Job>) -> Option<Job> {
     let index = queue
@@ -210,7 +217,7 @@ mod tests {
             art: Art {
                 session: 0,
                 id: id.into(),
-                large: false,
+                side: Art::THUMBNAIL,
             },
             priority: Arc::new(AtomicU64::new(1)),
         }
@@ -285,7 +292,7 @@ mod tests {
     }
 
     #[test]
-    fn one_download_serves_both_sizes_and_repairs_bad_thumbnails() {
+    fn one_download_serves_all_sizes_and_repairs_bad_thumbnails() {
         let dir = tempfile::tempdir().unwrap();
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut j = job(&server, "album");
@@ -297,7 +304,10 @@ mod tests {
         fs::write(&thumb, b"truncated").unwrap();
         assert_eq!(j.cached(&disk).unwrap().0.dimensions(), (96, 48));
         assert_eq!(disk.read(&j.key(), 96).unwrap().0.dimensions(), (96, 48));
-        j.art.large = true;
+        j.art.side = 200;
+        assert_eq!(j.cached(&disk).unwrap().0.dimensions(), (200, 100));
+        assert!(!disk.file(&j.key(), 200).exists());
+        j.art.side = Art::FULL;
         assert_eq!(j.cached(&disk).unwrap().0.dimensions(), (400, 200));
     }
 

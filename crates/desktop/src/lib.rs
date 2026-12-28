@@ -32,7 +32,7 @@ pub use muswag_library::personal::Media;
 use muswag_library::personal::{Counts, Resource, Stars};
 use muswag_library::{Change, Playlist};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     ops::Range,
     sync::Arc,
@@ -103,13 +103,16 @@ impl Default for Preferences {
 pub struct Art {
     session: u64,
     id: String,
-    large: bool,
+    side: u32,
 }
 
 impl Art {
+    pub const THUMBNAIL: u32 = 96;
+    pub const FULL: u32 = 400;
+
     pub fn thumbnail(&self) -> Self {
         Self {
-            large: false,
+            side: Self::THUMBNAIL,
             ..self.clone()
         }
     }
@@ -199,7 +202,9 @@ pub struct Model<I> {
     pub online: bool,
     pub loading: bool,
     album_art: HashMap<String, String>,
-    art: HashMap<Art, covers::Cached<I>>,
+    art: HashMap<String, covers::Cached<I>>,
+    pixel_scale: Cell<f32>,
+    grid_side: Cell<u32>,
     failed: HashMap<String, Instant>,
     frame: u64,
     waiting: RefCell<HashMap<String, covers::Priority>>,
@@ -330,6 +335,8 @@ impl<I> Model<I> {
             online: false,
             loading: true,
             art: HashMap::new(),
+            pixel_scale: Cell::new(1.),
+            grid_side: Cell::new(Art::FULL),
             failed: HashMap::new(),
             frame: 1,
             album_art: HashMap::new(),
@@ -353,8 +360,16 @@ impl<I> Model<I> {
     pub fn begin_frame(&mut self, mut release: impl FnMut(I)) {
         // Use the previous complete frame to protect everything on screen.
         // On wide displays the visible set alone can exceed the cache target.
-        const TARGET: usize = 160;
-        if self.art.len() > TARGET {
+        const MAX_ENTRIES: usize = 160;
+        // Keep roughly the same number of cards on low- and high-DPI screens.
+        let target = if self.view.tile_grid() {
+            let side = self.grid_side.get() as usize;
+            (40 * side * side * 4).clamp(6 * 1024 * 1024, covers::MEMORY_TARGET)
+        } else {
+            covers::MEMORY_TARGET
+        };
+        let mut bytes: usize = self.art.values().map(|v| v.bytes).sum();
+        if bytes > target || self.art.len() > MAX_ENTRIES {
             let mut candidates = self
                 .art
                 .iter()
@@ -362,8 +377,12 @@ impl<I> Model<I> {
                 .map(|(key, v)| (v.last_seen.get(), key.clone()))
                 .collect::<Vec<_>>();
             candidates.sort_unstable_by_key(|(age, _)| *age);
-            for (_, key) in candidates.into_iter().take(self.art.len() - TARGET) {
+            for (_, key) in candidates {
+                if bytes <= target && self.art.len() <= MAX_ENTRIES {
+                    break;
+                }
                 if let Some(old) = self.art.remove(&key) {
+                    bytes -= old.bytes;
                     release(old.image);
                 }
             }
@@ -384,28 +403,44 @@ impl<I> Model<I> {
             .filter(|id| !id.is_empty())
             .map_or(&item.cover, String::as_str)
     }
-    pub fn art_key(&self, item: &Item, large: bool) -> Option<Art> {
+    pub fn set_cover_layout(&self, scale: f32, tile: f32) {
+        self.pixel_scale.set(scale);
+        self.grid_side
+            .set(self.cover_side(tile - 2. * CONTENT_INSET));
+    }
+
+    pub fn cover_side(&self, edge: f32) -> u32 {
+        // Keep list thumbnails cheap. Round cards up in steps so a small
+        // resize doesn't require decoding the entire grid again.
+        if edge <= 60. {
+            return Art::THUMBNAIL;
+        }
+        let pixels = edge * self.pixel_scale.get();
+        [Art::THUMBNAIL, 160, 200, 256, 320]
+            .into_iter()
+            .find(|&side| side as f32 >= pixels)
+            .unwrap_or(Art::FULL)
+    }
+
+    pub fn art_key(&self, item: &Item, side: u32) -> Option<Art> {
         let id = self.cover_id(item);
         (!id.is_empty()).then(|| Art {
             session: self.session,
             id: id.into(),
-            large,
+            side,
         })
     }
 
-    pub fn artwork(&self, item: &Item, large: bool) -> Option<&I> {
+    pub fn artwork(&self, item: &Item, side: u32) -> Option<&I> {
         use std::sync::atomic::Ordering;
-        let key = self.art_key(item, large)?;
-        let id = key.id.as_str();
-        let found = self.art.get_key_value(&key).or_else(|| {
-            self.art.get_key_value(&Art {
-                large: !large,
-                ..key.clone()
-            })
-        });
-        if let Some((cached_key, hit)) = found {
+        let id = self.cover_id(item);
+        if id.is_empty() {
+            return None;
+        }
+        let found = self.art.get(id);
+        if let Some(hit) = found {
             hit.last_seen.set(self.frame);
-            if (!large || cached_key.large) && Instant::now() < hit.expires {
+            if hit.side >= side && Instant::now() < hit.expires {
                 return Some(&hit.image);
             }
         }
@@ -420,9 +455,14 @@ impl<I> Model<I> {
             let priority = covers::Priority::default();
             priority.store(self.frame, Ordering::Relaxed);
             waiting.insert(id.into(), priority.clone());
+            let key = Art {
+                session: self.session,
+                id: id.into(),
+                side: found.map_or(side, |hit| side.max(hit.side)),
+            };
             self.send(Request::Art(key, priority));
         }
-        found.map(|(_, hit)| &hit.image)
+        found.map(|hit| &hit.image)
     }
     pub fn status(&self) -> &str {
         if !self.error.is_empty() {

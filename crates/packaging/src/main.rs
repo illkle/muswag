@@ -2,7 +2,6 @@
 mod feed;
 
 use anyhow::{Context, Result, bail, ensure};
-use image::codecs::ico::{IcoEncoder, IcoFrame};
 use semver::Version;
 use std::{env, fs, path::Path, process::Command};
 
@@ -20,15 +19,7 @@ fn run(dir: &Path, program: &str, args: &[&str]) -> Result<()> {
 
 fn windows(dir: &Path, input: &Path, version: &Version) -> Result<()> {
     fs::copy(input.join("muswag.exe"), dir.join("muswag.exe"))?;
-    let icon = image::open(ICON)?;
-    let frames = [16, 32, 48, 256]
-        .into_iter()
-        .map(|size| {
-            let pixels = icon.thumbnail(size, size).into_rgba8();
-            IcoFrame::as_png(&pixels, size, size, image::ExtendedColorType::Rgba8)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    IcoEncoder::new(fs::File::create(dir.join("muswag.ico"))?).encode_images(&frames)?;
+    fs::copy("crates/desktop/icons/muswag.ico", dir.join("muswag.ico"))?;
     fs::write(dir.join("installer.nsi"), include_str!("../installer.nsi"))?;
     let switch = if cfg!(windows) { "/" } else { "-" };
     run(

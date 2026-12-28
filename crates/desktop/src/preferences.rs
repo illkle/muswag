@@ -63,17 +63,22 @@ impl Music {
         section: Section,
         width: f32,
         height: f32,
-        nav_width: f32,
+        layout: Layout,
     ) -> El {
+        let nav_width = layout.nav;
         let m = &self.m;
         let compact = width - nav_width < 840. - NAV;
         let inset = ((width - nav_width - 756.) / 2.).max(if compact { 18. } else { 32. });
         let mut links = sidebar_links();
         // Read a threshold, not every scroll position. Rune invalidates the
         // highlight only as a heading crosses the top of the reading area.
+        let top = cx
+            .window_layout_with("settings-scroll", |rect| rect[1])
+            .unwrap_or(0.);
         let mut active = Section::General;
         for (page, ..) in SECTIONS {
-            if cx.window_layout_with(page.anchor(), |rect| rect[1] <= 84.) == Some(true) {
+            if cx.window_layout_with(page.anchor(), move |rect| rect[1] <= top + 84.) == Some(true)
+            {
                 active = page;
             }
         }
@@ -86,7 +91,9 @@ impl Music {
         {
             // In tall windows Playback and Server & sync can share the
             // same final position. Honor the clicked link if both fit.
-            active = if cx.window_layout_with(section.anchor(), |r| r[1] >= -1.) == Some(true) {
+            active = if cx.window_layout_with(section.anchor(), move |r| r[1] >= top - 1.)
+                == Some(true)
+            {
                 section
             } else {
                 Section::ServerSync
@@ -106,17 +113,18 @@ impl Music {
             links = links.child(item);
             let mut section = col()
                 .key(page.anchor())
-                .pt(23.)
+                .pt(if layout.caption_height > 0. { 6. } else { 23. })
                 .gap(22.)
                 .child(weight(title, 22., INK, 660.).window_drag());
             if page == Section::ServerSync {
                 section = section.pb(26.);
             }
-            let block = col().gap(if compact { 12. } else { 15. });
+            let gap = if compact { 12. } else { 15. };
+            let block = col().gap(gap);
             let fields = match page {
                 Section::General => self.general(block, compact),
                 Section::Playback => self.playback_settings(block),
-                Section::ServerSync => self.server_settings(block, compact),
+                Section::ServerSync => self.server_settings(block, compact, gap),
                 Section::Logout => unreachable!(),
             };
             content = content.child(section.child(fields));
@@ -177,16 +185,20 @@ impl Music {
         .child(el().grow(1.))
         .child(footer)
         .child(self.resize_handle(Pane::Sidebar, nav_width));
-        let mut main = col().grow(1.).min_w(0.).child(
-            col()
-                .key("settings-scroll")
-                .grow(1.)
-                .min_h(0.)
-                .px(inset)
-                .scroll(ScrollSpec::default())
-                .child(content)
-                .scroll_bar_styled(bar_style()),
-        );
+        let mut main = col()
+            .grow(1.)
+            .min_w(0.)
+            .child(el().h(layout.caption_height).window_drag())
+            .child(
+                col()
+                    .key("settings-scroll")
+                    .grow(1.)
+                    .min_h(0.)
+                    .px(inset)
+                    .scroll(ScrollSpec::default())
+                    .child(content)
+                    .scroll_bar_styled(bar_style()),
+            );
         if !m.error.is_empty() || !m.progress.is_empty() {
             let message = if m.error.is_empty() {
                 prose(&m.progress, 13., DIM)
@@ -479,6 +491,7 @@ impl Music {
             account
                 .child(
                     line()
+                        .key("server-icon")
                         .size(40., 40.)
                         .center()
                         .radius(10.)
@@ -496,7 +509,7 @@ impl Music {
         ))
     }
 
-    fn server_settings(&self, body: El, compact: bool) -> El {
+    fn server_settings(&self, body: El, compact: bool, gap: f32) -> El {
         let m = &self.m;
         let account = if m.settings == Some(Section::Logout) {
             self.logout_settings()
@@ -519,7 +532,12 @@ impl Music {
                 .gap(8.)
                 .child(self.icon(WarningCircle, INK))
                 .child(weight("Pending changes", 15., INK, 560.));
-            body = self.pending_settings(body.child(divider()).child(title), compact);
+            let pending = col()
+                .key("pending-changes")
+                .gap(gap)
+                .child(divider())
+                .child(title);
+            body = body.child(self.pending_settings(pending, compact));
         }
         self.refresh_settings(body, compact)
     }

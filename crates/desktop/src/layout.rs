@@ -57,17 +57,19 @@ pub struct Layout {
     pub date_added: f32,
     pub search: f32,
     pub search_x: f32,
+    pub header_right: f32,
+    pub caption_height: f32,
     pub player_inset: f32,
 }
 
 impl Layout {
     pub fn new(width: f32, queue: bool, detail: bool) -> Self {
-        Self::with_panels(width, NAV, if queue { QUEUE } else { 0. }, detail)
+        Self::with_panels(width, NAV, if queue { QUEUE } else { 0. }, detail, 0.)
     }
 
-    fn with_panels(width: f32, nav: f32, queue: f32, detail: bool) -> Self {
+    fn with_panels(width: f32, nav: f32, queue: f32, detail: bool, caption: f32) -> Self {
         let main = width - nav - queue;
-        let gutter = if main < 560. { 16. } else { 28. };
+        let gutter: f32 = if main < 560. { 16. } else { 28. };
         // Both cover tiles and rows have an 8pt inset inside the hit area.
         let list = (main - 2. * (gutter - CONTENT_INSET)).max(1.);
         let cols = ((list / 180.) as usize).max(1);
@@ -90,9 +92,22 @@ impl Layout {
             ((available - 12.) * 0.45).min(list * 0.5 - 170.).max(96.)
         };
         let title = available - album - if album > 0. { 12. } else { 0. };
-        // Center the field in the library, excluding the sidebar and queue.
-        // At the minimum width both sides still fit two 38pt segments.
-        let search = ((main - 2. * gutter) * 0.46).round().clamp(148., 420.);
+        // A visible queue takes the caption buttons above its own content.
+        // Otherwise fit the library actions between search and the buttons.
+        let header_right = if queue > 0. {
+            gutter
+        } else {
+            gutter.max(caption + 8.)
+        };
+        let space = main - 2. * header_right;
+        // A compact sort or shuffle button needs 36 points plus an 8 point gap.
+        // Keep search centred until that would leave too little room to type.
+        const ACTION: f32 = 36. + 8.;
+        let search = (space * 0.46)
+            .round()
+            .clamp(148., 420.)
+            .min((space - 2. * ACTION).max(104.));
+        let search_x = ((main - search) / 2.).min(main - header_right - ACTION - search);
         Self {
             nav,
             queue,
@@ -106,7 +121,9 @@ impl Layout {
             date_added: 0.,
             player_inset: ((main - 1100.) / 2.).max(gutter),
             search,
-            search_x: (main - search) / 2.,
+            search_x,
+            header_right,
+            caption_height: if caption > 0. { TOP } else { 0. },
         }
     }
 
@@ -146,6 +163,10 @@ impl Layout {
 
 impl<I> Model<I> {
     pub fn layout(&self, width: f32) -> Layout {
+        self.layout_with_caption(width, 0.)
+    }
+
+    pub fn layout_with_caption(&self, width: f32, caption: f32) -> Layout {
         let artist = matches!(self.view, View::Discography { .. });
         // Fit a narrow window without overwriting the user's preferred sizes.
         let (nav, queue) = match self.panel_preview {
@@ -169,6 +190,7 @@ impl<I> Model<I> {
             nav,
             queue,
             artist || matches!(self.view, View::Album { .. }),
+            caption,
         );
         if matches!(self.view, View::Album { .. }) && !self.show_credits && layout.album > 0. {
             layout.title += layout.album + 12.;
@@ -198,7 +220,7 @@ impl<I> Model<I> {
             layout.tile = layout.list / layout.cols as f32;
         }
         if artist {
-            let compact = Layout::with_panels(width - layout.index_width(), nav, queue, true);
+            let compact = Layout::with_panels(width - layout.index_width(), nav, queue, true, 0.);
             layout.title = compact.title;
             layout.album = compact.album;
             layout.list = compact.list;
