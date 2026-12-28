@@ -80,7 +80,7 @@ impl Music {
         match m.view {
             View::Home => return self.home(l, height),
             View::Discography { .. } => return self.discography(l, use_shader),
-            View::Artist { .. } => return self.artist_page(l),
+            View::Artist { .. } => return self.artist_page(l, height),
             _ => (),
         }
         let mut page = self.viewport(l.gutter - CONTENT_INSET);
@@ -92,12 +92,13 @@ impl Music {
         } else {
             let list = col().key("items").w_full().growth(GrowthSpec::default());
             let body = if m.view.tile_grid() {
-                list.virtual_grid(
+                let grid = list.virtual_grid(
                     m.total,
                     (l.tile, l.tile + TILE_CAPTION),
                     |_: &Self, i| format!("tile-{i}").into(),
                     move |s, i| s.tile(i, l.tile),
-                )
+                );
+                Self::album_grid(grid, l, height)
             } else {
                 list.virtual_rows(
                     m.total,
@@ -115,6 +116,7 @@ impl Music {
     }
 
     pub(super) fn view(&self, cx: &mut Cx<Self>) -> El {
+        self.library_dirty.set(false);
         theme::update(self.m.prefs.theme, cx.system_dark());
         let (width, h) = cx.window_size();
         let m = &self.m;

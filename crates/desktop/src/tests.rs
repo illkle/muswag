@@ -8,6 +8,55 @@ fn model() -> (Model<()>, async_channel::Receiver<Request>) {
     model.view = View::songs();
     (model, requests)
 }
+
+#[test]
+fn volume_drag_unmutes_skips_duplicate_steps_and_commits_on_release() {
+    let (mut m, requests) = model();
+    m.update(Event::Volume(70, true), drop);
+    m.act(Action::Volume {
+        fraction: 0.703,
+        save: false,
+    });
+    assert!(!m.muted);
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::Control(Control::Volume {
+            percent: 70,
+            muted: false,
+            save: false
+        }))
+    ));
+    m.act(Action::Volume {
+        fraction: 0.704,
+        save: false,
+    });
+    assert!(requests.is_empty());
+    m.update(Event::Transport(Default::default()), drop);
+    assert_eq!(m.volume, 0.704);
+    m.act(Action::Volume {
+        fraction: 0.704,
+        save: true,
+    });
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::Control(Control::Volume {
+            percent: 70,
+            muted: false,
+            save: true
+        }))
+    ));
+    m.act(Action::Mute);
+    assert!(m.muted);
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::Control(Control::Volume {
+            percent: 70,
+            muted: true,
+            save: true
+        }))
+    ));
+}
+
 #[test]
 fn album_preferences_preserve_saved_names_and_default() {
     for (name, order) in [
@@ -495,56 +544,38 @@ fn cover_resolution_follows_display_scale_and_reuses_one_image_per_id() {
 }
 
 #[test]
-fn smaller_album_cards_release_scrolled_off_images_earlier() {
-    let (mut m, _) = model();
-    m.view = View::Albums { favorites: false };
-    m.set_cover_layout(1., 186.);
-    for i in 0..80 {
-        let row = Item {
-            cover: i.to_string(),
-            ..Default::default()
-        };
-        let key = m.art_key(&row, m.grid_side.get()).unwrap();
-        m.update(Event::Image(key, Some(RgbaImage::new(200, 200))), drop);
-        m.begin_frame(drop);
-    }
-    assert_eq!(m.art.len(), 40);
-    assert!(m.art.contains_key("79"));
-    assert!(!m.art.contains_key("0"));
-}
-
-#[test]
-fn scrolling_evicts_old_covers_by_decoded_size() {
+fn scrolling_keeps_the_overlap_and_releases_covers_outside_the_rendered_rows() {
     let (mut m, requests) = model();
-    let rows = (0..200)
+    let rows = (0..100)
         .map(|i| Item {
             cover: i.to_string(),
             ..Default::default()
         })
         .collect::<Vec<_>>();
-    // Keep a small thumbnail in view while scrolling past full covers.
-    let thumb = m.art_key(&rows[0], Art::THUMBNAIL).unwrap();
-    m.update(Event::Image(thumb, Some(RgbaImage::new(96, 96))), drop);
-    for (i, row) in rows.iter().enumerate().skip(1) {
+    for (i, row) in rows.iter().enumerate() {
         let key = m.art_key(row, Art::FULL).unwrap();
-        let img = RgbaImage::new(400, 400);
+        let image = RgbaImage::new(1, 1);
         let event = if i % 2 == 0 {
-            Event::CachedImage(key, img, covers::LIFETIME)
+            Event::CachedImage(key, image, covers::LIFETIME)
         } else {
-            Event::Image(key, Some(img))
+            Event::Image(key, Some(image))
         };
         m.update(event, drop);
-        assert!(m.artwork(&rows[0], Art::THUMBNAIL).is_some());
-        assert!(m.artwork(row, Art::FULL).is_some());
-        m.begin_frame(drop);
     }
-    let full = (covers::MEMORY_TARGET - 96 * 96 * 4) / (400 * 400 * 4);
-    assert_eq!(m.art.len(), full + 1);
-    for row in rows.iter().rev().take(full) {
+    m.begin_frame();
+    // A thumbnail used by the player stays resident alongside the grid.
+    assert!(m.artwork(&rows[0], Art::THUMBNAIL).is_some());
+    for row in &rows[20..80] {
+        assert!(m.artwork(row, Art::FULL).is_some());
+    }
+    m.begin_frame();
+    assert_eq!(m.art.len(), 61);
+    assert!(m.artwork(&rows[0], Art::THUMBNAIL).is_some());
+    for row in &rows[30..80] {
         assert!(m.artwork(row, Art::FULL).is_some());
     }
     assert!(requests.is_empty());
-    assert!(m.artwork(&rows[1], Art::FULL).is_none());
+    assert!(m.artwork(&rows[19], Art::FULL).is_none());
     assert!(matches!(requests.try_recv(), Ok(Request::Art(..))));
 }
 
@@ -566,17 +597,16 @@ fn a_large_visible_grid_does_not_evict_itself() {
         m.update(Event::Image(key, Some(RgbaImage::new(1, 1))), |_| ());
     }
     for _ in 0..3 {
-        m.begin_frame(|_| panic!("evicted visible cover"));
+        m.begin_frame();
         for row in &rows {
             assert!(m.artwork(row, Art::FULL).is_some());
         }
     }
     assert!(requests.is_empty());
-    m.begin_frame(|_| ());
+    m.begin_frame();
     m.artwork(&rows[0], Art::FULL);
-    let mut evictions = 0;
-    m.begin_frame(|_| evictions += 1);
-    assert_eq!(evictions, 60);
+    m.begin_frame();
+    assert_eq!(m.art.len(), 1);
     assert!(m.artwork(&rows[0], Art::FULL).is_some());
 }
 #[test]
@@ -659,7 +689,7 @@ fn expired_art_survives_refresh_failure_and_clear_rejects_late_downloads() {
         cover: "image".into(),
         ..Default::default()
     };
-    m.begin_frame(drop);
+    m.begin_frame();
     let key = m.art_key(&item, Art::THUMBNAIL).unwrap();
     assert!(m.artwork(&item, Art::THUMBNAIL).is_none());
     assert!(matches!(requests.try_recv(), Ok(Request::Art(..))));

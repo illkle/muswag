@@ -64,7 +64,7 @@ The seek bar shows played audio in the foreground and downloaded sections in a m
 
 The disk cache stores full covers and thumbnails together under a 512 MB limit per profile. It removes the least recently used covers first. When you view a cover after seven days, muswag shows the cached copy while it checks for a replacement. If the server is offline, the cached copy stays available. To remove all cached covers in this profile, open **Settings → Server & sync → Cover cache → Clear cache**. Visible artwork downloads again on demand.
 
-Album cards use covers sized for the display scale and app zoom. The in-memory cache keeps one decoded image per cover and targets 6–24 MiB in album grids, depending on card size. Other views target 24 MiB. Visible covers can exceed that target. Older covers are released as you scroll.
+Album cards use covers sized for the display scale and app zoom. The in-memory cache keeps one decoded image per cover used by the current view, including about one extra row above and below the album grid for scrolling. Covers leave memory when they move outside that area and no other part of the window uses them.
 
 The shared artwork cache supplies cover pixels for Material Color Utilities’ Celebi quantizer and Score ranking. A background worker keeps the ranked colours and tonal accents in memory by server session and cover ID. Missing, loading and monochrome covers use neutral greys.
 

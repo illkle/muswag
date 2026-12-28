@@ -96,8 +96,13 @@ impl Music {
         }
     }
     pub(super) fn refresh_library(&mut self) {
+        // Rune can batch many worker callbacks into one view. Advancing the
+        // cache clock twice without a redraw evicts still-visible covers.
+        if self.library_dirty.replace(true) {
+            return;
+        }
         self.revision += 1;
-        self.m.begin_frame(drop);
+        self.m.begin_frame();
     }
     pub(super) fn act(&mut self, a: A, tx: &mut Tx) {
         self.credit_menu = None;

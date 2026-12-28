@@ -43,6 +43,21 @@ impl<I> Model<I> {
     pub fn set_meter_visible(&self, visible: bool) {
         self.send(Request::Meter(visible))
     }
+    pub(super) fn set_volume(&mut self, fraction: f32, muted: bool, save: bool) {
+        // Follow the pointer immediately, even between mpv's integer steps.
+        let previous = (self.volume * 100.).round() as u8;
+        self.volume = fraction.clamp(0., 1.);
+        let percent = (self.volume * 100.).round() as u8;
+        if save || percent != previous || self.muted != muted {
+            self.muted = muted;
+            self.control(Control::Volume {
+                percent,
+                muted,
+                save,
+            });
+        }
+    }
+
     pub fn volume_icon(&self) -> Icon {
         if self.muted || self.volume == 0. {
             Icon::SpeakerXFill
@@ -146,8 +161,6 @@ impl<I> Model<I> {
         self.buffering = t.buffering;
         self.recovering = t.recovering;
         self.playing = t.playing;
-        self.volume = t.volume as f32 / 100.;
-        self.muted = t.muted;
         self.pos = t.position;
     }
     pub(super) fn update_queue_page(&mut self, start: usize, rows: Vec<Item>) {

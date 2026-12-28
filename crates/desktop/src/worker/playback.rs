@@ -103,8 +103,6 @@ impl State {
             recovering: self.recovering,
             shuffled: self.queue.shuffled,
             playing: self.playing,
-            volume: self.volume,
-            muted: self.muted,
             position: self.position,
         })));
         Ok(())
@@ -571,14 +569,21 @@ impl State {
                 }
                 return Ok(());
             }
-            Volume(n, muted) => {
-                self.volume = n;
-                self.muted = muted;
-                if let Some(p) = &mut self.player {
-                    p.volume(n, muted)?
+            Volume {
+                percent,
+                muted,
+                save,
+            } => {
+                if (self.volume, self.muted) != (percent, muted) {
+                    if let Some(p) = &mut self.player {
+                        p.volume(percent, muted)?;
+                    }
+                    self.volume = percent;
+                    self.muted = muted;
                 }
-                self.db.save("volume", &(n, muted))?;
-                self.emit(Event::Volume(n, muted));
+                if save {
+                    self.db.save("volume", &(percent, muted))?;
+                }
                 return Ok(());
             }
             Enqueue(ids, before) => self.queue.insert(ids, before),

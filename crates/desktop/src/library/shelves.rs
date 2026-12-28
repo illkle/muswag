@@ -6,6 +6,14 @@ const SCROLL_SPACE: f32 = 12.;
 const TILE_GAP: f32 = 2.;
 
 impl Music {
+    pub(crate) fn album_grid(grid: El, l: Layout, height: f32) -> El {
+        // Rune measures overscan in viewports. Preload about one row on
+        // either side and shift the window when half that margin remains.
+        let row = (l.tile + TILE_CAPTION) / height.max(1.);
+        grid.virtual_grid_cols(l.cols)
+            .virtual_overscan(row, row * 0.5)
+    }
+
     fn album_card(
         &self,
         it: &Item,

@@ -4,6 +4,36 @@ pub(super) fn state(dir: &std::path::Path) -> Result<(State, Receiver<Event>)> {
     let (events, rx) = unbounded();
     Ok((State::new(db, events, unbounded().0, unbounded().0), rx))
 }
+
+#[test]
+fn volume_drag_persists_only_the_final_value_without_echoing_moves() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut s, events) = state(dir.path())?;
+    s.db.save("volume", &(70u8, true))?;
+    for percent in [40, 51, 80] {
+        s.control(Control::Volume {
+            percent,
+            muted: false,
+            save: false,
+        })?;
+    }
+    assert_eq!((s.volume, s.muted), (80, false));
+    assert_eq!(s.db.load::<(u8, bool)>("volume")?, (70, true));
+    s.control(Control::Volume {
+        percent: 80,
+        muted: false,
+        save: true,
+    })?;
+    assert_eq!(s.db.load::<(u8, bool)>("volume")?, (80, false));
+    assert!(events.is_empty());
+    s.restore()?;
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|e| matches!(e, Event::Volume(80, false)))
+    );
+    Ok(())
+}
+
 #[test]
 fn refresh_failures_do_not_discard_successful_parallel_results() -> Result<()> {
     let dir = tempfile::tempdir()?;

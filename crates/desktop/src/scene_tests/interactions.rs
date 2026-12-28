@@ -12,6 +12,26 @@ fn child(rt: &Runtime<Music>, parent: &str, key: &str) -> String {
 }
 
 #[test]
+fn volume_thumb_tracks_the_pointer_without_worker_replies() {
+    let mut rt = scene();
+    let [x, y, w, h] = rt.presented("volume").unwrap().0;
+    let y = y + h / 2.;
+    let frames = rt.state.m.rendered_frames();
+    rt.pointer_down(x + w * 0.1, y);
+    for fraction in [0.85, 0.33, 0.12, 0.75] {
+        let target = x + w * fraction;
+        rt.pointer_move(target, y);
+        draw(&mut rt);
+        let [left, _, width, _] = rt.presented("volume-thumb").unwrap().0;
+        assert!((left + width / 2. - target).abs() < 1.);
+    }
+    rt.pointer_up(x + w * 0.75, y);
+    draw(&mut rt);
+    assert!((rt.state.m.volume - 0.75).abs() < 0.001);
+    assert_eq!(rt.state.m.rendered_frames(), frames);
+}
+
+#[test]
 fn album_and_ranking_cards_have_independent_links_and_hearts() {
     for (card, star) in [
         ("home-0-0", "home-star-0-0"),
@@ -634,6 +654,7 @@ fn compact_player_exposes_volume_and_artist_names() {
     rt.pointer_down(x + w / 2., y + h / 2.);
     rt.pointer_up(x + w / 2., y + h / 2.);
     draw(&mut rt);
+    assert!((rt.state.m.volume - 0.5).abs() < 0.001);
     assert!(rt.presented("popup-mute").is_some());
     key(&mut rt, Key::Escape, false, false);
     assert!(rt.presented("volume-menu").is_none());

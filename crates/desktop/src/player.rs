@@ -197,12 +197,16 @@ impl Music {
             .cursor(Cursor::Pointer)
             .child(rail)
             .on_drag(move |s: &mut Self, d, tx| {
-                let f = (d.x / d.w.max(1.)).clamp(0., 1.) as f64;
-                if d.cancelled() {
+                let f = (d.x / d.w.max(1.)).clamp(0., 1.);
+                if volume {
+                    s.m.act(A::Volume {
+                        fraction: if d.cancelled() { s.m.volume } else { f },
+                        save: d.cancelled() || d.phase == Phase::Up,
+                    });
+                } else if d.cancelled() {
                     s.seeking = None;
-                } else if volume {
-                    s.m.act(A::Volume(f));
                 } else if let Some(it) = &s.m.now {
+                    let f = f64::from(f);
                     if d.phase == Phase::Down {
                         s.seeking = Some((it.key, f));
                     } else if matches!(d.phase, Phase::Up) {

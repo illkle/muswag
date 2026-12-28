@@ -224,7 +224,7 @@ impl Music {
             .child(copy)
     }
 
-    pub(crate) fn artist_page(&self, l: Layout) -> El {
+    pub(crate) fn artist_page(&self, l: Layout, height: f32) -> El {
         let m = &self.m;
         let mut page = self.viewport(l.gutter - CONTENT_INSET);
         if let Some(artist) = &m.detail {
@@ -240,37 +240,35 @@ impl Music {
             let section_at = move |i: usize| sections[i + usize::from(own == 0)];
             let index_of = move |section, index| if section == 0 { index } else { own + index };
             if m.total > 0 {
-                page = page.child(
-                    col()
-                        .key("artist-records")
-                        .w_full()
-                        .virtual_grid_sections(
-                            sections
-                                .into_iter()
-                                .filter(|s| s.2 > 0)
-                                .map(|(_, _, n)| GridSection::new(n).header_height(ARTIST_SECTION)),
-                            (l.tile, l.tile + TILE_CAPTION),
-                            move |_: &Self, item| match item {
-                                Header(i) => section_at(i).0.into(),
-                                Tile { section, index } => {
-                                    format!("tile-{}", index_of(section, index)).into()
-                                }
-                            },
-                            move |s, item| match item {
-                                Header(i) => {
-                                    let (key, title, _) = section_at(i);
-                                    line()
-                                        .key(key)
-                                        .h(ARTIST_SECTION)
-                                        .pl(CONTENT_INSET)
-                                        .child(weight(title, 21., INK, 640.))
-                                }
-                                Tile { section, index } => s.tile(index_of(section, index), l.tile),
-                            },
-                        )
-                        .virtual_grid_cols(l.cols)
-                        .virtual_rows_version(m.generation),
-                );
+                let grid = col()
+                    .key("artist-records")
+                    .w_full()
+                    .virtual_grid_sections(
+                        sections
+                            .into_iter()
+                            .filter(|s| s.2 > 0)
+                            .map(|(_, _, n)| GridSection::new(n).header_height(ARTIST_SECTION)),
+                        (l.tile, l.tile + TILE_CAPTION),
+                        move |_: &Self, item| match item {
+                            Header(i) => section_at(i).0.into(),
+                            Tile { section, index } => {
+                                format!("tile-{}", index_of(section, index)).into()
+                            }
+                        },
+                        move |s, item| match item {
+                            Header(i) => {
+                                let (key, title, _) = section_at(i);
+                                line()
+                                    .key(key)
+                                    .h(ARTIST_SECTION)
+                                    .pl(CONTENT_INSET)
+                                    .child(weight(title, 21., INK, 640.))
+                            }
+                            Tile { section, index } => s.tile(index_of(section, index), l.tile),
+                        },
+                    )
+                    .virtual_rows_version(m.generation);
+                page = page.child(Self::album_grid(grid, l, height));
             }
         } else {
             page = page.child(self.empty_library());

@@ -21,14 +21,10 @@ use std::{
 
 pub type Priority = Arc<AtomicU64>;
 
-// Decoded RGBA pixels, independent of the on-disk PNG cache.
-pub(crate) const MEMORY_TARGET: usize = 24 * 1024 * 1024;
-
 pub struct Cached<I> {
     pub image: I,
     // Requested size, even if the source itself was smaller.
     pub side: u32,
-    pub bytes: usize,
     pub expires: Instant,
     pub last_seen: std::cell::Cell<u64>,
 }

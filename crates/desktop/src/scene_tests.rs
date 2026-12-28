@@ -2381,6 +2381,81 @@ fn artist_filter_keeps_the_discography_and_reacts_to_removal() {
 }
 
 #[test]
+fn large_album_grid_keeps_loaded_covers_between_worker_batches() {
+    const TOTAL: usize = 400;
+    let mut rt = scene_size((2560., 1440.));
+    rt.set_system_reduced_motion(true);
+    rt.update(|s, _| {
+        s.m = Model::scene_fixture(vec![]);
+        s.m.view = View::Albums { favorites: false };
+        for start in (0..TOTAL).step_by(100) {
+            let page = Page {
+                total: TOTAL,
+                rows: (start..start + 100)
+                    .map(|i| Item {
+                        id: i.to_string(),
+                        cover: format!("cover-{i}"),
+                        title: format!("Album {i}"),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            s.m.update(Event::Page(s.m.generation, start, Box::new(page)), make);
+        }
+        s.refresh_library();
+    });
+    draw(&mut rt);
+    let l = rt.state.layout.get();
+    let side = rt.state.m.cover_side(l.tile - 2. * CONTENT_INSET);
+    let row = l.tile + TILE_CAPTION;
+    let pending = |m: &Model<Pixels>| {
+        (0..TOTAL)
+            .map(|i| m.item(i).unwrap())
+            .filter(|it| m.cover_pending(it))
+            .map(|it| m.art_key(it, side).unwrap())
+            .collect::<Vec<_>>()
+    };
+    for offset in [307., 4. * row - 1., 4. * row + 1., 9. * row, 0.] {
+        rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., offset));
+        draw(&mut rt);
+        // A refresh after scrolling lets Rune center its buffer and request any
+        // new rows before we simulate a burst of replies with a fixed viewport.
+        rt.update(|s, _| s.refresh_library());
+        draw(&mut rt);
+        let requests = pending(&rt.state.m);
+        if offset == 307. {
+            assert!(requests.len() >= 72);
+        }
+        for batch in requests.chunks(16) {
+            rt.update(|s, tx| {
+                // Several worker callbacks can precede a single draw.
+                for key in batch {
+                    let image = RgbaImage::new(side, side);
+                    s.events(
+                        vec![Event::CachedImage(
+                            key.clone(),
+                            image,
+                            std::time::Duration::from_secs(60),
+                        )],
+                        tx,
+                    );
+                }
+            });
+            draw(&mut rt);
+        }
+        for _ in 0..2 {
+            rt.update(|s, _| s.refresh_library());
+            draw(&mut rt);
+            assert!(
+                pending(&rt.state.m).is_empty(),
+                "reloaded at rest at {offset}"
+            );
+        }
+    }
+}
+
+#[test]
 fn hearts_do_not_trigger_the_underlying_row_or_tile() {
     let mut rt = scene();
     rt.click("track-star-0");

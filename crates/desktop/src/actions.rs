@@ -26,7 +26,7 @@ pub enum Action {
     ShuffleSource,
     VolumeMenu,
     Mute,
-    Volume(f64),
+    Volume { fraction: f32, save: bool },
     ReloadPlaylists,
     SyncLibrary,
     CheckServer,
@@ -175,14 +175,8 @@ impl<I> Model<I> {
             Action::ShuffleSource => {
                 self.control(Control::Start(self.view.clone(), PlayFrom::Shuffle))
             }
-            Action::Mute => self.control(Control::Volume(
-                (self.volume * 100.).round() as u8,
-                !self.muted,
-            )),
-            Action::Volume(f) => self.control(Control::Volume(
-                (f.clamp(0., 1.) * 100.).round() as u8,
-                false,
-            )),
+            Action::Mute => self.set_volume(self.volume, !self.muted, true),
+            Action::Volume { fraction, save } => self.set_volume(fraction, false, save),
             Action::AlbumOrder(order) => self.sort_albums(order),
             Action::TileSize(size) => {
                 self.prefs.tile_size = size;

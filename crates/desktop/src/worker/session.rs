@@ -46,6 +46,9 @@ impl State {
             .db
             .load::<Option<(u8, bool)>>("volume")?
             .unwrap_or((70, false));
+        // The UI owns volume after restore. A queued transport snapshot must
+        // never pull a moving slider back to an earlier value.
+        self.emit(Event::Volume(self.volume, self.muted));
         let account = self.client.as_ref().map(|c| c.credentials());
         self.emit(Event::Session(
             account.map(|a| a.url.clone()).unwrap_or_default(),

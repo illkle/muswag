@@ -24,8 +24,6 @@ pub struct Transport {
     pub download: Option<audio::DownloadProgress>,
     pub recovering: bool,
     pub shuffled: bool,
-    pub volume: u8,
-    pub muted: bool,
     pub playing: bool,
     pub position: f64,
 }
@@ -96,7 +94,11 @@ pub enum Control {
     Remove(Vec<u64>),
     Move(Vec<u64>, QueueGap),
     Seek(u64, f64),
-    Volume(u8, bool),
+    Volume {
+        percent: u8,
+        muted: bool,
+        save: bool,
+    },
     ClearManual,
 }
 pub enum Request {

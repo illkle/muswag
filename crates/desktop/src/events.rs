@@ -219,12 +219,12 @@ impl<I> Model<I> {
                 if !remaining.is_zero() {
                     self.waiting.get_mut().remove(&key.id);
                 }
-                removed.extend(self.cache_image(key, img, remaining, make));
+                removed.extend(self.cache_image(key, make(img), remaining));
             }
             Event::Image(key, img) if key.session == self.session => {
                 self.waiting.get_mut().remove(&key.id);
                 if let Some(img) = img {
-                    removed.extend(self.cache_image(key, img, covers::LIFETIME, make));
+                    removed.extend(self.cache_image(key, make(img), covers::LIFETIME));
                 } else {
                     self.failed.insert(key.id, Instant::now());
                 }
@@ -253,21 +253,14 @@ impl<I> Model<I> {
         removed
     }
 
-    fn cache_image(
-        &mut self,
-        key: Art,
-        image: RgbaImage,
-        remaining: Duration,
-        make: impl FnOnce(RgbaImage) -> I,
-    ) -> Option<I> {
+    fn cache_image(&mut self, key: Art, image: I, remaining: Duration) -> Option<I> {
         self.failed.remove(&key.id);
         self.art
             .insert(
                 key.id,
                 covers::Cached {
                     side: key.side,
-                    bytes: image.as_raw().capacity(),
-                    image: make(image),
+                    image,
                     expires: Instant::now() + remaining,
                     last_seen: self.frame.into(),
                 },

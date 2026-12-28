@@ -247,6 +247,10 @@ impl<I> Model<I> {
     pub fn rendered_frames(&self) -> u64 {
         self.frame
     }
+    #[cfg(feature = "snap")]
+    pub fn cover_pending(&self, item: &Item) -> bool {
+        self.waiting.borrow().contains_key(self.cover_id(item))
+    }
     fn with_worker(worker: Worker) -> Self {
         Self {
             worker,
@@ -357,36 +361,10 @@ impl<I> Model<I> {
     pub fn cover_failed(&self, it: &Item) -> bool {
         self.failed.contains_key(self.cover_id(it))
     }
-    pub fn begin_frame(&mut self, mut release: impl FnMut(I)) {
-        // Use the previous complete frame to protect everything on screen.
-        // On wide displays the visible set alone can exceed the cache target.
-        const MAX_ENTRIES: usize = 160;
-        // Keep roughly the same number of cards on low- and high-DPI screens.
-        let target = if self.view.tile_grid() {
-            let side = self.grid_side.get() as usize;
-            (40 * side * side * 4).clamp(6 * 1024 * 1024, covers::MEMORY_TARGET)
-        } else {
-            covers::MEMORY_TARGET
-        };
-        let mut bytes: usize = self.art.values().map(|v| v.bytes).sum();
-        if bytes > target || self.art.len() > MAX_ENTRIES {
-            let mut candidates = self
-                .art
-                .iter()
-                .filter(|(_, v)| v.last_seen.get() < self.frame)
-                .map(|(key, v)| (v.last_seen.get(), key.clone()))
-                .collect::<Vec<_>>();
-            candidates.sort_unstable_by_key(|(age, _)| *age);
-            for (_, key) in candidates {
-                if bytes <= target && self.art.len() <= MAX_ENTRIES {
-                    break;
-                }
-                if let Some(old) = self.art.remove(&key) {
-                    bytes -= old.bytes;
-                    release(old.image);
-                }
-            }
-        }
+    pub fn begin_frame(&mut self) {
+        // Rune builds the viewport and its scroll buffer together. Keep all
+        // covers used by that render, however many fit in the window.
+        self.art.retain(|_, hit| hit.last_seen.get() == self.frame);
         self.frame += 1;
         // A scrolled-away request can wait in either queue. Zero cancels it
         // without blocking the window or racing a new request for the same ID.

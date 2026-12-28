@@ -51,6 +51,7 @@ struct Music {
     dragging: Option<drag::Drag>,
     marker: Option<[f32; 3]>,
     revision: u64,
+    library_dirty: Cell<bool>,
     zoom: Cell<f32>,
     queue_selection: queue_panel::QueueSelection,
     shuffle_width: rune::Live<f32>,
@@ -131,6 +132,7 @@ impl Music {
             marker: None,
             zoom: Cell::new(1.),
             revision: 0,
+            library_dirty: Cell::new(false),
         }
     }
 }
