@@ -251,7 +251,7 @@ impl<I> Model<I> {
 
     pub(super) fn reveal_album_song(&mut self) {
         if let Some(id) = &self.reveal_song
-            && let Some(rows) = self.pages.get(&0)
+            && let Some(rows) = self.pages.get(0)
             && let Some(index) = rows.iter().position(|row| row.id == *id)
         {
             self.selected.select(index, false, false);

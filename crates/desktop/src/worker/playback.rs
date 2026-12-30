@@ -59,6 +59,10 @@ impl State {
     pub(super) fn transport(&mut self) -> Result<()> {
         // Source refreshes and queue extensions also change the lookahead.
         self.prefetch()?;
+        let queue_tail = self.queue_tail()?;
+        let now = self.queue_items(self.queue.current.iter())?.pop();
+        let upcoming = self.queue_page(0)?;
+        // A failed read must leave the last published order available for retry.
         if self
             .queue_keys
             .iter()
@@ -69,11 +73,10 @@ impl State {
         }
         // An unavailable playlist position should not block playback updates.
         let playlist_row = self.playing_playlist_row().unwrap_or_default();
-        let queue_tail = self.queue_tail()?;
         self.emit(Event::Transport(Box::new(Transport {
             playlist_row,
-            now: self.queue_items(self.queue.current.iter())?.pop(),
-            upcoming: self.queue_page(0)?,
+            now,
+            upcoming,
             queue_keys: self.queue_keys.clone(),
             manual_len: self.queue.manual_len(),
             source_name: self.queue.source_name.clone(),

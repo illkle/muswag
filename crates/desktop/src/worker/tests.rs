@@ -967,3 +967,50 @@ fn refresh_failures_identify_the_job_and_allow_retry() -> Result<()> {
     ));
     Ok(())
 }
+
+#[test]
+fn queue_page_can_be_read_again_after_a_failed_row_decode() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut s, events) = state(dir.path())?;
+    let (worker, requests) = test_worker();
+    let mut m = crate::Model::<()>::with_worker(worker);
+    m.online = true;
+    // A non-finite fixture duration round-trips through JSON as null.
+    // The local page read will fail on that one record.
+    let catalog = |duration| Snapshot {
+        songs: vec![Record {
+            id: "last".into(),
+            duration,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    s.db.replace(&catalog(f64::NAN))?;
+    let mut ids = vec!["other".to_string(); PAGE];
+    ids.push("last".into());
+    s.queue.insert(ids, QueueGap::Enqueue);
+    s.transport()?;
+    m.update(events.try_recv()?, drop);
+    let keys = m.queue_keys.clone();
+    assert!(m.queue_item(PAGE).is_none());
+    let request = requests.try_recv()?;
+    assert!(matches!(request, Request::QueuePage(_, PAGE)));
+    s.dispatch(request);
+    let failure = events.try_recv()?;
+    m.update(failure, drop);
+    assert!(!m.error.is_empty());
+    // Repair just the test data, preserving the queue order.
+    s.db.replace(&catalog(120.0))?;
+    assert_eq!(s.queue_page(PAGE)?[0].seconds, 120.0);
+    s.transport()?;
+    m.update(events.try_recv()?, drop);
+    assert!(Arc::ptr_eq(&keys, &m.queue_keys));
+    assert!(m.queue_item(PAGE).is_none());
+    let retry = requests
+        .try_recv()
+        .context("No retry was scheduled for the repaired page")?;
+    s.dispatch(retry);
+    m.update(events.try_recv()?, drop);
+    assert_eq!(m.queue_item(PAGE).unwrap().seconds, 120.0);
+    Ok(())
+}

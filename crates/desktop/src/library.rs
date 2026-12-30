@@ -77,8 +77,13 @@ impl Music {
         if !m.error.is_empty() && self.shows_form_feedback() {
             return el().grow(1.);
         }
-        if m.loading || !m.error.is_empty() || !m.progress.is_empty() || !m.online {
-            let (icon, color) = if m.error.is_empty() {
+        if m.loading
+            || !m.error.is_empty()
+            || !m.progress.is_empty()
+            || !m.online
+            || m.can_retry_library()
+        {
+            let (icon, color) = if m.error.is_empty() && !m.can_retry_library() {
                 (ArrowsClockwise, DIM)
             } else {
                 (WarningCircle, theme::DANGER)
@@ -91,7 +96,7 @@ impl Music {
                     .child(self.icon_at(icon, color, 19.))
                     .child(panel::prose(m.status(), 14., color).key("status").shrink()),
             );
-            return if !m.online && !m.error.is_empty() {
+            return if m.can_retry_library() {
                 status.child(panel::button(
                     "retry-library",
                     "Try again",

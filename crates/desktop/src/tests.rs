@@ -109,6 +109,69 @@ fn song_headers_toggle_direction_and_find_uses_the_visible_order() {
 }
 
 #[test]
+fn read_errors_release_only_the_matching_request_and_allow_an_explicit_retry() {
+    let (mut m, requests) = model();
+    m.show(View::songs());
+    let generation = m.generation;
+    assert!(matches!(requests.try_recv(), Ok(Request::Page(_, _, 0))));
+    m.load(PAGE);
+    assert!(matches!(requests.try_recv(), Ok(Request::Page(_, _, PAGE))));
+    m.update(Event::Error("unrelated playback error".into()), drop);
+    m.load(0);
+    m.load(PAGE);
+    assert!(requests.is_empty() && m.loading);
+
+    let failure = |g| Event::ReadFailed(ReadKey::Library(g, 0), "page failure".into());
+    m.update(failure(generation), drop);
+    assert!(m.can_retry_library() && !m.loading);
+    assert!(m.pages.pending(PAGE));
+    m.load(0);
+    assert!(requests.is_empty()); // no retry loop when the view renders
+    m.act(Action::RetryLibrary);
+    let Request::Page(current, _, 0) = requests.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_ne!(generation, current);
+    m.update(failure(generation), drop);
+    assert!(m.loading && m.error.is_empty() && m.pages.pending(0));
+    m.update(Event::Page(current, 0, Box::default()), drop);
+    assert!(!m.can_retry_library() && !m.loading);
+}
+
+#[test]
+fn a_failed_queue_extension_can_retry_without_duplicating_a_page_request() {
+    let (mut m, requests) = model();
+    let keys: Arc<[u64]> = (0..=PAGE as u64).collect();
+    let transport = || {
+        Event::Transport(Box::new(Transport {
+            queue_keys: keys.clone(),
+            queue_tail: QueueTail {
+                count: 1,
+                snapshot: 1,
+            },
+            ..Default::default()
+        }))
+    };
+    m.update(transport(), drop);
+    m.queue_item(PAGE);
+    assert!(matches!(requests.try_recv(), Ok(Request::ExtendQueue(_))));
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::QueuePage(_, PAGE))
+    ));
+    let failure = |keys| Event::ReadFailed(ReadKey::Queue(keys, PageSlot::Extend), "failed".into());
+    m.update(failure(Arc::from(&keys[..])), drop);
+    assert!(m.error.is_empty()); // same numerical keys, different snapshot
+    m.update(failure(keys.clone()), drop);
+    m.queue_item(PAGE);
+    assert!(requests.is_empty());
+    m.update(transport(), drop);
+    m.queue_item(PAGE);
+    assert!(matches!(requests.try_recv(), Ok(Request::ExtendQueue(_))));
+    assert!(requests.is_empty());
+}
+
+#[test]
 fn approaching_queue_end_requests_only_one_page_per_order() {
     let (mut m, requests) = model();
     let transport = |len, has_more: bool| {

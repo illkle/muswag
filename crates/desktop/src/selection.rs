@@ -250,7 +250,7 @@ impl<I> Model<I> {
                 View::Songs(_) | View::Albums { .. } => i / PAGE * PAGE,
                 _ => 0,
             };
-            let Some(row) = self.pages.get(&start).and_then(|page| page.get(i - start)) else {
+            let Some(row) = self.pages.get(start).and_then(|page| page.get(i - start)) else {
                 return SelectedRows::Ranges {
                     view: self.view.clone(),
                     order: self.prefs.album_order,

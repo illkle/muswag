@@ -14,8 +14,8 @@ mod sync;
 mod tests;
 mod undo;
 
-use crate::AddTo;
 use crate::covers;
+use crate::{AddTo, PageSlot, ReadKey};
 use crate::{Art, Item, PAGE, Preferences, QueueRows, QueueTail, SongList, View, time};
 use anyhow::{Context, Result, bail, ensure};
 use async_channel::{Receiver, Sender, unbounded};
@@ -348,20 +348,35 @@ impl State {
 
     fn during_publication(&mut self, request: Request) {
         self.deferred.get_or_insert_with(Default::default);
-        if let Err(e) = self.handle(request) {
-            self.emit(Event::Error(format!("{e:#}")));
-        }
+        self.process_request(request);
     }
 
-    fn dispatch(&mut self, request: Request) {
+    // Reads can run both during a catalog publication and in the main loop.
+    // Always return the failed request's identity to the matching cache.
+    fn process_request(&mut self, request: Request) {
+        let read = match &request {
+            Request::Page(g, _, start) => Some(ReadKey::Library(*g, *start)),
+            Request::QueuePage(keys, start) => {
+                Some(ReadKey::Queue(keys.clone(), PageSlot::Rows(*start)))
+            }
+            Request::ExtendQueue(keys) => Some(ReadKey::Queue(keys.clone(), PageSlot::Extend)),
+            _ => None,
+        };
         let failure: fn(anyhow::Error) -> Event = match request {
             Request::Sync { .. } | Request::Synced(_) => Event::catalog_failed,
             Request::RefreshPlaylists | Request::PlaylistsRefreshed(_) => Event::playlists_failed,
             _ => |error| Event::Error(format!("{error:#}")),
         };
         if let Err(err) = self.handle(request) {
-            self.emit(failure(err));
+            self.emit(match read {
+                Some(key) => Event::ReadFailed(key, format!("{err:#}")),
+                None => failure(err),
+            });
         }
+    }
+
+    fn dispatch(&mut self, request: Request) {
+        self.process_request(request);
         if let Err(err) = self.flush_edits() {
             self.cancel_sync_logout();
             self.emit(Event::Error(format!("{err:#}")));
@@ -612,7 +627,7 @@ impl State {
             )?,
             Request::Searched(revision, playlists, result) => {
                 if self.search.current(revision) && Arc::ptr_eq(&playlists, &self.playlists) {
-                    self.emit(result?)
+                    self.emit(result)
                 }
             }
             Request::FavoriteArtists(session) => {
@@ -691,7 +706,15 @@ impl State {
             Request::MediaCommands => self.media_commands()?,
             Request::Control(c) => self.control(c)?,
             Request::ExtendQueue(keys) if Arc::ptr_eq(&keys, &self.queue_keys) => {
-                self.extend_queue()?;
+                // A failed checkpoint or transport read may have left an
+                // extension applied but not yet published. Retry only the commit.
+                if keys
+                    .iter()
+                    .copied()
+                    .eq(self.queue.upcoming().iter().map(|o| o.key))
+                {
+                    self.extend_queue()?;
+                }
                 self.persist()?;
                 self.transport()?;
             }

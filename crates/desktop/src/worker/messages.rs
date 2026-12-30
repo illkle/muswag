@@ -84,6 +84,7 @@ pub enum Event {
     Position(f64, Spectrum),
     SeekHandled(u64),
     Unplayable(String, bool),
+    ReadFailed(crate::ReadKey, String),
     Error(String),
 }
 pub enum PlayFrom {
@@ -132,7 +133,7 @@ pub enum Request {
     Features(String, ServerFeatures),
     Page(u64, View, usize),
     PrepareSearch,
-    Searched(u64, Arc<[Playlist]>, Result<Event>),
+    Searched(u64, Arc<[Playlist]>, Event),
     Search(String),
     Find(u64, SongList, String),
     LocateSong(u64, SongOrder, String),

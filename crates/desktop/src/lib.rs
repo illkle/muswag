@@ -7,6 +7,7 @@ mod events;
 mod icons;
 mod item;
 mod layout;
+mod pages;
 mod search;
 mod selection;
 mod settings;
@@ -23,6 +24,8 @@ pub use image::RgbaImage;
 pub use item::{Item, time};
 pub use layout::*;
 pub use muswag_library::{AlbumOrder, CatalogProgress, QueueGap, SongField, SongOrder};
+use pages::PageCache;
+pub use pages::{PageSlot, ReadKey};
 pub use search::{Search, SearchHit};
 pub use selection::{AddTo, QueueRows, QueueTail, SelectedRows, Selection};
 pub use settings::{AUDIO_LIMIT, CatalogSync, CoverCache, Section, SyncState, setting_error};
@@ -173,9 +176,8 @@ pub struct Model<I> {
     pub generation: u64,
     session: u64,
     row_revision: i64,
-    pages: HashMap<usize, Vec<Item>>,
+    pages: PageCache<30>,
     recent: Vec<(View, Page)>,
-    pending: RefCell<HashSet<usize>>,
     pub selected: Selection,
     // A view change or a new edit retires any earlier placement request.
     playlist_edit: u64,
@@ -186,11 +188,9 @@ pub struct Model<I> {
     pub queue_keys: Arc<[u64]>,
     pub manual_len: usize,
     pub unplayable: HashSet<String>,
-    queue_pages: HashMap<usize, Vec<Item>>,
-    queue_pending: RefCell<HashSet<usize>>,
+    queue_pages: PageCache<8>,
     pub source_name: String,
     pub queue_tail: QueueTail,
-    extending: std::cell::Cell<bool>,
     pub buffering: bool,
     pub download: Option<muswag_library::audio::DownloadProgress>,
     buffered: Vec<(f64, f64)>,
@@ -325,9 +325,8 @@ impl<I> Model<I> {
             generation: 0,
             session: 0,
             row_revision: 0,
-            pages: HashMap::new(),
+            pages: PageCache::default(),
             recent: Vec::new(),
-            pending: RefCell::default(),
             selected: Selection::default(),
             playlist_edit: 0,
             now: None,
@@ -337,11 +336,9 @@ impl<I> Model<I> {
             queue_keys: Arc::default(),
             manual_len: 0,
             unplayable: HashSet::new(),
-            queue_pages: HashMap::new(),
-            queue_pending: RefCell::default(),
+            queue_pages: PageCache::default(),
             source_name: String::new(),
             queue_tail: Default::default(),
-            extending: Default::default(),
             buffering: false,
             download: None,
             buffered: Vec::new(),
@@ -467,6 +464,8 @@ impl<I> Model<I> {
             &self.error
         } else if !self.online {
             "Opening library…"
+        } else if self.can_retry_library() {
+            "Could not read the library."
         } else if !self.progress.is_empty() {
             &self.progress
         } else if self.loading {

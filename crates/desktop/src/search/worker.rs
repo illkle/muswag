@@ -186,7 +186,18 @@ impl SearchWorker {
                             }
                             continue;
                         };
-                        let result = run(&mut reader, &mut rank, &job);
+                        let result = run(&mut reader, &mut rank, &job).unwrap_or_else(|e| {
+                            let message = format!("{e:#}");
+                            match job.query {
+                                Query::Quick(_) => Event::Error(message),
+                                Query::Page {
+                                    generation, start, ..
+                                } => Event::ReadFailed(
+                                    crate::ReadKey::Library(generation, start),
+                                    message,
+                                ),
+                            }
+                        });
                         let Some(tx) = tx.upgrade() else { break };
                         let _ = tx.try_send(Request::Searched(job.revision, job.playlists, result));
                     }

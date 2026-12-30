@@ -182,7 +182,7 @@ impl<I> Model<I> {
                 self.act(Action::InsertSongs(gap, songs))
             }
             Event::QueuePage(keys, start, rows) if Arc::ptr_eq(&keys, &self.queue_keys) => {
-                self.update_queue_page(start, rows);
+                self.queue_pages.insert(start, rows);
             }
             Event::Transport(t) => self.update_transport(*t),
             Event::Unplayable(id, failed) => {
@@ -288,13 +288,30 @@ impl<I> Model<I> {
                     self.failed.insert(key.id, Instant::now());
                 }
             }
+            Event::ReadFailed(key, error) => {
+                match key {
+                    ReadKey::Library(generation, start)
+                        if generation == self.generation
+                            && self.pages.fail(PageSlot::Rows(start)) =>
+                    {
+                        if start == 0 {
+                            self.loading = false;
+                        }
+                    }
+                    ReadKey::Queue(keys, slot)
+                        if Arc::ptr_eq(&keys, &self.queue_keys) && self.queue_pages.fail(slot) => {}
+                    _ => return removed,
+                }
+                self.error = error;
+            }
             Event::Error(e) => {
-                self.loading = false;
+                if !self.online {
+                    self.loading = false;
+                }
                 self.error = e;
                 if !self.sync.active() {
                     self.progress.clear();
                 }
-                self.pending.get_mut().clear();
             }
 
             // Ignore late replies from a previous view, session or playback order.
@@ -357,7 +374,10 @@ impl<I> Model<I> {
         self.audio_cache_warning = None;
         self.sync = SyncState::default();
         self.recent.clear();
-        self.pages.clear();
+        // On startup the first page was already requested before Session.
+        if self.online {
+            self.pages.clear();
+        }
         self.online = true;
         self.server_probe += 1;
         self.server_reachable = None;

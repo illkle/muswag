@@ -138,7 +138,7 @@ impl<I> Model<I> {
             .map_or(View::Artists { favorites }, |it| it.discography(favorites))
     }
     pub(super) fn load(&self, start: usize) {
-        if self.pending.borrow_mut().insert(start) {
+        if self.pages.begin(PageSlot::Rows(start)) {
             self.send(Request::Page(self.generation, self.view.clone(), start));
         }
     }
@@ -152,7 +152,7 @@ impl<I> Model<I> {
             }
             _ => 0,
         };
-        if let Some(page) = self.pages.get(&start) {
+        if let Some(page) = self.pages.get(start) {
             return page.get(i - start);
         }
         self.load(start);
@@ -266,7 +266,7 @@ impl<I> Model<I> {
         // or retaining every page from a long scroll session.
         if !self.loading
             && !matches!(self.view, View::Search { .. })
-            && let Some(rows) = self.pages.remove(&0)
+            && let Some(rows) = self.pages.take_first()
             && rows.len() <= PAGE
         {
             self.recent.push((
@@ -375,7 +375,6 @@ impl<I> Model<I> {
         self.find_id += 1;
         self.worker.navigated(self.generation, self.find_id);
         self.prefix.clear();
-        self.pending.get_mut().clear();
         self.pages.clear();
         self.selected = Selection::default();
         self.playlist_edit += 1;
@@ -471,7 +470,7 @@ impl<I> Model<I> {
         }
         self.pending_changes = edits;
         // The initial request is already in flight, with the restored sort order.
-        if reload && !(self.generation == 0 && self.pending.get_mut().contains(&0)) {
+        if reload && !(self.generation == 0 && self.pages.pending(0)) {
             // Appending a search hit updates playlist counts. Keep the viewport
             // mounted while the matching results are refreshed.
             let search_total = (view.is_search() && self.total > 0).then_some(self.total);
@@ -495,7 +494,6 @@ impl<I> Model<I> {
         }
     }
     pub(super) fn set_page(&mut self, start: usize, data: Page) {
-        self.pending.get_mut().remove(&start);
         if start > 0 && data.revision != self.row_revision {
             // A background publication can arrive between two page requests.
             // Never combine indices from different versions of a sorted list.
@@ -531,10 +529,5 @@ impl<I> Model<I> {
         self.loading = false;
         self.pages.insert(start, data.rows);
         self.reveal_album_song();
-        if self.pages.len() > 30
-            && let Some(&far) = self.pages.keys().max_by_key(|i| i.abs_diff(start))
-        {
-            self.pages.remove(&far);
-        }
     }
 }

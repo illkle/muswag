@@ -82,12 +82,17 @@ pub enum Action {
 }
 
 impl<I> Model<I> {
+    pub fn can_retry_library(&self) -> bool {
+        (!self.online && !self.error.is_empty()) || (self.total == 0 && self.pages.failed(0))
+    }
+
     pub fn act(&mut self, a: Action) {
         if !self.online {
             if matches!(a, Action::RetryLibrary) && !self.error.is_empty() {
                 self.error.clear();
                 self.loading = true;
                 self.worker.restart();
+                self.pages.clear();
                 self.load(0);
             }
             return;
@@ -104,6 +109,7 @@ impl<I> Model<I> {
             self.search = Search::default();
         }
         match a {
+            Action::RetryLibrary if self.pages.failed(0) => self.show(self.view.clone()),
             Action::RetryLibrary => (),
             Action::OpenHit(i) => self.activate_hit(i, false),
             Action::PlayHit(i) => self.activate_hit(i, true),
@@ -249,14 +255,16 @@ impl<I> Model<I> {
         first: usize,
         page: usize,
     ) -> bool {
-        if !self.online {
-            if !self.error.is_empty() && key == "enter" {
-                self.act(Action::RetryLibrary);
-                return true;
-            }
-            return false;
+        if key == "enter"
+            && self.can_retry_library()
+            && !self.search.focused
+            && self.dialog.is_none()
+            && self.settings.is_none()
+        {
+            self.act(Action::RetryLibrary);
+            return true;
         }
-        if self.dialog.is_some() || self.settings.is_some() {
+        if !self.online || self.dialog.is_some() || self.settings.is_some() {
             return false;
         }
         if self.search.focused {

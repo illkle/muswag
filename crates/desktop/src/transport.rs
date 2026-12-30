@@ -164,13 +164,13 @@ impl<I> Model<I> {
             if t.queue_keys.len() > self.queue_keys.len()
                 && t.queue_keys.starts_with(&self.queue_keys)
             {
-                self.queue_pages.retain(|_, rows| rows.len() == PAGE);
+                self.queue_pages.appended();
             } else {
                 self.queue_pages.clear();
             }
             self.queue_keys = t.queue_keys;
-            self.extending.set(false);
-            self.queue_pending.get_mut().clear();
+        } else {
+            self.queue_pages.refreshed();
         }
         self.upcoming = t.upcoming;
         self.manual_len = t.manual_len;
@@ -180,15 +180,6 @@ impl<I> Model<I> {
         self.recovering = t.recovering;
         self.playing = t.playing;
         self.pos = t.position;
-    }
-    pub(super) fn update_queue_page(&mut self, start: usize, rows: Vec<Item>) {
-        self.queue_pending.get_mut().remove(&start);
-        self.queue_pages.insert(start, rows);
-        if self.queue_pages.len() > 8
-            && let Some(&far) = self.queue_pages.keys().max_by_key(|i| i.abs_diff(start))
-        {
-            self.queue_pages.remove(&far);
-        }
     }
     pub(super) fn update_player(&mut self, u: Update) {
         match u {
@@ -211,7 +202,7 @@ impl<I> Model<I> {
     pub fn queue_item(&self, index: usize) -> Option<&Item> {
         if self.queue_tail.count > 0
             && index.saturating_add(QUEUE_LOW_WATER) >= self.queue_keys.len()
-            && !self.extending.replace(true)
+            && self.queue_pages.begin(PageSlot::Extend)
         {
             self.send(Request::ExtendQueue(self.queue_keys.clone()));
         }
@@ -222,10 +213,10 @@ impl<I> Model<I> {
             return None;
         }
         let start = index / PAGE * PAGE;
-        if let Some(page) = self.queue_pages.get(&start) {
+        if let Some(page) = self.queue_pages.get(start) {
             return page.get(index - start);
         }
-        if self.queue_pending.borrow_mut().insert(start) {
+        if self.queue_pages.begin(PageSlot::Rows(start)) {
             self.send(Request::QueuePage(self.queue_keys.clone(), start));
         }
         None
