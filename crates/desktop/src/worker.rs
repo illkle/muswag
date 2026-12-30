@@ -343,8 +343,15 @@ impl State {
     }
 
     fn dispatch(&mut self, request: Request) {
+        let failure: fn(String) -> Event = match request {
+            Request::Sync { .. } | Request::Synced(_) => |error| Event::CatalogFinished(Err(error)),
+            Request::RefreshPlaylists | Request::PlaylistsRefreshed(_) => {
+                |error| Event::PlaylistsFinished(Err(error))
+            }
+            _ => Event::Error,
+        };
         if let Err(err) = self.handle(request) {
-            self.emit(Event::Error(format!("{err:#}")));
+            self.emit(failure(format!("{err:#}")));
         }
         if let Err(err) = self.flush_edits() {
             self.cancel_sync_logout();
@@ -499,16 +506,23 @@ impl State {
             Request::ResolvePersonal(issue, retry) => self.resolve_personal(issue, retry)?,
 
             Request::CheckServer(id) => {
-                let client = self.client()?;
                 let events = self.events.clone();
-                background("server-check", move || {
-                    let _ = events.try_send(Event::ServerChecked(id, client.ping().is_ok()));
-                })?;
+                let check = self.client().and_then(|client| {
+                    background("server-check", move || {
+                        let _ = events.try_send(Event::ServerChecked(id, client.ping().is_ok()));
+                    })
+                });
+                if check.is_err() {
+                    self.emit(Event::ServerChecked(id, false));
+                }
             }
             Request::AutoSync => {
                 self.retry_personal()?;
-                if self.client.is_some() && self.sync_due()? {
-                    self.sync(false)?
+                if self.client.is_some()
+                    && self.sync_due()?
+                    && let Err(error) = self.sync(false)
+                {
+                    self.emit(Event::CatalogFinished(Err(format!("{error:#}"))));
                 }
             }
             Request::Sync { .. } | Request::RefreshPlaylists if self.writes.running.is_some() => {
@@ -545,9 +559,13 @@ impl State {
             }
 
             Request::ClearCovers(session) => {
-                self.images
+                if self
+                    .images
                     .try_send(covers::Command::Clear(session))
-                    .map_err(|_| anyhow::anyhow!("Artwork cache is unavailable"))?;
+                    .is_err()
+                {
+                    self.emit(Event::CoversCleared(session, false));
+                }
             }
             Request::Art(a, priority) => {
                 if self.client.as_ref().is_none_or(|client| {

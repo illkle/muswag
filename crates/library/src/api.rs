@@ -1,4 +1,4 @@
-use crate::{Kind, Record};
+use crate::{CatalogProgress, Kind, Record};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -451,7 +451,8 @@ impl Client {
         Ok(None)
     }
     pub fn sync(&self, progress: impl Fn(String)) -> Result<Snapshot> {
-        let (mut snapshot, unchanged) = self.download(None, &progress)?;
+        let (mut snapshot, unchanged) =
+            self.download(None, &|stage| progress(stage.to_string()))?;
         // A bare Snapshot can be passed to replace(), which prunes all missing IDs.
         ensure!(
             unchanged.is_none(),
@@ -477,10 +478,10 @@ impl Client {
     pub(crate) fn download(
         &self,
         baseline: Option<HashMap<String, String>>,
-        progress: &impl Fn(String),
+        progress: &impl Fn(CatalogProgress),
     ) -> Result<(Snapshot, Option<HashSet<String>>)> {
         let mut result = Snapshot::default();
-        progress("Reading artists…".into());
+        progress(CatalogProgress::Artists);
         let artists = self.json("getArtists", &[])?;
         ensure!(artists["artists"].is_object(), "Incomplete artist list");
         for index in list(&artists["artists"], "index")? {
@@ -490,7 +491,7 @@ impl Client {
         }
         let mut ids = HashSet::new();
         loop {
-            progress(format!("Reading albums… {}", ids.len()));
+            progress(CatalogProgress::Albums(ids.len()));
             let response = self.json(
                 "getAlbumList2",
                 &[
@@ -565,17 +566,19 @@ impl Client {
         &self,
         missing: &[&Record],
         tracks: &mut HashMap<String, Vec<Record>>,
-        progress: &impl Fn(String),
+        progress: &impl Fn(CatalogProgress),
     ) -> Result<()> {
         if missing.is_empty() {
             return Ok(());
         }
-        progress(format!("Reading albums… 0/{}", missing.len()));
-        let rows = read_batch(
-            missing,
-            |album| self.album_tracks(album),
-            |n| progress(format!("Reading albums… {n}/{}", missing.len())),
-        )?;
+        let report = |completed| {
+            progress(CatalogProgress::AlbumTracks {
+                completed,
+                total: missing.len(),
+            })
+        };
+        report(0);
+        let rows = read_batch(missing, |album| self.album_tracks(album), report)?;
         for (album, songs) in missing.iter().zip(rows) {
             tracks.insert(album.id.clone(), songs);
         }
@@ -598,13 +601,13 @@ impl Client {
     fn all_tracks(
         &self,
         has_albums: bool,
-        progress: &impl Fn(String),
+        progress: &impl Fn(CatalogProgress),
     ) -> Result<Option<HashMap<String, Vec<Record>>>> {
         let mut tracks: HashMap<String, Vec<Record>> = HashMap::new();
         let mut seen = HashSet::new();
         let mut offset = 0;
         loop {
-            progress(format!("Reading songs… {offset}"));
+            progress(CatalogProgress::Songs(offset));
             let response = match self.json(
                 "search3",
                 &[
@@ -775,7 +778,9 @@ fn album_fallback_is_bounded_and_merges_in_listing_order() -> Result<()> {
         .map(|i| json!({"id":i.to_string(),"coverArt":"cover","songCount":1}))
         .collect::<Vec<_>>();
     let full = client.clone();
-    let sync = std::thread::spawn(move || full.download(None, &|_| {}));
+    let (progress, received) = std::sync::mpsc::channel();
+    let sync =
+        std::thread::spawn(move || full.download(None, &|stage| progress.send(stage).unwrap()));
     reply(receive(), json!({"artists":{}}));
     reply(receive(), json!({"albumList2":{"album":albums}}));
     reply(receive(), json!({"albumList2":{}}));
@@ -813,6 +818,12 @@ fn album_fallback_is_bounded_and_merges_in_listing_order() -> Result<()> {
         respond(r);
     }
     let (snap, _) = sync.join().unwrap()?;
+    let details = received.into_iter().filter_map(|stage| match stage {
+        CatalogProgress::AlbumTracks { completed, total } => Some((completed, total)),
+        _ => None,
+    });
+    // One album was already complete in the song listing.
+    assert!(details.eq((0..=5).map(|completed| (completed, 5))));
     assert_eq!(snap.songs.len(), 6);
     for (i, song) in snap.songs.iter().enumerate() {
         assert_eq!(song.id, format!("s{i}"));

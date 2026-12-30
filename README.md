@@ -6,7 +6,7 @@ A native Rust music player for Subsonic servers. Rune draws the desktop, SQLite 
 
 Electron installations on the **Nightly** channel receive the native application through their existing updater. Sync edits before quitting Electron. The upgrade replaces the app and leaves the old profile on disk. Stable remains on Electron. The standalone Rust canary has no updater, so install the nightly from [GitHub Releases](https://github.com/illkle/muswag/releases) if you only have the canary.
 
-Nightly checks at launch and automatically downloads newer signed nightlies. Quit normally or use **Settings → General → Updates → Install and restart**. Debian installs need confirmation through the system installer. The Apple silicon app uses the project's original certificate without Apple notarization. Windows installers have no Authenticode signature. The Rust updater authenticates all packages against the project's pinned RSA key.
+Nightly checks at launch and automatically downloads newer signed nightlies. Open **Settings → General** to check manually or follow the download. When **Update ready** appears in the sidebar, quit normally or choose **Install and restart** in General. Debian installs need confirmation through the system installer. The Apple silicon app uses the project's original certificate without Apple notarization. Windows installers have no Authenticode signature. The Rust updater authenticates all packages against the project's pinned RSA key.
 
 ## Run
 
@@ -112,6 +112,8 @@ Changes save automatically. Text fields apply after a short pause or when you le
 ## Sync and offline edits
 
 Open **Settings → Server & sync** to sync now or set the refresh interval. Choose **Never** to turn off automatic sync or **Custom** to enter an interval in minutes. New profiles sync on first launch and default to a week between automatic refreshes. **Library → Refresh playlists** (Command or Ctrl with Shift+P) checks playlists independently.
+
+The sync row shows the current step. When the server requires individual album requests, the progress bar counts those albums. The catalog and playlists can finish separately. If one fails, the row shows which part needs attention while the other continues.
 
 Browsing, search, playlist edits and playback of fully cached tracks work offline. Other tracks require the server.
 

@@ -18,6 +18,7 @@ pub use profile::SessionLock;
 pub use queue::{Occurrence, Queue, QueueGap, SourceRef, SourceWindow};
 pub use search::{SearchLimit, search_limit};
 pub use songs::{FromSong, SongField, SongOrder, SongPage};
+pub use sync::CatalogProgress;
 
 /// Shared between the command connection and its background readers. A
 /// response received after shutdown must never write to a reopened profile.

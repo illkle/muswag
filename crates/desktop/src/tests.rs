@@ -703,12 +703,15 @@ fn expired_art_survives_refresh_failure_and_clear_rejects_late_downloads() {
     assert!(m.artwork(&item, Art::THUMBNAIL).is_some());
     assert!(requests.is_empty());
     m.act(Action::ClearCovers);
+    m.act(Action::ClearCovers);
+    assert_eq!(m.cover_cache, CoverCache::Clearing);
     assert!(matches!(requests.try_recv(),Ok(Request::ClearCovers(s)) if s==key.session));
     assert_eq!(
         m.update(Event::CoversCleared(key.session, true), |_| ())
             .len(),
         1
     );
+    assert_eq!(m.cover_cache, CoverCache::Cleared);
     assert!(matches!(
         requests.try_recv(),
         Ok(Request::FavoriteArtists(session)) if session == m.session && session != key.session
@@ -946,4 +949,41 @@ fn search_play_and_release_play_use_their_own_album() {
         matches!(requests.try_recv(),Ok(Request::Control(Control::Start(View::Album{id,..},PlayFrom::Row{id:song,..}))) if id=="b" && song=="s")
     );
     assert!(matches!(m.view, View::Discography { .. }));
+}
+
+#[test]
+fn sync_feedback_survives_unrelated_events_and_retry_clears_the_error() {
+    let (mut m, requests) = model();
+    m.act(Action::Settings(Section::ServerSync));
+    m.act(Action::RescanLibrary);
+    m.act(Action::SyncLibrary);
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::Sync { force: true })
+    ));
+    assert!(requests.is_empty());
+    m.update(Event::CatalogStarted { force: true }, drop);
+    m.update(Event::PlaylistsStarted, drop);
+    m.update(Event::CatalogProgress(CatalogProgress::Songs(500)), drop);
+    m.update(Event::Error("Playback error".into()), drop);
+    assert_eq!(m.progress, "Reading songs… 500");
+    m.act(Action::Cancel);
+    m.act(Action::Settings(Section::ServerSync));
+    assert!(m.sync.catalog.as_ref().unwrap().force);
+    m.update(Event::PlaylistsFinished(Err("offline".into())), drop);
+    assert!(m.error.is_empty());
+    assert!(m.sync.catalog.as_ref().unwrap().force);
+    m.update(Event::CatalogFinished(Err("bad album".into())), drop);
+    assert!(!m.sync.active());
+    assert_eq!(m.sync.playlist_error.as_deref(), Some("offline"));
+    m.update(Event::PlaylistsStarted, drop);
+    m.update(Event::PlaylistsFinished(Ok(())), drop);
+    assert!(m.sync.playlist_error.is_none());
+    assert_eq!(m.sync.catalog_error.as_deref(), Some("bad album"));
+    m.act(Action::SyncLibrary);
+    assert!(m.sync.catalog_error.is_none());
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::Sync { force: false })
+    ));
 }

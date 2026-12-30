@@ -147,6 +147,12 @@ fn failed_background_launch_leaves_the_session_ready_for_retry() -> Result<()> {
     assert!(s.login(auth.clone()).is_err());
     assert!(!s.busy);
     s.client = Some(Client::new(auth)?);
+    FAIL_JOB.set("server-check");
+    s.handle(Request::CheckServer(7))?;
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event, Event::ServerChecked(7, false)))
+    );
     FAIL_JOB.set("catalog-sync");
     assert!(s.sync(false).is_err());
     assert!(!s.busy && !s.reading_playlists);
@@ -889,5 +895,32 @@ fn shutdown_prevents_late_catalog_and_favorites_writes_after_reopening() -> Resu
     );
     assert_eq!(fresh.tracks(["new"])?.len(), 1);
     assert!(!fresh.fresh(&Resource::Favorites, 60, 1235)?);
+    Ok(())
+}
+
+#[test]
+fn refresh_failures_identify_the_job_and_allow_retry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut state, events) = state(dir.path())?;
+    state.busy = true;
+    state.reading_playlists = true;
+    state.dispatch(Request::PlaylistsRefreshed(Err(anyhow::anyhow!("offline"))));
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Event::PlaylistsFinished(Err(_)))
+    ));
+    assert!(events.is_empty());
+    state.dispatch(Request::Synced(Err(anyhow::anyhow!("network error"))));
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Event::CatalogFinished(Err(_)))
+    ));
+
+    // A user request can also fail before either background job launches.
+    state.dispatch(Request::Sync { force: true });
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Event::CatalogFinished(Err(_)))
+    ));
     Ok(())
 }

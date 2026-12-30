@@ -832,3 +832,156 @@ fn clearing_the_queue_cannot_redirect_shortcuts_to_the_library() {
     assert!(!rt.state.queue_selection.focused);
     assert_eq!(rt.state.m.selected.rows, [2].into());
 }
+
+#[test]
+fn background_activity_keeps_the_playlists_and_cached_library_in_place() {
+    let mut rt = scene();
+    let bounds =
+        |rt: &Runtime<Music>| ["playlists", "server"].map(|key| rt.presented(key).unwrap().0);
+    let original = bounds(&rt);
+    rt.update(|s, tx| s.events(vec![Event::CatalogStarted { force: false }], tx));
+    draw(&mut rt);
+    assert!(rt.presented("sidebar-sync").is_some());
+    let frames = rt.state.m.rendered_frames();
+    for completed in 1..=4 {
+        rt.update(|s, tx| {
+            s.events(
+                vec![Event::CatalogProgress(CatalogProgress::AlbumTracks {
+                    completed,
+                    total: 4,
+                })],
+                tx,
+            )
+        });
+        draw(&mut rt);
+        assert_eq!(bounds(&rt), original);
+    }
+    assert_eq!(rt.state.m.rendered_frames(), frames);
+    rt.update(|s, tx| {
+        s.updates = updates::Status::Ready("next".into(), None);
+        s.events(vec![Event::CatalogFinished(Ok(()))], tx);
+    });
+    draw(&mut rt);
+    assert!(rt.presented("sidebar-sync").is_none());
+    assert!(rt.presented("sidebar-update").is_some());
+    assert_eq!(bounds(&rt), original);
+    rt.click("server");
+    draw(&mut rt);
+    assert!(rt.presented("update-now").is_some());
+}
+
+#[test]
+fn settings_sync_shows_progress_in_place_until_both_refreshes_finish() {
+    let mut rt = scene();
+    rt.click("server");
+    draw(&mut rt);
+    rt.click("server-sync");
+    draw(&mut rt);
+    let bounds = |rt: &Runtime<Music>| {
+        ["settings-scroll", "sync-now", "interval-0"].map(|key| rt.presented(key).unwrap().0)
+    };
+    let original = bounds(&rt);
+    rt.click("sync-full");
+    draw(&mut rt);
+    assert!(rt.state.m.sync.catalog.as_ref().unwrap().force);
+    assert_eq!(bounds(&rt), original);
+    let angle = |rt: &Runtime<Music>| rt.presented_pose("sync-spinner").unwrap().rotation();
+    let start = angle(&rt);
+    rt.frame(0.25);
+    assert_ne!(angle(&rt), start);
+    rt.set_system_reduced_motion(true);
+    draw(&mut rt);
+    let still = angle(&rt);
+    rt.frame(0.25);
+    assert_eq!(angle(&rt), still);
+    let progress = "Reading albums… 42/100";
+    rt.update(|s, tx| {
+        s.events(
+            vec![
+                Event::PlaylistsStarted,
+                Event::CatalogProgress(CatalogProgress::AlbumTracks {
+                    completed: 42,
+                    total: 100,
+                }),
+            ],
+            tx,
+        )
+    });
+    draw(&mut rt);
+    let bar = rt.presented("album-progress").unwrap().0;
+    assert!(bar[2] > 100.);
+    let fill = rt
+        .presented(&child(&rt, "album-progress", "meter-fill"))
+        .unwrap()
+        .0;
+    assert!((fill[2] - 0.42 * bar[2]).abs() < 1.);
+    let elements = rt.elements();
+    let mut messages = elements
+        .iter()
+        .filter(|e| e.text.as_deref() == Some(progress));
+    assert!(messages.next().unwrap().path.contains("library-sync"));
+    assert!(messages.next().is_none());
+    for key in ["sync-now", "sync-full"] {
+        assert!(
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap()
+                .disabled
+        );
+    }
+    assert_eq!(bounds(&rt), original);
+    rt.update(|s, tx| s.events(vec![Event::SyncedAt(1), Event::CatalogFinished(Ok(()))], tx));
+    draw(&mut rt);
+    assert!(rt.presented("sync-spinner").is_some());
+    assert!(rt.presented("album-progress").is_none());
+    rt.update(|s, tx| s.events(vec![Event::PlaylistsFinished(Ok(()))], tx));
+    draw(&mut rt);
+    assert!(rt.presented("sync-spinner").is_none());
+    assert_eq!(bounds(&rt), original);
+    rt.click("sync-now");
+    assert!(!rt.state.m.sync.catalog.as_ref().unwrap().force);
+}
+
+#[test]
+fn settings_update_meter_uses_real_totals_and_keeps_playback_in_place() {
+    use updates::Status;
+    for size in [(WIDTH, HEIGHT), (600., 600.)] {
+        let mut rt = scene_size(size);
+        rt.click("server");
+        draw(&mut rt);
+        let version = "0.6.0-nightly.20261230.123";
+        let mut show = |status| {
+            rt.update(|s, _| s.updates = status);
+            draw(&mut rt);
+            let width = |key| rt.presented(key).map(|p| p.0[2]);
+            let ratio = width("meter-fill")
+                .zip(width("update-progress"))
+                .map(|(fill, track)| fill / track);
+            (
+                rt.presented("settings-playback").unwrap().0[1],
+                ratio,
+                rt.presented("update-spinner").is_some(),
+            )
+        };
+        let (y, _, busy) = show(Status::Checking);
+        assert!(busy);
+        for (total, fraction) in [(None, None), (Some(100), Some(0.25))] {
+            assert_eq!(
+                show(Status::Downloading {
+                    version: version.into(),
+                    received: 25,
+                    total
+                }),
+                (y, fraction, true)
+            );
+        }
+        assert_eq!(show(Status::Verifying(version.into())), (y, None, true));
+        assert_eq!(show(Status::Ready(version.into(), None)), (y, None, false));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Install and restart"))
+        );
+    }
+}

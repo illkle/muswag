@@ -22,6 +22,10 @@ impl Music {
             .pixels_fit(&self.icons.get(i, theme::color(c)), rune::SurfaceFit::Fill)
     }
 
+    pub(super) fn activity(&self, size: f32) -> El {
+        motion::spin(self.icon_at(ArrowsClockwise, INK, size))
+    }
+
     fn cover_initial(&self, it: &Item, size: f32, color: u32) -> El {
         let size = (size * 0.4).clamp(14., 64.);
         match it.initial() {

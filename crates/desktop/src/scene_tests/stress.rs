@@ -43,6 +43,9 @@ const SCENES: &[&str] = &[
     "Favorite albums",
     "Favorite artists",
     "Artist credits",
+    "Download",
+    "Update ready",
+    "Syncing",
 ];
 const CASES: &[(&str, usize)] = &[
     ("Demo data", 12),
@@ -517,8 +520,8 @@ fn open(s: &mut Music, tx: &mut Tx, scene: &str, worst: bool) {
             }
         }
         "Setup" => m.dialog = Some(Dialog::Setup),
-        "General" | "Reset" | "Playback" | "Engine menu" | "Server" | "Pending" | "Intervals"
-        | "Invalid interval" | "Logout" => {
+        "Download" | "Update ready" | "Syncing" | "General" | "Reset" | "Playback"
+        | "Engine menu" | "Server" | "Pending" | "Intervals" | "Invalid interval" | "Logout" => {
             if n > 0 && (worst || n == 1 || scene == "Pending") {
                 m.personal_pending.edits = if worst { 1284 } else { 1 };
                 m.personal_pending.listens = if worst { 1_000_000 } else { 1 };
@@ -541,13 +544,38 @@ fn open(s: &mut Music, tx: &mut Tx, scene: &str, worst: bool) {
                 );
             }
             let section = match scene {
-                "General" | "Reset" => Section::General,
+                "Download" | "Update ready" | "General" | "Reset" => Section::General,
                 "Playback" | "Engine menu" => Section::Playback,
                 "Logout" => Section::Logout,
                 _ => Section::ServerSync,
             };
             s.act(A::Settings(section), tx);
             s.m.server_reachable = (n > 0).then_some(!worst);
+            let version = "0.6.0-nightly.20261230.123".to_owned();
+            match scene {
+                "Download" => {
+                    s.updates = updates::Status::Downloading {
+                        version,
+                        received: 24_000_000,
+                        total: (!worst).then_some(40_000_000),
+                    }
+                }
+                "Update ready" => s.updates = updates::Status::Ready(version, None),
+                "Syncing" => {
+                    s.act(A::SyncLibrary, tx);
+                    s.events(
+                        vec![Event::CatalogProgress(CatalogProgress::AlbumTracks {
+                            completed: 512,
+                            total: 1284,
+                        })],
+                        tx,
+                    );
+                    if worst {
+                        s.events(vec![Event::PlaylistsFinished(Err(ERROR.into()))], tx);
+                    }
+                }
+                _ => (),
+            }
             if scene == "Invalid interval" {
                 s.fields[0] = TextEdit::new(if worst { "525601" } else { "5" });
                 s.custom_intervals[0] = true;

@@ -10,6 +10,34 @@ pub enum Section {
     Logout,
 }
 
+/// A playlist refresh can outlive the catalog request or run on its own.
+#[derive(Default)]
+pub struct SyncState {
+    pub catalog: Option<CatalogSync>,
+    pub playlists: bool,
+    pub catalog_error: Option<String>,
+    pub playlist_error: Option<String>,
+}
+
+pub struct CatalogSync {
+    pub force: bool,
+    pub stage: Option<CatalogProgress>,
+}
+
+impl SyncState {
+    pub fn active(&self) -> bool {
+        self.catalog.is_some() || self.playlists
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CoverCache {
+    Idle,
+    Clearing,
+    Cleared,
+    Failed,
+}
+
 pub const AUDIO_LIMIT: usize = 5;
 
 impl Section {
@@ -69,6 +97,12 @@ impl Preferences {
 }
 
 impl<I> Model<I> {
+    pub(super) fn start_catalog(&mut self, force: bool) {
+        self.sync.catalog = Some(CatalogSync { force, stage: None });
+        self.sync.catalog_error = None;
+        self.progress = "Checking library…".into();
+    }
+
     pub(super) fn check_server(&mut self) {
         if !self.url.is_empty() {
             self.server_probe += 1;
@@ -83,7 +117,9 @@ impl<I> Model<I> {
         }
         if self.settings.is_none() {
             self.form = self.prefs.settings_form();
-            self.covers_cleared = false;
+            if self.cover_cache != CoverCache::Clearing {
+                self.cover_cache = CoverCache::Idle;
+            }
             self.check_server();
         }
         self.settings = Some(section);

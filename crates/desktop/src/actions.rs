@@ -173,10 +173,20 @@ impl<I> Model<I> {
                 self.dialog = None;
             }
             Action::ReloadPlaylists => self.send(Request::RefreshPlaylists),
-            Action::ClearCovers => self.send(Request::ClearCovers(self.session)),
+            Action::ClearCovers => {
+                if self.cover_cache != CoverCache::Clearing {
+                    self.cover_cache = CoverCache::Clearing;
+                    self.send(Request::ClearCovers(self.session));
+                }
+            }
             Action::CheckServer => self.check_server(),
-            Action::SyncLibrary => self.send(Request::Sync { force: false }),
-            Action::RescanLibrary => self.send(Request::Sync { force: true }),
+            Action::SyncLibrary | Action::RescanLibrary => {
+                if !self.sync.active() {
+                    let force = matches!(a, Action::RescanLibrary);
+                    self.start_catalog(force);
+                    self.send(Request::Sync { force });
+                }
+            }
             Action::Shuffle => self.control(Control::Shuffle(!self.shuffle)),
             Action::PlayAlbum(id, name) => {
                 self.control(Control::Start(View::Album { id, name }, PlayFrom::First))

@@ -33,7 +33,7 @@ impl State {
                 self.emit(Event::Error(format!("{error:#}")));
             }
             if let Err(error) = self.sync_if_due() {
-                self.emit(Event::Error(format!("{error:#}")));
+                self.emit(Event::CatalogFinished(Err(format!("{error:#}"))));
             }
         }
         Ok(())

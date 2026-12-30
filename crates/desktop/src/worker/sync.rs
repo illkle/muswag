@@ -70,25 +70,27 @@ impl State {
         }
         let client = self.client()?;
         let mut writer = self.db.sync_connection()?;
-        self.emit(Event::Status("Checking library…".into()));
+        self.emit(Event::CatalogStarted { force });
         let (tx, events) = (self.tx.clone(), self.events.clone());
         background("catalog-sync", move || {
-            let result = writer.sync_catalog(&client, force, |s| {
-                let _ = events.try_send(Event::Status(s));
+            let result = writer.sync_catalog_with_progress(&client, force, |stage| {
+                let _ = events.try_send(Event::CatalogProgress(stage));
             });
             let _ = tx.try_send(Request::Synced(result));
         })?;
         self.busy = true;
-        self.sync_playlists()
+        // The catalog job is already running, even if the second job cannot start.
+        if let Err(error) = self.sync_playlists() {
+            self.emit(Event::PlaylistsFinished(Err(format!("{error:#}"))));
+        }
+        Ok(())
     }
     pub(super) fn sync_playlists(&mut self) -> Result<()> {
         if self.reading_playlists || self.writes.running.is_some() {
             return Ok(());
         }
         let client = self.client()?;
-        if !self.busy {
-            self.emit(Event::Status("Reading playlists…".into()));
-        }
+        self.emit(Event::PlaylistsStarted);
         let tx = self.tx.clone();
         background("playlists-refresh", move || {
             let _ = tx.try_send(Request::PlaylistsRefreshed(client.playlists()));
@@ -98,19 +100,13 @@ impl State {
     }
     pub(super) fn playlists_refreshed(&mut self, remote: Result<Vec<Playlist>>) -> Result<()> {
         self.reading_playlists = false;
-        if !self.busy {
-            self.emit(Event::Status(String::new()));
-        }
         self.db.replace_playlists(&remote?)?;
-        self.playlists()
+        self.playlists()?;
+        self.emit(Event::PlaylistsFinished(Ok(())));
+        Ok(())
     }
     pub(super) fn synced(&mut self, result: Result<bool>) -> Result<()> {
         self.busy = false;
-        self.emit(Event::Status(if self.reading_playlists {
-            "Reading playlists…".into()
-        } else {
-            String::new()
-        }));
         let changed = result?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
@@ -126,6 +122,7 @@ impl State {
             self.persist()?;
             self.transport()?;
         }
+        self.emit(Event::CatalogFinished(Ok(())));
         Ok(())
     }
 }

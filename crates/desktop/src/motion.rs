@@ -6,6 +6,11 @@ const OUT: Easing = Easing::cubic(0.23, 1., 0.32, 1.);
 const DRAWER: Easing = Easing::cubic(0.32, 0.72, 0., 1.);
 const FADE: Curve = Curve::tween(0.10, OUT);
 
+// Rune holds nonessential loops at their rest angle under reduced motion.
+pub(super) fn spin(icon: El) -> El {
+    icon.looping(rune::LoopSpec::rotation(1.5).fps(30.))
+}
+
 pub(super) fn animate(tx: &mut Tx) {
     tx.animated();
     tx.motion_curve(rune::Anim::INSTANT);

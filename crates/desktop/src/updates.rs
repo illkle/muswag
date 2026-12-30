@@ -5,7 +5,13 @@ use ring::{digest, signature};
 use semver::Version;
 #[cfg(target_os = "macos")]
 use std::path::Path;
-use std::{fs, path::PathBuf, process::Command, time::Duration};
+use std::{
+    fs,
+    io::Read,
+    path::PathBuf,
+    process::Command,
+    time::{Duration, Instant},
+};
 use tempfile::TempDir;
 
 pub const NIGHTLY: Option<&str> = option_env!("MUSWAG_NIGHTLY_VERSION");
@@ -15,9 +21,28 @@ const DOWNLOAD: &str = "https://github.com/illkle/muswag/releases/download";
 pub enum Status {
     Local,
     Checking,
+    Downloading {
+        version: String,
+        received: u64,
+        total: Option<u64>,
+    },
+    Verifying(String),
     Current,
     Failed(String),
     Ready(String, Option<Package>),
+}
+
+impl Status {
+    pub fn ready(&self) -> bool {
+        matches!(self, Self::Ready(..))
+    }
+
+    pub fn busy(&self) -> bool {
+        matches!(
+            self,
+            Self::Checking | Self::Downloading { .. } | Self::Verifying(_)
+        )
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -46,7 +71,47 @@ fn get(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>> {
         .read_to_vec()?)
 }
 
-fn check(installed: &str) -> Result<Option<(String, Package)>> {
+fn download(
+    body: &mut ureq::Body,
+    version: &str,
+    report: &mut impl FnMut(Status),
+) -> Result<Vec<u8>> {
+    const LIMIT: u64 = 128 * 1024 * 1024;
+    let total = body.content_length().filter(|&n| n > 0);
+    ensure!(total.is_none_or(|n| n <= LIMIT), "Update exceeds 128 MB");
+    let mut reader = body.with_config().limit(LIMIT).reader();
+    let mut bytes = Vec::with_capacity(total.unwrap_or_default() as usize);
+    let mut buffer = [0; 64 * 1024];
+    let mut progress = |received| {
+        report(Status::Downloading {
+            version: version.into(),
+            received,
+            total,
+        })
+    };
+    progress(0);
+    let mut last = Instant::now();
+    loop {
+        let n = reader.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buffer[..n]);
+        // A fast connection can deliver thousands of chunks per second.
+        if last.elapsed() >= Duration::from_millis(50) {
+            progress(bytes.len() as u64);
+            last = Instant::now();
+        }
+    }
+    ensure!(
+        total.is_none_or(|n| n == bytes.len() as u64),
+        "Incomplete update download"
+    );
+    progress(bytes.len() as u64);
+    Ok(bytes)
+}
+
+fn check(installed: &str, mut report: impl FnMut(Status)) -> Result<Option<(String, Package)>> {
     let agent = ureq::Agent::config_builder()
         .https_only(true)
         .timeout_connect(Some(Duration::from_secs(10)))
@@ -58,13 +123,24 @@ fn check(installed: &str) -> Result<Option<(String, Package)>> {
         return Ok(None);
     };
     let base = format!("{DOWNLOAD}/v{version}");
+    let name = filename(&version);
     let sums = get(&agent, &format!("{base}/SHA256SUMS"), 16384)?;
     let sig = get(&agent, &format!("{base}/SHA256SUMS.sig"), 1024)?;
-    let name = filename(&version);
     let hash = authenticated_hash(&name, &sums, &sig)?;
-    let bytes = get(&agent, &format!("{base}/{name}"), 128 * 1024 * 1024)?;
+    let version = version.to_string();
+    report(Status::Downloading {
+        version: version.clone(),
+        received: 0,
+        total: None,
+    });
+    let mut response = agent
+        .get(format!("{base}/{name}"))
+        .header("User-Agent", "muswag-desktop")
+        .call()?;
+    let bytes = download(response.body_mut(), &version, &mut report)?;
+    report(Status::Verifying(version.clone()));
     let package = stage(&name, &bytes, hash)?;
-    Ok(Some((version.to_string(), package)))
+    Ok(Some((version, package)))
 }
 
 // The RSA public key is from the certificate pinned in the macOS update requirement.
@@ -256,16 +332,30 @@ impl Music {
         let Some(installed) = NIGHTLY else { return };
         self.updates = Status::Checking;
         let handle = self.handle.clone();
-        std::thread::spawn(move || {
-            let result = check(installed);
-            handle.update(move |s, _| {
-                s.updates = match result {
+        let worker = std::thread::Builder::new()
+            .name("nightly-update".into())
+            .spawn(move || {
+                let publish = |status| {
+                    handle.update_if(move |s, tx| {
+                        s.updates = status;
+                        // Only the ready notification reaches the library sidebar.
+                        if s.m.settings.is_none() && !s.updates.ready() {
+                            return false;
+                        }
+                        tx.instant();
+                        true
+                    });
+                };
+                let result = check(installed, &publish);
+                publish(match result {
                     Ok(None) => Status::Current,
                     Err(error) => Status::Failed(error.to_string()),
                     Ok(Some((version, package))) => Status::Ready(version, Some(package)),
-                };
+                });
             });
-        });
+        if let Err(error) = worker {
+            self.updates = Status::Failed(error.to_string());
+        }
     }
     pub fn update_now(&mut self, tx: &mut Tx) {
         if let Status::Ready(_, pending) = &mut self.updates {
@@ -281,7 +371,7 @@ impl Music {
                 }
                 Err(error) => self.updates = Status::Failed(error.to_string()),
             }
-        } else if !matches!(self.updates, Status::Checking) {
+        } else if !self.updates.busy() {
             self.check_updates()
         }
     }
@@ -298,6 +388,44 @@ impl Music {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_reports_actual_bytes_with_or_without_a_content_length() -> Result<()> {
+        let payload = vec![42_u8; 160_000];
+        for (mut body, expected) in [
+            (ureq::Body::builder().data(payload.clone()), Some(160_000)),
+            (
+                ureq::Body::builder().reader(std::io::Cursor::new(payload.clone())),
+                None,
+            ),
+        ] {
+            let mut reports = vec![];
+            let bytes = download(&mut body, "preview", &mut |status| {
+                let Status::Downloading {
+                    version,
+                    received,
+                    total,
+                } = status
+                else {
+                    panic!()
+                };
+                assert_eq!(version, "preview");
+                assert_eq!(total, expected);
+                reports.push(received);
+            })?;
+            assert_eq!(bytes, payload);
+            assert_eq!(reports.first(), Some(&0));
+            assert_eq!(reports.last(), Some(&160_000));
+            assert!(reports.is_sorted());
+        }
+        let mut partial = ureq::Body::builder().limit(120_000).data("truncated");
+        assert!(download(&mut partial, "preview", &mut |_| {}).is_err());
+        let mut oversized = ureq::Body::builder()
+            .limit(128 * 1024 * 1024 + 1)
+            .data("small");
+        assert!(download(&mut oversized, "preview", &mut |_| panic!()).is_err());
+        Ok(())
+    }
 
     #[test]
     fn only_newer_published_nightlies_are_eligible() {
@@ -345,7 +473,14 @@ mod tests {
             .context("Missing Mac ZIP")?;
         let hash = authenticated_hash(name, &sums, &sig)?;
         let zip = root.join(name);
-        verify_digest(&fs::read(&zip)?, hash)?;
+        let mut body = ureq::Body::builder().data(fs::read(&zip)?);
+        let mut last = None;
+        let bytes = download(&mut body, name, &mut |status| last = Some(status))?;
+        assert!(
+            matches!(last, Some(Status::Downloading { received, total: Some(total), .. })
+            if received == total && total == bytes.len() as u64)
+        );
+        verify_digest(&bytes, hash)?;
         let sandbox = tempfile::tempdir()?;
         let installed = sandbox.path().join("muswag.app");
         fs::create_dir(&installed)?;

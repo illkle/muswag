@@ -22,10 +22,10 @@ pub use icons::*;
 pub use image::RgbaImage;
 pub use item::{Item, time};
 pub use layout::*;
-pub use muswag_library::{AlbumOrder, QueueGap, SongField, SongOrder};
+pub use muswag_library::{AlbumOrder, CatalogProgress, QueueGap, SongField, SongOrder};
 pub use search::{Search, SearchHit};
 pub use selection::Selection;
-pub use settings::{AUDIO_LIMIT, Section, setting_error};
+pub use settings::{AUDIO_LIMIT, CatalogSync, CoverCache, Section, SyncState, setting_error};
 pub use worker::{Event, Page};
 
 pub use muswag_library::personal::Media;
@@ -124,7 +124,7 @@ pub struct Model<I> {
     pub counts: Counts,
     pub home: [Vec<Item>; 2],
     failures: HashSet<Resource>,
-    pub covers_cleared: bool,
+    pub cover_cache: CoverCache,
     worker: Worker,
     pub view: View,
     song_order: SongOrder,
@@ -145,6 +145,7 @@ pub struct Model<I> {
     pub username: String,
     playlist_comments: bool,
     pub progress: String,
+    pub sync: SyncState,
     pub dialog: Option<Dialog>,
     pub settings: Option<Section>,
     pub form: Form,
@@ -282,6 +283,7 @@ impl<I> Model<I> {
             username: String::new(),
             playlist_comments: true,
             progress: String::new(),
+            sync: SyncState::default(),
             dialog: None,
             settings: None,
             form: Form::default(),
@@ -345,7 +347,7 @@ impl<I> Model<I> {
             frame: 1,
             album_art: HashMap::new(),
             waiting: RefCell::default(),
-            covers_cleared: false,
+            cover_cache: CoverCache::Idle,
             scroll: None,
             prefix: String::new(),
             last_key: Instant::now(),

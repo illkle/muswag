@@ -90,6 +90,11 @@ impl Music {
             if playlist && !on { QUIET } else { c },
             if playlist { 17. } else { 19. },
         );
+        let icon = if matches!(action, A::Settings(Section::ServerSync)) && self.m.sync.active() {
+            motion::spin(icon)
+        } else {
+            icon
+        };
         let link = sidebar_button(key, action)
             .px(12.)
             .h(if playlist { 34. } else { 38. })
@@ -236,11 +241,22 @@ impl Music {
             .truncate_middle()
             .help_when_truncated(&m.server),
         );
-        if !m.username.is_empty() {
+        // Keep the playlist viewport fixed while a background sync runs.
+        let (icon, detail) = if m.sync.active() {
+            (self.activity(18.).key("sidebar-sync"), "Syncing…")
+        } else if self.updates.ready() {
+            (
+                self.icon_at(Package, INK, 18.).key("sidebar-update"),
+                "Update ready",
+            )
+        } else {
+            (self.icon_at(HardDrives, INK, 18.), m.username.as_str())
+        };
+        if !detail.is_empty() {
             server = server.child(
-                label(&m.username, 12., DIM)
+                label(detail, 12., DIM)
                     .truncate_middle()
-                    .help_when_truncated(&m.username),
+                    .help_when_truncated(detail),
             );
         }
         let mut gear = el()
@@ -258,12 +274,20 @@ impl Music {
                     .border(2., rgb(SIDE)),
             );
         }
-        let footer = sidebar_button("server", A::Settings(Section::General))
-            .label(if m.server.is_empty() {
-                "Server settings".to_owned()
-            } else {
-                format!("Server settings for {}", m.server)
-            })
+        let mut footer = sidebar_button("server", A::Settings(Section::General));
+        let mut name = if m.server.is_empty() {
+            "Server settings".to_owned()
+        } else {
+            format!("Server settings for {}", m.server)
+        };
+        if m.sync.active() {
+            footer = footer.help(&m.progress);
+            name.push_str(&format!(", {}", m.progress));
+        } else if self.updates.ready() {
+            name.push_str(", update ready");
+        }
+        let footer = footer
+            .label(name)
             .px(10.)
             .gap(10.)
             .h(56.)
@@ -273,7 +297,7 @@ impl Music {
                     .center()
                     .radius(9.)
                     .fill(rgb(SELECT))
-                    .child(self.icon_at(HardDrives, INK, 18.)),
+                    .child(icon),
             )
             .child(server)
             .child(gear);
@@ -289,7 +313,7 @@ impl Music {
                         .gradient(rgb(SIDE).alpha(0.), rgb(SIDE)),
                 ),
             );
-        if !m.progress.is_empty() {
+        if !m.sync.active() && !m.progress.is_empty() {
             sidebar = sidebar.child(label(&m.progress, 12., DIM).px(10.).py(8.))
         }
         sidebar

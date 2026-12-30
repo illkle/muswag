@@ -60,6 +60,13 @@ pub enum Event {
     PlaylistAppended(String),
     LoggingOut(bool),
     Results(String, Vec<Hit>),
+    CatalogStarted {
+        force: bool,
+    },
+    CatalogProgress(CatalogProgress),
+    CatalogFinished(Result<(), String>),
+    PlaylistsStarted,
+    PlaylistsFinished(Result<(), String>),
     Status(String),
     Page(u64, usize, Box<Page>),
     Jump(u64, usize),

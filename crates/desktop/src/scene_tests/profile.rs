@@ -962,3 +962,62 @@ fn retry_library_after_another_instance_exits_and_a_saved_value_is_repaired() ->
     let _next = Library::lock_session(profile.dir.path())?;
     Ok(())
 }
+
+#[test]
+fn settings_keep_catalog_progress_visible_when_playlist_sync_fails() -> Result<()> {
+    let (profile, db) = Profile::new()?;
+    drop(db);
+    let (mut rt, events) = profile.launch()?;
+    rt.update(|s, tx| s.act(A::Settings(Section::ServerSync), tx));
+    draw(&mut rt);
+    profile.respond_to_ping(true)?;
+    wait(&mut rt, &events, |m| m.server_reachable == Some(true))?;
+    rt.click("sync-now");
+    draw(&mut rt);
+    // Let playlists fail while the catalog is still waiting for the artist list.
+    let receive = || {
+        profile
+            .server
+            .recv_timeout(Duration::from_secs(5))?
+            .context("missing refresh request")
+    };
+    let mut artists = None;
+    for _ in 0..3 {
+        let req = receive()?;
+        match req.url() {
+            "/rest/getScanStatus.view" => req.respond(Response::from_string(
+                r#"{"subsonic-response":{"status":"ok"}}"#,
+            ))?,
+            "/rest/getPlaylists.view" => req.respond(Response::empty(503))?,
+            "/rest/getArtists.view" => artists = Some(req),
+            _ => anyhow::bail!("unexpected refresh request"),
+        }
+    }
+    wait(&mut rt, &events, |m| {
+        m.sync.playlist_error.is_some()
+            && m.sync.catalog.as_ref().and_then(|scan| scan.stage) == Some(CatalogProgress::Artists)
+    })?;
+    assert!(rt.presented("sync-spinner").is_some());
+    assert!(rt.state.m.error.is_empty());
+    artists
+        .context("no artist request")?
+        .respond(Response::from_string(
+            r#"{"subsonic-response":{"status":"ok","artists":{}}}"#,
+        ))?;
+    receive()?.respond(Response::from_string(
+        r#"{"subsonic-response":{"status":"ok","albumList2":{}}}"#,
+    ))?;
+    receive()?.respond(Response::from_string(
+        r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#,
+    ))?;
+    wait(&mut rt, &events, |m| !m.sync.active())?;
+    assert!(rt.state.m.sync.catalog_error.is_none());
+    assert!(rt.state.m.sync.playlist_error.is_some());
+    assert!(rt.presented("sync-spinner").is_none());
+    assert!(
+        rt.elements().iter().any(
+            |e| e.path.contains("library-sync") && e.text.as_deref() == Some("Sync incomplete")
+        )
+    );
+    Ok(())
+}

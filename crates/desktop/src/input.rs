@@ -13,18 +13,17 @@ impl Music {
         let transport = batch
             .iter()
             .any(|e| matches!(e, Event::Transport(_) | Event::Session(..)));
-        // A playback tick changes only the transport. Keep the cached list and its artwork priorities.
-        if batch.iter().any(|e| {
-            !matches!(
-                e,
-                Event::PlaylistAppended(_)
-                    | Event::Results(..)
-                    | Event::Position(..)
-                    | Event::SeekHandled(..)
-                    | Event::Player(
-                        Update::Position(_) | Update::CacheFill(_) | Update::Buffered(_)
-                    )
-            )
+        // Only an empty library includes sync progress inside the memoized list.
+        if batch.iter().any(|e| match e {
+            Event::CatalogProgress(_) => self.m.total == 0,
+            Event::PlaylistAppended(_)
+            | Event::Results(..)
+            | Event::Position(..)
+            | Event::SeekHandled(..)
+            | Event::Player(Update::Position(_) | Update::CacheFill(_) | Update::Buffered(_)) => {
+                false
+            }
+            _ => true,
         }) {
             self.refresh_library();
         }

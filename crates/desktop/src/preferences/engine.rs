@@ -4,18 +4,23 @@ use super::*;
 impl Music {
     pub(crate) fn engine_panel(&self, mut panel: El) -> El {
         let m = &self.m;
-        let (details, icon, color) = match &m.engine {
+        let (details, icon) = match &m.engine {
             Some(Ok(e)) => (
                 format!("mpv {} · {}", e.version, e.source),
-                CheckCircle,
-                INK,
+                self.icon(CheckCircle, INK),
             ),
-            Some(Err(e)) => (format!("mpv unavailable · {e}"), WarningCircle, INK),
-            None => ("Checking for mpv…".into(), ArrowsClockwise, DIM),
+            Some(Err(e)) => (
+                format!("mpv unavailable · {e}"),
+                self.icon(WarningCircle, theme::DANGER),
+            ),
+            None => (
+                "Checking for mpv…".into(),
+                self.activity(16.).key("engine-spinner"),
+            ),
         };
         let details = line()
             .gap(5.)
-            .child(self.icon(icon, color))
+            .child(icon)
             .child(prose(details, 13.5, theme::DESCRIPTION).grow(1.).min_w(0.));
         let mut info = col()
             .grow(1.)

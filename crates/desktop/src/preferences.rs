@@ -1,3 +1,4 @@
+mod activity;
 mod engine;
 mod menus;
 use super::panel::{button, prose};
@@ -105,7 +106,9 @@ impl Music {
                 .sidebar_link(key, icon, title, page == active, A::Settings(page))
                 .focusable(true)
                 .disabled(m.logging_out);
-            if page == Section::ServerSync && self.pending_badge.visible() {
+            if (page == Section::ServerSync && self.pending_badge.visible())
+                || (page == Section::General && self.updates.ready())
+            {
                 item = item
                     .child(el().grow(1.))
                     .child(el().size(6., 6.).radius(3.).fill(rgb(INK)));
@@ -199,13 +202,10 @@ impl Music {
                     .child(content)
                     .scroll_bar_styled(bar_style()),
             );
-        if !m.error.is_empty() || !m.progress.is_empty() {
-            let message = if m.error.is_empty() {
-                prose(&m.progress, 13., DIM)
-            } else {
-                prose(&m.error, 13., INK)
-            };
-            main = main.child(divider()).child(message.px(inset).py(12.));
+        if !m.error.is_empty() {
+            main = main
+                .child(divider())
+                .child(prose(&m.error, 13., theme::DANGER).px(inset).py(12.));
         }
         let page = row()
             .key("settings")
@@ -283,7 +283,7 @@ impl Music {
             .child(divider())
             .child(self.favorite_links(compact))
             .child(divider())
-            .child(self.updates_row())
+            .child(self.updates_row(compact))
     }
 
     fn favorite_links(&self, compact: bool) -> El {
@@ -319,52 +319,6 @@ impl Music {
         }
     }
 
-    fn updates_row(&self) -> El {
-        use updates::Status;
-        let status = match &self.updates {
-            Status::Local => {
-                return setting(
-                    "Updates",
-                    "Automatic updates are off in local builds.",
-                    line().gap(6.).child(self.icon(Package, DIM)).child(label(
-                        "Local preview",
-                        14.,
-                        DIM,
-                    )),
-                );
-            }
-            Status::Ready(v, _) => format!("Version {v} is ready"),
-            Status::Checking => "Checking…".into(),
-            Status::Current => "Up to date".into(),
-            Status::Failed(error) => error.clone(),
-        };
-        let action = if matches!(self.updates, Status::Ready(..)) {
-            "Install and restart"
-        } else {
-            "Check for updates"
-        };
-        setting(
-            "Updates",
-            &format!(
-                "Nightly {} · {status}",
-                updates::NIGHTLY.unwrap_or_default()
-            ),
-            secondary(
-                line()
-                    .key("update-now")
-                    .role("button")
-                    .focusable(true)
-                    .radius(7.)
-                    .px(12.)
-                    .h(36.)
-                    .cursor(Cursor::Pointer)
-                    .disabled(matches!(self.updates, Status::Checking))
-                    .child(weight(action, 14., INK, 500.))
-                    .on_press(|s: &mut Self, tx: &mut Tx| s.update_now(tx)),
-            ),
-        )
-    }
-
     fn validated(&self, field: usize, row: El) -> El {
         // Keep the editor at the same path as validation messages appear.
         let mut content = col().gap(4.).child(row);
@@ -396,16 +350,18 @@ impl Music {
     }
 
     fn refresh_settings(&self, body: El, compact: bool) -> El {
-        let covers = if self.m.covers_cleared {
-            "Cache cleared"
-        } else {
-            "Up to 512 MB · Refreshes after 7 days"
+        let covers = match self.m.cover_cache {
+            CoverCache::Idle => "Up to 512 MB · Refreshes after 7 days",
+            CoverCache::Clearing => "Clearing cached covers…",
+            CoverCache::Cleared => "Cache cleared",
+            CoverCache::Failed => "Some cached covers could not be removed.",
         };
         let clear = button("clear-covers", "Clear cache", A::ClearCovers, false);
-        let clear = if self.m.covers_cleared {
-            clear.child(self.icon(Check, INK))
-        } else {
-            clear
+        let clear = match self.m.cover_cache {
+            CoverCache::Clearing => clear.disabled(true).child(self.activity(16.)),
+            CoverCache::Cleared => clear.child(self.icon(Check, INK)),
+            CoverCache::Failed => clear.child(self.icon(WarningCircle, theme::DANGER)),
+            CoverCache::Idle => clear.child(self.icon(Trash, INK)),
         };
         let description = col()
             .gap(4.)
@@ -446,10 +402,10 @@ impl Music {
 
     fn account(&self, compact: bool) -> El {
         let m = &self.m;
-        let (status, color) = match m.server_reachable {
-            Some(true) => ("Connected", INK),
-            Some(false) => ("Unavailable", QUIET),
-            None => ("Checking…", DIM),
+        let (status, icon) = match m.server_reachable {
+            Some(true) => ("Connected", self.icon(CheckCircle, INK)),
+            Some(false) => ("Unavailable", self.icon(WarningCircle, theme::DANGER)),
+            None => ("Checking…", self.activity(16.).key("server-spinner")),
         };
         let status = click("server-status", A::CheckServer)
             .help("Check server connection")
@@ -457,14 +413,7 @@ impl Music {
             .gap(7.)
             .h(26.)
             .px(6.)
-            .child(self.icon(
-                match m.server_reachable {
-                    Some(true) => CheckCircle,
-                    Some(false) => WarningCircle,
-                    None => ArrowsClockwise,
-                },
-                color,
-            ))
+            .child(icon)
             .child(label(status, 13., theme::DESCRIPTION));
         let info = col()
             .grow(1.)
@@ -520,14 +469,7 @@ impl Music {
         let mut body = body
             .child(account)
             .child(divider())
-            .child(setting(
-                "Sync library",
-                &self.last_sync(),
-                line()
-                    .gap(8.)
-                    .child(button("sync-full", "Full rescan", A::RescanLibrary, false))
-                    .child(button("sync-now", "Sync now", A::SyncLibrary, false)),
-            ))
+            .child(self.sync_row(compact))
             .child(divider())
             .child(self.validated(0, schedule));
         if !m.pending_changes.is_empty() || !m.personal_pending.is_empty() {
@@ -564,6 +506,14 @@ impl Music {
 
     fn logout_settings(&self) -> El {
         let m = &self.m;
+        if m.logging_out {
+            return line()
+                .key(Section::Logout.anchor())
+                .gap(10.)
+                .min_h(44.)
+                .child(self.activity(19.))
+                .child(weight("Syncing changes before logout…", 15., INK, 530.));
+        }
         let mut panel = col()
             .key(Section::Logout.anchor())
             .gap(12.)
@@ -587,10 +537,12 @@ impl Music {
                     14.,
                     INK,
                 ))
-                .child(
-                    button("sync-logout", "Sync and log out", A::SyncLogout, true)
-                        .disabled(m.logging_out),
-                );
+                .child(button(
+                    "sync-logout",
+                    "Sync and log out",
+                    A::SyncLogout,
+                    true,
+                ));
         }
         let (key, name, action) = if pending {
             (
@@ -605,7 +557,6 @@ impl Music {
             .h(36.)
             .px(12.)
             .gap(6.)
-            .disabled(m.logging_out)
             .fill(rgb(theme::DANGER).alpha(0.13))
             .hover_fill(rgb(theme::DANGER).alpha(0.25))
             .child(self.icon(SignOut, theme::DANGER))
@@ -615,7 +566,7 @@ impl Music {
                 .flex_wrap()
                 .gap(8.)
                 .justify_end()
-                .child(button("cancel", "Cancel", A::Cancel, false).disabled(m.logging_out))
+                .child(button("cancel", "Cancel", A::Cancel, false))
                 .child(confirm),
         )
     }

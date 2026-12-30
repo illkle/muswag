@@ -192,6 +192,46 @@ impl<I> Model<I> {
             }
             Event::Position(p, _) => self.pos = p,
             Event::Player(u) => self.update_player(u),
+            Event::CatalogStarted { force } => self.start_catalog(force),
+            Event::CatalogProgress(stage) => {
+                if let Some(catalog) = &mut self.sync.catalog {
+                    catalog.stage = Some(stage);
+                    self.progress = stage.to_string();
+                }
+            }
+            Event::PlaylistsStarted => {
+                self.sync.playlists = true;
+                self.sync.playlist_error = None;
+                if self.sync.catalog.is_none() {
+                    self.progress = "Reading playlists…".into();
+                }
+            }
+            Event::CatalogFinished(result) => {
+                self.sync.catalog = None;
+                self.sync.catalog_error = result.err();
+                self.progress = if self.sync.playlists {
+                    "Reading playlists…".into()
+                } else {
+                    String::new()
+                };
+                if self.settings.is_none()
+                    && let Some(error) = &self.sync.catalog_error
+                {
+                    self.error.clone_from(error);
+                }
+            }
+            Event::PlaylistsFinished(result) => {
+                self.sync.playlists = false;
+                self.sync.playlist_error = result.err();
+                if self.sync.catalog.is_none() {
+                    self.progress.clear();
+                }
+                if self.settings.is_none()
+                    && let Some(error) = &self.sync.playlist_error
+                {
+                    self.error.clone_from(error);
+                }
+            }
             Event::Status(s) => self.progress = s,
             Event::Results(q, hits) => self.search.set(q, hits),
             Event::Page(g, start, data) if self.generation == g => {
@@ -205,10 +245,14 @@ impl<I> Model<I> {
                 self.waiting.get_mut().remove(&key.id);
             }
             Event::CoversCleared(session, success) if session == self.session => {
-                self.covers_cleared = success;
-                if !success {
+                if !success && self.settings.is_none() {
                     self.error = "Some cached covers could not be removed.".into();
                 }
+                self.cover_cache = if success {
+                    CoverCache::Cleared
+                } else {
+                    CoverCache::Failed
+                };
                 let released = self.reset_art();
                 // Resetting the artwork epoch also invalidates any artist
                 // index request in flight for the current account.
@@ -233,7 +277,9 @@ impl<I> Model<I> {
                 self.pending_placement = None;
                 self.loading = false;
                 self.error = e;
-                self.progress.clear();
+                if !self.sync.active() {
+                    self.progress.clear();
+                }
                 self.pending.get_mut().clear();
             }
 
@@ -293,7 +339,8 @@ impl<I> Model<I> {
         self.unplayable.clear();
         self.playlist_issues.clear();
         self.logging_out = false;
-        self.covers_cleared = false;
+        self.cover_cache = CoverCache::Idle;
+        self.sync = SyncState::default();
         self.recent.clear();
         self.pages.clear();
         self.online = true;

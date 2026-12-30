@@ -8,6 +8,30 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Only the album detail pass knows its final count before it starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogProgress {
+    Artists,
+    Albums(usize),
+    Songs(usize),
+    AlbumTracks { completed: usize, total: usize },
+    Saving,
+}
+
+impl std::fmt::Display for CatalogProgress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Artists => f.write_str("Reading artists…"),
+            Self::Albums(count) => write!(f, "Reading albums… {count}"),
+            Self::Songs(count) => write!(f, "Reading songs… {count}"),
+            Self::AlbumTracks { completed, total } => {
+                write!(f, "Reading albums… {completed}/{total}")
+            }
+            Self::Saving => f.write_str("Saving library…"),
+        }
+    }
+}
+
 // Request start time in microseconds, monotonic even across clock adjustments.
 static LAST_START: AtomicI64 = AtomicI64::new(0);
 pub(crate) fn init_clock(db: &Connection) -> Result<()> {
@@ -67,6 +91,15 @@ impl Library {
         force: bool,
         progress: impl Fn(String),
     ) -> Result<bool> {
+        self.sync_catalog_with_progress(client, force, |stage| progress(stage.to_string()))
+    }
+
+    pub fn sync_catalog_with_progress(
+        &mut self,
+        client: &Client,
+        force: bool,
+        progress: impl Fn(CatalogProgress),
+    ) -> Result<bool> {
         let started = request_time();
         let token = client.scan_token();
         let incremental =
@@ -84,7 +117,7 @@ impl Library {
             None
         };
         let (snapshot, unchanged) = client.download(baseline, &progress)?;
-        progress("Saving library…".into());
+        progress(CatalogProgress::Saving);
         self.publish(
             &snapshot,
             unchanged.as_ref(),
