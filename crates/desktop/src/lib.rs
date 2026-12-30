@@ -30,7 +30,7 @@ use pages::PageCache;
 pub use pages::{PageSlot, ReadKey};
 pub use search::{Search, SearchHit};
 pub use selection::{AddTo, QueueRows, QueueTail, SelectedRows, Selection};
-pub use settings::{AUDIO_LIMIT, CatalogSync, CoverCache, Section, SyncState, setting_error};
+pub use settings::{CatalogSync, CoverCache, NumericSetting, RefreshPage, Section, SyncState};
 pub use worker::{Event, Page, Transport};
 
 pub use muswag_library::personal::Media;

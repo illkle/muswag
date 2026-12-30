@@ -53,8 +53,9 @@ fn segment(node: El, on: bool, compact: bool) -> El {
 
 impl Music {
     pub(super) fn flush_setting(&mut self) {
-        if let Some(i) = self.pending_setting.take() {
-            self.m.apply_setting(i, self.fields[i].text.as_str());
+        if let Some(field) = self.pending_setting.take() {
+            self.m
+                .apply_setting(field, self.fields[field.index()].text.as_str());
         }
     }
 
@@ -320,13 +321,14 @@ impl Music {
         }
     }
 
-    fn validated(&self, field: usize, row: El) -> El {
+    fn validated(&self, field: NumericSetting, row: El) -> El {
         // Keep the editor at the same path as validation messages appear.
         let mut content = col().gap(4.).child(row);
-        if let Some(message) = setting_error(field, self.fields[field].text.as_str()) {
+        let i = field.index();
+        if let Err(message) = field.parse(self.fields[i].text.as_str()) {
             content = content.child(
                 line()
-                    .key(format!("error-{field}"))
+                    .key(format!("error-{i}"))
                     .gap(6.)
                     .child(self.icon(WarningCircle, theme::DANGER))
                     .child(prose(message, 13., theme::DANGER).grow(1.).min_w(0.)),
@@ -345,11 +347,14 @@ impl Music {
                 .unwrap_or("Set the limit to 0 to clear and disable caching."),
             line()
                 .gap(9.)
-                .child(self.form_input(AUDIO_LIMIT, "0", false).w(116.))
+                .child(
+                    self.form_input(NumericSetting::AudioCacheMb.index(), "0", false)
+                        .w(116.),
+                )
                 .child(label("MB", 13., theme::DESCRIPTION).w(34.)),
         );
         self.engine_panel(
-            body.child(self.validated(AUDIO_LIMIT, audio))
+            body.child(self.validated(NumericSetting::AudioCacheMb, audio))
                 .child(divider()),
         )
     }
@@ -378,18 +383,19 @@ impl Music {
                 theme::DESCRIPTION,
             ));
         let mut pages = col().gap(10.);
-        for (i, icon) in [
-            (1, VinylRecord),
-            (2, MicrophoneStage),
-            (3, House),
-            (4, Heart),
+        for (page, icon) in [
+            (RefreshPage::Album, VinylRecord),
+            (RefreshPage::Artist, MicrophoneStage),
+            (RefreshPage::Home, House),
+            (RefreshPage::Favorites, Heart),
         ] {
+            let field = NumericSetting::Refresh(page);
             let row = line()
                 .gap(9.)
                 .child(self.icon(icon, DIM))
-                .child(label(self.m.form.fields[i].0, 14., INK).grow(1.))
-                .child(self.interval(i));
-            pages = pages.child(self.validated(i, row));
+                .child(label(self.m.form.fields[field.index()].0, 14., INK).grow(1.))
+                .child(self.interval(field));
+            pages = pages.child(self.validated(field, row));
         }
         let refresh = if compact {
             col().gap(14.).child(description).child(pages)
@@ -470,13 +476,17 @@ impl Music {
         } else {
             self.account(compact).key("server-account")
         };
-        let schedule = setting("Automatic sync", "", self.interval(0));
+        let schedule = setting(
+            "Automatic sync",
+            "",
+            self.interval(NumericSetting::AutoSync),
+        );
         let mut body = body
             .child(account)
             .child(divider())
             .child(self.sync_row(compact))
             .child(divider())
-            .child(self.validated(0, schedule));
+            .child(self.validated(NumericSetting::AutoSync, schedule));
         if !m.pending_changes.is_empty() || !m.personal_pending.is_empty() {
             let title = line()
                 .gap(8.)

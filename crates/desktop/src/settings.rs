@@ -38,8 +38,6 @@ pub enum CoverCache {
     Failed,
 }
 
-pub const AUDIO_LIMIT: usize = 5;
-
 impl Section {
     pub fn anchor(self) -> &'static str {
         match self {
@@ -51,19 +49,94 @@ impl Section {
     }
 }
 
-fn sync_minutes(value: &str) -> Option<u64> {
-    let n = value.parse::<u64>().ok()?;
-    (n == 0 || (5..=525600).contains(&n)).then_some(n)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RefreshPage {
+    Album,
+    Artist,
+    Home,
+    Favorites,
 }
 
-pub fn setting_error(field: usize, text: &str) -> Option<&'static str> {
-    match field {
-        0 if sync_minutes(text.trim()).is_none() => {
-            Some("Enter 5 to 525600 minutes, or choose Never.")
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NumericSetting {
+    AutoSync,
+    Refresh(RefreshPage),
+    AudioCacheMb,
+}
+
+const SYNC: &[(u32, &str)] = &[
+    (0, "Never"),
+    (5, "5 min"),
+    (15, "15 min"),
+    (60, "1 hour"),
+    (360, "6 hours"),
+    (1440, "1 day"),
+    (10080, "1 week"),
+];
+const PAGES: &[(u32, &str)] = &[
+    (0, "Always"),
+    (1, "1 min"),
+    (5, "5 min"),
+    (15, "15 min"),
+    (60, "1 hour"),
+];
+
+impl NumericSetting {
+    // The form's storage order also defines Rune's existing field-N keys.
+    pub const ALL: [Self; 6] = [
+        Self::AutoSync,
+        Self::Refresh(RefreshPage::Album),
+        Self::Refresh(RefreshPage::Artist),
+        Self::Refresh(RefreshPage::Home),
+        Self::Refresh(RefreshPage::Favorites),
+        Self::AudioCacheMb,
+    ];
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&field| field == self).unwrap()
+    }
+
+    pub fn presets(self) -> &'static [(u32, &'static str)] {
+        match self {
+            Self::AutoSync => SYNC,
+            Self::Refresh(_) => PAGES,
+            Self::AudioCacheMb => &[],
         }
-        0 => None,
-        _ if text.trim().parse::<u32>().is_err() => Some("Enter a whole number of 0 or more."),
-        _ => None,
+    }
+
+    pub fn parse(self, text: &str) -> Result<u32, &'static str> {
+        let n = text.trim().parse::<u32>();
+        match self {
+            Self::AutoSync => n
+                .ok()
+                .filter(|&n| n == 0 || (5..=525600).contains(&n))
+                .ok_or("Enter 5 to 525600 minutes, or choose Never."),
+            _ => n.map_err(|_| "Enter a whole number of 0 or more."),
+        }
+    }
+
+    fn current(self, p: &Preferences) -> (&'static str, u64) {
+        use RefreshPage::*;
+        match self {
+            Self::AutoSync => ("Automatic sync", p.interval),
+            Self::Refresh(Album) => ("Album", p.album_minutes.into()),
+            Self::Refresh(Artist) => ("Artist", p.artist_minutes.into()),
+            Self::Refresh(Home) => ("Home", p.home_minutes.into()),
+            Self::Refresh(Favorites) => ("Favorites", p.favorites_minutes.into()),
+            Self::AudioCacheMb => ("Audio cache limit", p.audio_cache_mb.into()),
+        }
+    }
+
+    fn set(self, p: &mut Preferences, n: u32) {
+        use RefreshPage::*;
+        match self {
+            Self::AutoSync => p.interval = n.into(),
+            Self::Refresh(Album) => p.album_minutes = n,
+            Self::Refresh(Artist) => p.artist_minutes = n,
+            Self::Refresh(Home) => p.home_minutes = n,
+            Self::Refresh(Favorites) => p.favorites_minutes = n,
+            Self::AudioCacheMb => p.audio_cache_mb = n,
+        }
     }
 }
 
@@ -84,14 +157,13 @@ impl Preferences {
 
     fn settings_form(&self) -> Form {
         let mut form = Form::default();
-        form.fields = vec![
-            ("Automatic sync", self.interval.to_string()),
-            ("Album", self.album_minutes.to_string()),
-            ("Artist", self.artist_minutes.to_string()),
-            ("Home", self.home_minutes.to_string()),
-            ("Favorites", self.favorites_minutes.to_string()),
-            ("Audio cache limit", self.audio_cache_mb.to_string()),
-        ];
+        form.fields = NumericSetting::ALL
+            .into_iter()
+            .map(|field| {
+                let (title, value) = field.current(self);
+                (title, value.to_string())
+            })
+            .collect();
         form
     }
 }
@@ -127,43 +199,20 @@ impl<I> Model<I> {
 
     /// Each editor is independent. A partial number in one field must not
     /// prevent valid changes to a different setting.
-    pub fn apply_setting(&mut self, field: usize, text: &str) {
+    pub fn apply_setting(&mut self, field: NumericSetting, text: &str) {
         if self.settings.is_none() {
             return;
         }
-        let value = text.trim();
-        let p = &mut self.prefs;
-        match field {
-            0 => {
-                let Some(minutes) = sync_minutes(value) else {
-                    return;
-                };
-                if minutes == p.interval {
-                    return;
-                }
-                p.interval = minutes;
+        let Ok(value) = field.parse(text) else {
+            return;
+        };
+        if field.current(&self.prefs).1 == u64::from(value) {
+            if field == NumericSetting::AudioCacheMb && self.audio_cache_warning.is_some() {
+                self.send(Request::RetryAudioCache { timer: false });
             }
-            _ => {
-                let Ok(n) = value.parse::<u32>() else {
-                    return;
-                };
-                let target = match field {
-                    1 => &mut p.album_minutes,
-                    2 => &mut p.artist_minutes,
-                    3 => &mut p.home_minutes,
-                    4 => &mut p.favorites_minutes,
-                    AUDIO_LIMIT => &mut p.audio_cache_mb,
-                    _ => return,
-                };
-                if *target == n {
-                    if field == AUDIO_LIMIT && self.audio_cache_warning.is_some() {
-                        self.send(Request::RetryAudioCache { timer: false });
-                    }
-                    return;
-                }
-                *target = n;
-            }
+            return;
         }
+        field.set(&mut self.prefs, value);
         self.save_preferences();
     }
 

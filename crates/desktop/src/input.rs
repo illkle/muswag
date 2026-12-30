@@ -176,7 +176,7 @@ impl Music {
         self.settings_menu = None;
         let confirming_reset = old == Some(Dialog::ResetSettings) && matches!(a, A::Submit);
         if confirming_reset || !was_settings {
-            self.custom_intervals.fill(false);
+            self.custom_intervals.clear();
         }
         if was_settings {
             if confirming_reset {

@@ -243,11 +243,14 @@ fn audio_cache_defaults_to_one_gb_and_accepts_zero() {
     assert_eq!(prefs.audio_cache_mb, 1000);
     let (mut m, requests) = model();
     m.act(Action::Settings(Section::Playback));
-    assert_eq!(m.form.fields[AUDIO_LIMIT].1, "1000");
-    m.apply_setting(AUDIO_LIMIT, "-1");
-    assert!(setting_error(AUDIO_LIMIT, "-1").is_some());
+    assert_eq!(
+        m.form.fields[NumericSetting::AudioCacheMb.index()].1,
+        "1000"
+    );
+    m.apply_setting(NumericSetting::AudioCacheMb, "-1");
+    assert!(NumericSetting::AudioCacheMb.parse("-1").is_err());
     assert!(requests.try_recv().is_err());
-    m.apply_setting(AUDIO_LIMIT, "0");
+    m.apply_setting(NumericSetting::AudioCacheMb, "0");
     assert_eq!(m.dialog, None);
     assert!(matches!(requests.try_recv(),Ok(Request::Preferences(p)) if p.audio_cache_mb==0));
 }
@@ -256,11 +259,11 @@ fn audio_cache_defaults_to_one_gb_and_accepts_zero() {
 fn retrying_an_unchanged_cache_limit_does_not_save_or_clear_other_errors() {
     let (mut m, requests) = model();
     m.act(Action::Settings(Section::Playback));
-    m.apply_setting(AUDIO_LIMIT, "1000");
+    m.apply_setting(NumericSetting::AudioCacheMb, "1000");
     assert!(requests.is_empty());
     m.update(Event::AudioCacheWarning(Some("File busy".into())), drop);
     assert_eq!(m.error, "File busy");
-    m.apply_setting(AUDIO_LIMIT, "1000");
+    m.apply_setting(NumericSetting::AudioCacheMb, "1000");
     assert!(matches!(
         requests.try_recv(),
         Ok(Request::RetryAudioCache { timer: false })
@@ -268,7 +271,7 @@ fn retrying_an_unchanged_cache_limit_does_not_save_or_clear_other_errors() {
     m.update(Event::Error("Other error".into()), drop);
     m.update(Event::AudioCacheWarning(None), drop);
     assert_eq!(m.error, "Other error");
-    m.apply_setting(AUDIO_LIMIT, "1000");
+    m.apply_setting(NumericSetting::AudioCacheMb, "1000");
     assert!(requests.is_empty());
 }
 
@@ -901,6 +904,30 @@ fn expired_art_survives_refresh_failure_and_clear_rejects_late_downloads() {
     assert_eq!(m.art.image_count(), 0);
 }
 #[test]
+fn every_numeric_editor_round_trips_its_own_setting_and_accepts_its_presets() {
+    let (mut m, _requests) = model();
+    m.act(Action::Settings(Section::ServerSync));
+    for (i, field) in NumericSetting::ALL.into_iter().enumerate() {
+        assert_eq!(field.index(), i);
+        for &(value, _) in field.presets() {
+            assert_eq!(field.parse(&value.to_string()), Ok(value));
+        }
+        m.apply_setting(field, &(100 + i).to_string());
+    }
+    m.act(Action::Cancel);
+    m.act(Action::Settings(Section::ServerSync));
+    for (i, (_, value)) in m.form.fields.iter().enumerate() {
+        assert_eq!(value, &(100 + i).to_string());
+    }
+    assert_eq!(NumericSetting::AutoSync.presets()[0], (0, "Never"));
+    assert_eq!(
+        NumericSetting::Refresh(RefreshPage::Home).presets()[0],
+        (0, "Always")
+    );
+    assert!(NumericSetting::AudioCacheMb.presets().is_empty());
+}
+
+#[test]
 fn settings_apply_independently_and_reset_only_global_preferences() {
     let (mut m, requests) = model();
     m.prefs.tile_size = 3;
@@ -909,14 +936,14 @@ fn settings_apply_independently_and_reset_only_global_preferences() {
     m.prefs.queue_open = true;
     m.act(Action::Settings(Section::ServerSync));
     for input in ["", "-1", "4", "525601", "18446744073709551615"] {
-        m.apply_setting(0, input);
+        m.apply_setting(NumericSetting::AutoSync, input);
     }
     assert!(requests.is_empty());
-    m.apply_setting(0, "20160");
+    m.apply_setting(NumericSetting::AutoSync, "20160");
     assert_eq!(m.prefs.interval, 20160);
-    m.apply_setting(1, "15");
-    m.apply_setting(2, "-1");
-    m.apply_setting(4, "0");
+    m.apply_setting(NumericSetting::Refresh(RefreshPage::Album), "15");
+    m.apply_setting(NumericSetting::Refresh(RefreshPage::Artist), "-1");
+    m.apply_setting(NumericSetting::Refresh(RefreshPage::Favorites), "0");
     assert_eq!(m.prefs.album_minutes, 15);
     assert_eq!(m.prefs.artist_minutes, 0);
     assert_eq!(m.prefs.favorites_minutes, 0);

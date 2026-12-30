@@ -134,25 +134,26 @@ impl Music {
             .fill(rgb(theme::FIELD))
             .border(1., border);
         if self.m.settings.is_some() {
+            let setting = NumericSetting::ALL[i];
             return field
                 .on_input_change(move |s: &mut Self, tx: &mut Tx| {
                     tx.instant();
-                    if i < AUDIO_LIMIT {
+                    if !setting.presets().is_empty() {
                         // Keep the editor mounted even as the user types a preset value.
-                        s.custom_intervals[i] = true;
+                        s.custom_intervals.insert(setting);
                     }
                     // A valid prefix (e.g. 2 in 2000 MB) can evict cached tracks.
                     // Keep the draft until submission or focus leaves the editor.
-                    s.pending_setting = Some(i);
+                    s.pending_setting = Some(setting);
                 })
                 .on_focus_change(move |s: &mut Self, focused, _| {
-                    if !focused && s.pending_setting == Some(i) {
+                    if !focused && s.pending_setting == Some(setting) {
                         s.flush_setting();
                     }
                 })
                 .on_submit(move |s: &mut Self, _| {
                     // Enter can also retry a blocked cleanup without editing the value.
-                    s.pending_setting = Some(i);
+                    s.pending_setting = Some(setting);
                     s.flush_setting();
                 });
         }

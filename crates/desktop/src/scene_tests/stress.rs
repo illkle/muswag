@@ -632,8 +632,9 @@ fn open(s: &mut Music, tx: &mut Tx, scene: &str, worst: bool) {
                 _ => (),
             }
             if scene == "Invalid interval" {
-                s.fields[0] = TextEdit::new(if worst { "525601" } else { "5" });
-                s.custom_intervals[0] = true;
+                let setting = NumericSetting::AutoSync;
+                s.fields[setting.index()] = TextEdit::new(if worst { "525601" } else { "5" });
+                s.custom_intervals.insert(setting);
             }
             if scene == "Reset" {
                 s.act(A::ResetSettings, tx);
@@ -703,7 +704,9 @@ fn render(scene: &'static str, case: usize, size: usize, path: &Path) {
         "Last row" => tx.scroll_to_instant("viewport", 0., 1e6),
         "Pending" => tx.scroll_key_to("pending-playlist-0", 0.),
         "Engine menu" => s.settings_menu = Some(preferences::Menu::Engine),
-        "Intervals" => s.settings_menu = Some(preferences::Menu::Interval(0)),
+        "Intervals" => {
+            s.settings_menu = Some(preferences::Menu::Interval(NumericSetting::AutoSync))
+        }
         _ => (),
     });
     draw(&mut rt);
