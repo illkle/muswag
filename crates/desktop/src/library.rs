@@ -3,6 +3,8 @@ use super::*;
 mod detail;
 mod shelves;
 
+pub(super) const HEART_SIZE: f32 = 28.;
+
 // Match the animated spinner while the shader warms up or if it is unavailable.
 fn still_dots(mut slot: El) -> El {
     for i in 0..12 {
@@ -522,7 +524,7 @@ impl Music {
             format!("Add {} to favorites", it.title)
         };
         click(key, A::SetStar(kind, it.id.clone(), !on))
-            .size(28., 28.)
+            .size(HEART_SIZE, HEART_SIZE)
             .center()
             .label(&hint)
             .help(&hint)

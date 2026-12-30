@@ -32,6 +32,41 @@ fn volume_thumb_tracks_the_pointer_without_worker_replies() {
 }
 
 #[test]
+fn player_collapses_two_artists_only_when_they_do_not_fit() {
+    let mut rt = scene_size((1000., HEIGHT));
+    rt.update(|s, _| {
+        s.m.prefs.queue_open = false;
+        s.m.now = Some(Item {
+            title: "На холма".into(),
+            credits: vec![
+                ("a".into(), "Платина".into()),
+                ("b".into(), "PLOHOYPAREN".into()),
+            ],
+            ..Default::default()
+        });
+    });
+    draw(&mut rt);
+    let more = "more-artists-player";
+    assert!(rt.presented("artist-0-a").is_some());
+    assert!(rt.presented("artist-1-b").is_none());
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.path.contains(more) && e.text.as_deref() == Some("+1"))
+    );
+    let (x, y) = rt.find(more).unwrap();
+    rt.pointer_move(x, y);
+    draw(&mut rt);
+    assert!(rt.presented("credit-option-1").is_some());
+
+    rt.set_viewport((1400., HEIGHT), 1.);
+    draw(&mut rt);
+    assert!(rt.presented(more).is_none());
+    assert!(rt.presented("credit-menu").is_none());
+    assert!(rt.presented("artist-1-b").is_some());
+}
+
+#[test]
 fn album_and_ranking_cards_have_independent_links_and_hearts() {
     for (card, star) in [
         ("home-0-0", "home-star-0-0"),

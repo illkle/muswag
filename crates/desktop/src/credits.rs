@@ -3,8 +3,26 @@ use std::time::Duration;
 
 // Leave time to cross the gap between the count and the list.
 const CLOSE_DELAY: Duration = Duration::from_millis(150);
+const SEPARATOR: &str = ", ";
 
 pub(super) fn row_credits(it: &Item, size: f32, color: u32, source: Credits) -> El {
+    credit_line(it, size, color, source, true)
+}
+
+pub(super) fn player_credits(it: &Item, width: f32) -> El {
+    const SIZE: f32 = 13.;
+    let show_pair = match it.credits.as_slice() {
+        [(_, first), (_, second)] => {
+            let font = TextStyle::new(SIZE, 400.);
+            let measure = |s: &str| rune::text::measure(s, &[], font, None).0;
+            measure(first) + measure(SEPARATOR) + measure(second) <= width
+        }
+        _ => false,
+    };
+    credit_line(it, SIZE, DIM, Credits::Player(it.key), show_pair)
+}
+
+fn credit_line(it: &Item, size: f32, color: u32, source: Credits, show_pair: bool) -> El {
     let mut row = line().min_w(0.);
     if it.credits.is_empty() {
         return row.child(
@@ -19,8 +37,8 @@ pub(super) fn row_credits(it: &Item, size: f32, color: u32, source: Credits) -> 
     row = row.child(artist(0));
     match it.credits.len() {
         1 => row,
-        2 => row
-            .child(label(", ", size, color).key("comma-1"))
+        2 if show_pair => row
+            .child(label(SEPARATOR, size, color).key("comma-1"))
             .child(artist(1)),
         _ => row.child(source.trigger(&it.credits, size, color)),
     }
@@ -131,7 +149,7 @@ impl Credits {
             Self::Player(_) | Self::QueueNow(_) => m.now.as_ref(),
             Self::Queue(i, _) => m.queue_item(i),
         }?;
-        if item.credits.len() <= 2 {
+        if item.credits.len() < 2 {
             return None;
         }
         let mut list = col()

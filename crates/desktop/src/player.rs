@@ -244,10 +244,8 @@ impl Music {
     }
 
     fn current_track(&self, width: f32, size: f32) -> El {
-        let mut current = line()
-            .w(width)
-            .gap(if size < 40. { 6. } else { 12. })
-            .min_w(0.);
+        let gap = if size < 40. { 6. } else { 12. };
+        let mut current = line().w(width).gap(gap).min_w(0.);
         let Some(it) = &self.m.now else {
             return current
                 .child(record(size))
@@ -260,12 +258,17 @@ impl Music {
         } else {
             15.
         };
+        let show_heart = width >= 188.;
+        let mut details_width = width - size - gap;
+        if show_heart {
+            details_width -= library::HEART_SIZE + gap;
+        }
         let details = col()
             .min_w(0.)
             .shrink()
             .gap(1.)
             .child(weight(&it.title, title_size, INK, 570.).help(&it.title))
-            .child(row_credits(it, 13., DIM, Credits::Player(it.key)));
+            .child(credits::player_credits(it, details_width));
         current = current
             .key("now-playing")
             .label(format!("{} by {}", it.title, it.artist))
@@ -274,7 +277,7 @@ impl Music {
                 Source::Track(it.id.clone()),
             ))
             .child(self.draggable(details, Source::Track(it.id.clone())));
-        if width >= 188. {
+        if show_heart {
             current = current.child(self.heart("now-star", Media::Song, it));
         }
         current
