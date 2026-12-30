@@ -1,55 +1,50 @@
 use super::*;
+use rune::Shortcut;
+use std::sync::LazyLock;
+
+struct Command {
+    title: &'static str,
+    key: Shortcut,
+    hint: String,
+}
+
+impl Command {
+    fn new(title: &'static str, binding: &str) -> Self {
+        let key: Shortcut = binding.parse().unwrap();
+        let hint = format!("{} · {}", title.trim_end_matches('…'), key.menu_display());
+        Self { title, key, hint }
+    }
+}
+
+fn command(action: &A) -> Option<&'static Command> {
+    // Parse once per command, even when the button is rendered every frame.
+    macro_rules! bind {
+        ($title:literal, $key:literal) => {{
+            static CMD: LazyLock<Command> = LazyLock::new(|| Command::new($title, $key));
+            &*CMD
+        }};
+    }
+    Some(match action {
+        A::Create => bind!("New playlist…", "mod+n"),
+        A::SyncLibrary => bind!("Sync library", "mod+r"),
+        A::RefreshPersonal => bind!("Refresh page", "mod+shift+r"),
+        A::ReloadPlaylists => bind!("Refresh playlists", "mod+shift+p"),
+        A::FocusSearch => bind!("Find music", "mod+f"),
+        A::Settings(Section::General) => bind!("Settings…", "mod+comma"),
+        A::UndoRemoval => bind!("Undo removal", "mod+z"),
+        _ => return None,
+    })
+}
+
 pub(super) fn hint(a: &A) -> Option<&'static str> {
     Some(match a {
-        A::UndoRemoval => {
-            if cfg!(target_os = "macos") {
-                "Undo removal · ⌘Z"
-            } else {
-                "Undo removal · Ctrl+Z"
-            }
-        }
         A::Back if cfg!(target_os = "macos") => "Go back · ⌥←",
         A::Forward if cfg!(target_os = "macos") => "Go forward · ⌥→",
         A::Back => "Go back · Alt+←",
         A::Forward => "Go forward · Alt+→",
-        A::Create => {
-            if cfg!(target_os = "macos") {
-                "New playlist · ⌘N"
-            } else {
-                "New playlist · Ctrl+N"
-            }
-        }
-        A::ReloadPlaylists => {
-            if cfg!(target_os = "macos") {
-                "Refresh playlists · ⇧⌘P"
-            } else {
-                "Refresh playlists · Ctrl+Shift+P"
-            }
-        }
         A::Edit(_) => "Edit playlist",
         A::Delete(_) => "Delete playlist",
         A::Settings(Section::ServerSync) => "Server and sync settings",
-        A::Settings(Section::General) => {
-            if cfg!(target_os = "macos") {
-                "Settings · ⌘,"
-            } else {
-                "Settings · Ctrl+,"
-            }
-        }
-        A::SyncLibrary => {
-            if cfg!(target_os = "macos") {
-                "Sync library · ⌘R"
-            } else {
-                "Sync library · Ctrl+R"
-            }
-        }
-        A::RefreshPersonal => {
-            if cfg!(target_os = "macos") {
-                "Refresh page · ⇧⌘R"
-            } else {
-                "Refresh page · Ctrl+Shift+R"
-            }
-        }
         A::ClearSearch => "Clear search",
         A::AlbumMenu => "Album display options",
         A::ShowQueue => "Show or hide queue",
@@ -64,37 +59,28 @@ pub(super) fn hint(a: &A) -> Option<&'static str> {
         A::Mute => "Mute or unmute",
         A::RemoveQueued(_) => "Remove from queue",
         A::ClearQueue => "Clear manually queued tracks",
-        _ => return None,
+        _ => &command(a)?.hint,
     })
 }
 
 pub(super) fn menus(mut app: App<Music>) -> App<Music> {
     use rune::MenuItem;
-    for (menu, title, key, action) in [
-        ("Library", "New playlist…", "mod+n", A::Create),
-        ("Library", "Sync library", "mod+r", A::SyncLibrary),
-        ("Library", "Refresh page", "mod+shift+r", A::RefreshPersonal),
-        (
-            "Library",
-            "Refresh playlists",
-            "mod+shift+p",
-            A::ReloadPlaylists,
-        ),
-        ("Edit", "Find music", "mod+f", A::FocusSearch),
-        (
-            "Library",
-            "Settings…",
-            "mod+comma",
-            A::Settings(Section::General),
-        ),
+    for (menu, action) in [
+        ("Library", A::Create),
+        ("Library", A::SyncLibrary),
+        ("Library", A::RefreshPersonal),
+        ("Library", A::ReloadPlaylists),
+        ("Edit", A::FocusSearch),
+        ("Library", A::Settings(Section::General)),
     ] {
+        let cmd = command(&action).expect("menu command");
         let settings = matches!(action, A::Settings(_));
-        let item = MenuItem::with_action(title, move |s: &mut Music, tx| {
+        let item = MenuItem::with_action(cmd.title, move |s: &mut Music, tx| {
             if s.m.dialog.is_none() && s.m.settings.is_none() {
                 s.act(action.clone(), tx);
             }
         })
-        .key_equivalent(key.parse().unwrap());
+        .key_equivalent(cmd.key.clone());
         app = app.menu_item(if cfg!(target_os = "macos") && settings {
             item
         } else {

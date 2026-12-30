@@ -47,11 +47,7 @@ impl Music {
             // Route presses on the icon, hint and padding to the inner editor.
             .key("search-field")
             .role("textbox")
-            .help(if cfg!(target_os = "macos") {
-                "Find music · ⌘F"
-            } else {
-                "Find music · Ctrl+F"
-            })
+            .help(commands::hint(&A::FocusSearch).expect("search hint"))
             .size(width, 38.)
             .gap(9.)
             .pl(12.)
