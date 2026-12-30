@@ -1,8 +1,219 @@
 use super::*;
+thread_local! {
+    pub(super) static FAIL_JOB: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
 pub(super) fn state(dir: &std::path::Path) -> Result<(State, Receiver<Event>)> {
     let db = Library::open(dir, None)?;
     let (events, rx) = unbounded();
     Ok((State::new(db, events, unbounded().0, unbounded().0), rx))
+}
+
+#[test]
+fn copying_queue_to_playlists_during_sync_captures_tracks_before_removal() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut s, events) = state(dir.path())?;
+    s.client = Some(Client::new(Credentials::new(
+        "http://127.0.0.1:1",
+        "fixture",
+        "fixture",
+    )?)?);
+    s.busy = true;
+    let playlist = |id: &str| Playlist {
+        id: id.into(),
+        name: id.into(),
+        ..Default::default()
+    };
+    s.db.replace_playlists(&[playlist("existing")])?;
+    s.library()?;
+    s.queue.insert(
+        vec!["a".into(), "b".into(), "a".into(), "c".into()],
+        QueueGap::Enqueue,
+    );
+    let keys: Vec<_> = s.queue.upcoming().iter().rev().map(|o| o.key).collect();
+    s.during_publication(Request::AppendQueued(keys.clone(), "existing".into()));
+    s.during_publication(Request::CreateQueued(playlist("new"), keys.clone()));
+    s.during_publication(Request::InsertQueued(7, keys.clone(), 42));
+    s.during_publication(Request::DuplicateQueued(keys.clone(), QueueGap::Enqueue));
+    assert_eq!(s.queue.manual_len(), 8);
+    s.during_publication(Request::Control(Control::Remove(keys)));
+    assert_eq!(s.queue.manual_len(), 4);
+    assert!(s.db.pending()?.is_empty());
+
+    let (tx, rx) = unbounded();
+    tx.try_send(Request::Shutdown).unwrap();
+    s.process(rx)?;
+    let pending = s.db.pending()?;
+    assert_eq!(pending.len(), 2);
+    for edit in pending {
+        assert_eq!(edit.local.unwrap().songs, ["a", "b", "a", "c"]);
+    }
+    let mut inserted = None;
+    for event in std::iter::from_fn(|| events.try_recv().ok()) {
+        match event {
+            Event::InsertQueued(7, 42, ids) => inserted = Some(ids),
+            Event::Error(error) => bail!(error),
+            _ => {}
+        }
+    }
+    assert_eq!(inserted.unwrap(), ["a", "b", "a", "c"]);
+    Ok(())
+}
+
+#[test]
+fn offscreen_selections_use_the_visible_order_during_publication() -> Result<()> {
+    use crate::selection::SelectedRows;
+    let dir = tempfile::tempdir()?;
+    let (mut s, events) = state(dir.path())?;
+    s.client = Some(Client::new(Credentials::new(
+        "http://127.0.0.1:1",
+        "fixture",
+        "fixture",
+    )?)?);
+    s.busy = true;
+    let mut snapshot = Snapshot {
+        songs: (0..=PAGE + 1)
+            .map(|i| Record {
+                id: i.to_string(),
+                title: format!("Track {i:03}"),
+                ..Default::default()
+            })
+            .collect(),
+        playlists: vec![Playlist {
+            id: "p".into(),
+            name: "Mix".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    s.db.replace(&snapshot)?;
+    s.library()?;
+    let end = PAGE as u32;
+    let selection = SelectedRows::Ranges {
+        view: View::songs(),
+        order: AlbumOrder::default(),
+        ranges: vec![0..1, end..end + 2],
+        revision: s.row_revision(&View::songs())?,
+    };
+    let expected = ["0".to_owned(), PAGE.to_string(), (PAGE + 1).to_string()];
+    let mut writer = s.db.sync_connection()?;
+    let gate = writer.publication_lock();
+    let guard = gate.lock().unwrap();
+    s.during_publication(Request::Selection(
+        selection.clone(),
+        Some("p".into()),
+        QueueGap::Enqueue,
+    ));
+    s.during_publication(Request::Selection(selection, None, QueueGap::Enqueue));
+    assert!(s.queue.upcoming().iter().map(|o| &o.id).eq(expected.iter()));
+    assert!(s.db.pending()?.is_empty());
+    assert!(s.db.load_queue()?.upcoming().is_empty());
+    // Reading the just-edited playlist must wait for the corresponding append.
+    s.during_publication(Request::EnqueuePlaylist("p".into(), QueueGap::Enqueue));
+    // The following addition must keep its place, but the row numbers will
+    // no longer refer to the same songs by the time the playlist is ready.
+    let tail = SelectedRows::Ranges {
+        view: View::songs(),
+        order: AlbumOrder::default(),
+        ranges: std::iter::once(end..end + 2).collect(),
+        revision: s.row_revision(&View::songs())?,
+    };
+    s.during_publication(Request::Selection(tail, None, QueueGap::Enqueue));
+    assert_eq!(s.queue.manual_len(), 3);
+    drop(guard);
+    snapshot.songs[0].title = "Z".into();
+    writer.replace(&snapshot)?;
+    let (tx, rx) = unbounded();
+    tx.try_send(Request::Shutdown).unwrap();
+    s.process(rx)?;
+    assert_eq!(s.db.playlists()?[0].songs, expected);
+    let saved = s.db.load_queue()?;
+    assert!(
+        saved
+            .upcoming()
+            .iter()
+            .map(|o| &o.id)
+            .eq(expected.iter().chain(&expected).chain(&expected[1..]))
+    );
+    assert!(!std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, Event::Error(_))));
+    Ok(())
+}
+
+#[test]
+fn failed_background_launch_leaves_the_session_ready_for_retry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut s, events) = state(dir.path())?;
+    let auth = Credentials::new("http://127.0.0.1:1", "fixture", "fixture")?;
+    FAIL_JOB.set("check-login");
+    assert!(s.login(auth.clone()).is_err());
+    assert!(!s.busy);
+    s.client = Some(Client::new(auth)?);
+    FAIL_JOB.set("catalog-sync");
+    assert!(s.sync(false).is_err());
+    assert!(!s.busy && !s.reading_playlists);
+    FAIL_JOB.set("playlists-refresh");
+    assert!(s.sync_playlists().is_err());
+    assert!(!s.reading_playlists);
+    FAIL_JOB.set("personal-sync");
+    s.db.log_listen("track", 1, 50.)?;
+    assert!(s.submit_next().is_err());
+    assert_eq!(s.db.claim_listen()?.unwrap().song, "track");
+    let draft = Playlist {
+        id: "local".into(),
+        name: "Draft".into(),
+        songs: vec!["track".into()],
+        ..Default::default()
+    };
+    s.edit(Change {
+        base: None,
+        local: Some(draft),
+        attempted: false,
+    })?;
+    FAIL_JOB.set("playlist-inspect");
+    s.flush_edits()?;
+    assert!(s.writes.running.is_none());
+    FAIL_JOB.set("playlist-write");
+    s.inspected(
+        "local".into(),
+        Ok(muswag_library::playlists::Remote {
+            known_ids: vec![],
+            matches: vec![],
+        }),
+    )?;
+    assert!(s.writes.running.is_none());
+    assert!(!s.db.outbox("local")?.unwrap().change.attempted);
+    FAIL_JOB.set("");
+    s.handle(Request::Page(0, View::songs(), 0))?;
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, Event::Page(0, 0, _)))
+    );
+    Ok(())
+}
+
+#[test]
+fn navigation_drops_obsolete_reads_but_keeps_all_pages_of_the_visible_view() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut s, events) = state(dir.path())?;
+    s.navigation.view.store(3, Relaxed);
+    s.navigation.find.store(8, Relaxed);
+    s.handle(Request::Page(2, View::songs(), 100))?;
+    s.handle(Request::Find(
+        7,
+        SongList::All(SongOrder::default()),
+        "old".into(),
+    ))?;
+    assert!(events.is_empty());
+    assert!(s.song_count.is_none());
+    for start in [0, PAGE] {
+        s.handle(Request::Page(3, View::songs(), start))?;
+        assert!(matches!(events.try_recv()?, Event::Page(3, offset, _) if offset == start));
+    }
+    s.handle(Request::Find(
+        8,
+        SongList::All(SongOrder::default()),
+        "new".into(),
+    ))?;
+    assert!(matches!(events.try_recv()?, Event::Jump(8, 0)));
+    Ok(())
 }
 
 #[test]
@@ -607,5 +818,76 @@ fn filters_keep_catalog_order_across_pages_sort_changes_and_ranges() -> Result<(
             all.into_iter().map(|a| a.id).filter(favorite).collect(),
         )?;
     }
+    Ok(())
+}
+
+#[test]
+fn adjacent_song_pages_follow_ties_sort_direction_and_concurrent_changes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut s, _) = state(dir.path())?;
+    let mut catalog = Snapshot {
+        songs: (0..PAGE * 3 + 1)
+            .map(|i| Record {
+                id: format!("{i:05}"),
+                title: "same".into(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    s.db.replace(&catalog)?;
+    for descending in [false, true] {
+        let order = SongOrder {
+            descending,
+            ..Default::default()
+        };
+        let view = View::Songs(SongList::All(order));
+        for start in [0, PAGE, PAGE * 2, PAGE * 3, PAGE * 2, PAGE, 0] {
+            let page = s.page(&view, start)?;
+            let expected =
+                s.db.song_page(order, FromSong::Offset(start as u32), PAGE as u32, false)?
+                    .unwrap();
+            assert_eq!(
+                page.rows.iter().map(|r| &r.id).collect::<Vec<_>>(),
+                expected.songs.iter().map(|r| &r.id).collect::<Vec<_>>()
+            );
+        }
+    }
+    s.page(&View::songs(), 0)?;
+    catalog.songs.push(Record {
+        id: "before".into(),
+        title: "aaa".into(),
+        ..Default::default()
+    });
+    s.db.sync_connection()?.replace(&catalog)?;
+    let next = s.page(&View::songs(), PAGE)?;
+    assert_eq!(next.rows[0].id, format!("{:05}", PAGE - 1));
+    Ok(())
+}
+
+#[test]
+fn shutdown_prevents_late_catalog_and_favorites_writes_after_reopening() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut s, _) = state(dir.path())?;
+    let mut late = s.db.sync_connection()?;
+    let (tx, rx) = unbounded();
+    tx.try_send(Request::Shutdown).unwrap();
+    s.process(rx)?;
+    drop(s);
+    let mut fresh = Library::open(dir.path(), None)?;
+    fresh.replace(&Snapshot {
+        songs: vec![Record {
+            id: "new".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })?;
+    assert!(late.replace(&Snapshot::default()).is_err());
+    assert!(
+        late.apply_personal(&Resource::Favorites, Default::default(), 1234)
+            .is_err()
+    );
+    assert_eq!(fresh.tracks(["new"])?.len(), 1);
+    assert!(!fresh.fresh(&Resource::Favorites, 60, 1235)?);
     Ok(())
 }

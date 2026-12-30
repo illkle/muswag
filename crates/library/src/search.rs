@@ -48,6 +48,7 @@ impl Library {
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         Ok(Self {
             db,
+            publication: Default::default(),
             search_keys: Default::default(),
         })
     }

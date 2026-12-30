@@ -107,7 +107,7 @@ fn one_stream_feeds_player_then_replays_offline() -> Result<()> {
             .manager
             .store()
             .unwrap()
-            .lookup(&source.track().key)
+            .lookup(&source.track().key, Default::default())
             .unwrap()
             .is_some()
     });
@@ -131,6 +131,187 @@ fn one_stream_feeds_player_then_replays_offline() -> Result<()> {
     assert!(fetch(&other, "bytes=0-").is_err());
     cache.resize(0)?;
     assert_eq!(fs::read_dir(dir.path().join("audio"))?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_revoked_route_cannot_invalidate_a_new_download_of_the_same_track() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let origin = Origin::new()?;
+    let cache = AudioCache::open(dir.path())?;
+    let download = |body: &str| -> Result<_> {
+        cache.resize(1000)?;
+        let source = cache.source(&origin.client, "track", true)?;
+        let mut socket = origin.request("track", "bytes=0-")?;
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )?;
+        assert_eq!(fetch(&source, "bytes=0-")?, body.as_bytes());
+        Ok(source)
+    };
+    let old = download("first")?;
+    cache.clear()?;
+    drop(download("second")?);
+    old.invalidate();
+    assert_eq!(fs::read_dir(dir.path().join("audio"))?.count(), 1);
+    let replay = cache.source(&origin.client, "track", true)?;
+    assert_eq!(fetch(&replay, "bytes=0-")?, b"second");
+    origin.quiet();
+    replay.invalidate();
+    assert_eq!(fs::read_dir(dir.path().join("audio"))?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn cached_recording_follows_catalog_versions_without_disturbing_an_active_lease() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let origin = Origin::new()?;
+    let mut db = crate::Library::open(dir.path(), None)?;
+    let mut catalog = crate::Snapshot {
+        songs: vec![crate::Record {
+            id: "track".into(),
+            duration: 31.,
+            size: Some(1000),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    db.replace(&catalog)?;
+    let open = || -> Result<_> {
+        let cache = AudioCache::open(dir.path())?;
+        cache.resize(1000)?;
+        Ok(cache)
+    };
+    let serve = |body: &str| -> Result<()> {
+        let mut socket = origin.request("track", "bytes=0-")?;
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )?;
+        Ok(())
+    };
+    let cache = open()?;
+    let source = cache.source(&origin.client, "track", true)?;
+    serve("first")?;
+    assert_eq!(fetch(&source, "bytes=0-")?, b"first");
+    drop((source, cache));
+    // Rounding and presentation-only metadata are not evidence of new audio.
+    catalog.songs[0].title = "Renamed".into();
+    catalog.songs[0].cover = "other".into();
+    catalog.songs[0].duration = 31.7;
+    db.replace(&catalog)?;
+    let cache = open()?;
+    let current = cache.source(&origin.client, "track", true)?;
+    assert_eq!(fetch(&current, "bytes=0-")?, b"first");
+    catalog.songs[0].duration = 75.;
+    db.replace(&catalog)?;
+    assert_eq!(fetch(&current, "bytes=1-3")?, b"irs");
+    origin.quiet();
+    drop(current);
+    // Same ID and same response length, new duration. Revalidate on replay.
+    let updated = cache.source(&origin.client, "track", true)?;
+    serve("newer")?;
+    assert_eq!(fetch(&updated, "bytes=0-")?, b"newer");
+    drop((updated, cache));
+    let cache = open()?;
+    assert_eq!(
+        fetch(&cache.source(&origin.client, "track", true)?, "bytes=0-")?,
+        b"newer"
+    );
+    origin.quiet();
+    // Pinned copies remain user-managed even if only the source size changes.
+    assert!(cache.set_pinned(&origin.client, "track", true)?);
+    catalog.songs[0].size = Some(2000);
+    db.replace(&catalog)?;
+    assert_eq!(
+        fetch(&cache.source(&origin.client, "track", true)?, "bytes=0-")?,
+        b"newer"
+    );
+    origin.quiet();
+    assert!(cache.set_pinned(&origin.client, "track", false)?);
+    let latest = cache.source(&origin.client, "track", true)?;
+    serve("latest")?;
+    assert_eq!(fetch(&latest, "bytes=0-")?, b"latest");
+    drop((latest, cache));
+    catalog.songs[0].duration = 0.;
+    catalog.songs[0].size = None;
+    db.replace(&catalog)?;
+    let cache = open()?;
+    assert_eq!(
+        fetch(&cache.source(&origin.client, "track", true)?, "bytes=2-")?,
+        b"test"
+    );
+    origin.quiet();
+    assert_eq!(fs::read_dir(dir.path().join("audio"))?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn failed_replacement_preserves_the_last_complete_recording_and_retries_later() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let origin = Origin::new()?;
+    let mut db = crate::Library::open(dir.path(), None)?;
+    let mut catalog = crate::Snapshot {
+        songs: vec![crate::Record {
+            id: "x".into(),
+            duration: 31.,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    db.replace(&catalog)?;
+    let open = || -> Result<_> {
+        let cache = AudioCache::open(dir.path())?;
+        cache.resize(100)?;
+        let source = cache.source(&origin.client, "x", true)?;
+        Ok((cache, source))
+    };
+    let reply = |body: &str| -> Result<()> {
+        let mut socket = origin.request("x", "bytes=0-")?;
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\n{body}"
+        )?;
+        Ok(())
+    };
+    let (cache, source) = open()?;
+    reply("first")?;
+    assert_eq!(fetch(&source, "bytes=0-")?, b"first");
+    drop((source, cache));
+    catalog.songs[0].duration = 65.;
+    db.replace(&catalog)?;
+    // Part of the new response was exposed. Never complete it with old bytes.
+    let (cache, source) = open()?;
+    reply("new")?;
+    wait_for(|| source.progress().finished());
+    assert!(source.interrupted());
+    source.invalidate();
+    drop((source, cache));
+    for offline in [false, true] {
+        let (cache, source) = open()?;
+        if offline {
+            let mut socket = origin.request("x", "bytes=0-")?;
+            write!(
+                socket,
+                "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )?;
+        } else {
+            reply("")?;
+        }
+        assert_eq!(fetch(&source, "bytes=0-")?, b"first");
+        assert_eq!(source.progress().fraction(), Some(1.));
+        drop((source, cache));
+    }
+    let (cache, source) = open()?;
+    reply("newer")?;
+    assert_eq!(fetch(&source, "bytes=0-")?, b"newer");
+    drop((source, cache));
+    let (_cache, source) = open()?;
+    assert_eq!(fetch(&source, "bytes=0-")?, b"newer");
+    origin.quiet();
     Ok(())
 }
 
@@ -190,7 +371,7 @@ fn truncated_stream_is_unavailable_offline_and_can_be_downloaded_again() -> Resu
             .manager
             .store()
             .unwrap()
-            .lookup(&source.track().key)
+            .lookup(&source.track().key, Default::default())
             .unwrap()
             .is_some()
     });

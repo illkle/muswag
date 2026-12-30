@@ -276,3 +276,69 @@ fn seeks_near_the_end_and_middle_while_the_first_response_is_blocked() -> Result
     assert!(wake.count() <= 1);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires mpv"]
+fn playback_controls_reach_mpv_before_catalog_publication_finishes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut s, rx, server) = fixture(dir.path())?;
+    s.db.replace(&Snapshot {
+        songs: vec![Record {
+            id: "new".into(),
+            duration: 10.,
+            ..Default::default()
+        }],
+        ..Default::default()
+    })?;
+    let serve = thread::spawn(move || -> Result<()> {
+        for _ in 0..3 {
+            server
+                .recv_timeout(Duration::from_secs(8))?
+                .context("missing stream")?
+                .respond(Response::from_data(silence(10)).with_chunked_threshold(usize::MAX))?;
+        }
+        Ok(())
+    });
+    s.play_group(vec!["first".into(), "next".into()], "fixture".into(), false)?;
+    until(&mut s, &rx, |s| {
+        s.position > 0.1 && !s.buffering && s.preloads[0].progress().finished()
+    })?;
+    let writer = s.db.sync_connection()?;
+    let gate = writer.publication_lock();
+    let guard = gate.lock().unwrap();
+    let generation = s.player.as_ref().unwrap().generation();
+    let start = Instant::now();
+    s.during_publication(Request::Control(Control::Toggle));
+    assert!(!s.playing);
+    let paused = start.elapsed();
+    s.during_publication(Request::Control(Control::Next));
+    let next = start.elapsed() - paused;
+    assert!(s.player.as_ref().unwrap().generation() > generation);
+    assert_eq!(s.queue.current.as_ref().unwrap().id, "next");
+    let before_start = Instant::now();
+    s.during_publication(Request::Control(Control::Start(
+        View::songs(),
+        PlayFrom::First,
+    )));
+    let play = before_start.elapsed();
+    assert_eq!(s.queue.current.as_ref().unwrap().id, "new");
+    assert!(s.queue.window.as_ref().unwrap().staged.is_some());
+    until(&mut s, &rx, |s| {
+        s.playing && !s.buffering && s.position > 0.1
+    })?;
+    serve.join().unwrap()?;
+    assert_eq!(writer.load_queue()?.current.unwrap().id, "first");
+    eprintln!(
+        "Control dispatch with publication locked: pause {paused:?}, next {next:?}, play {play:?}"
+    );
+    drop(guard);
+    s.tx.try_send(Request::Shutdown).unwrap();
+    s.process(rx)?;
+    let saved = writer.load_queue()?;
+    assert_eq!(saved.current.unwrap().id, "new");
+    assert_eq!(
+        writer.queued_source(saved.window.unwrap().snapshot, 0..10)?,
+        ["new"]
+    );
+    Ok(())
+}

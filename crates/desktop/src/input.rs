@@ -18,6 +18,7 @@ impl Music {
             !matches!(
                 e,
                 Event::PlaylistAppended(_)
+                    | Event::Results(..)
                     | Event::Position(..)
                     | Event::SeekHandled(..)
                     | Event::Player(
@@ -205,7 +206,6 @@ impl Music {
             tx.quit();
             return true;
         }
-        self.refresh_library();
         if let Some(source) = self.credit_menu {
             if e.key == Key::Escape {
                 self.credit_menu = None;
@@ -309,6 +309,7 @@ impl Music {
             return false;
         }
         if cmd && matches!(key, "+" | "=" | "-" | "0") {
+            self.refresh_library();
             self.m.change_zoom(match key {
                 "0" => 0,
                 "-" => -1,
@@ -343,6 +344,7 @@ impl Music {
             "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown"
         );
         if !self.m.search.focused && self.queue_key(key, e.mods.shift, cmd, tx) {
+            self.refresh_library();
             if navigating {
                 tx.blur();
             }
@@ -359,6 +361,24 @@ impl Music {
                 self.first_track(offset),
                 (((height - PLAYER) / ROW) as usize).max(1),
             );
+        // Type-ahead has no visible editor. The eventual Jump selects and
+        // scrolls the row. Leaving the queue still needs a redraw now.
+        if handled
+            && !was_searching
+            && !self.queue_selection.focused
+            && !cmd
+            && key != " "
+            && key.chars().count() == 1
+            && !self.m.prefix.is_empty()
+        {
+            tx.live_only();
+            return true;
+        }
+        // The text editor and its results are outside the memoized list.
+        // Ordinary typing and arrow keys in the overlay only update that layer.
+        if handled && (!was_searching || key == "enter") {
+            self.refresh_library();
+        }
         self.refresh_inputs(None, tx);
         if (was_searching && !self.m.search.focused && key == "enter")
             || (handled && !was_searching && !self.m.prefix.is_empty())

@@ -3,39 +3,58 @@ use super::*;
 
 impl State {
     pub(super) fn library(&mut self) -> Result<()> {
-        self.search.invalidate();
+        self.search.invalidate(&self.db);
         self.queue_keys = Arc::default();
         self.song_count = None;
+        self.song_cursor = None;
         let artists = self.db.artists()?.into_iter().map(Item::portrait).collect();
-        self.refresh_playlists(self.db.playlists()?.into())?;
-        self.emit(Event::Library(
-            self.playlists.clone(),
-            artists,
-            self.db.pending()?,
-        ));
+        let (playlists, edits) = self.db.playlist_view()?;
+        self.layouts.clear();
+        self.playlists = playlists.into();
+        self.schedule_edits()?;
+        self.emit(Event::Library(self.playlists.clone(), artists, edits));
         Ok(())
     }
-    fn refresh_playlists(&mut self, playlists: Arc<[Playlist]>) -> Result<()> {
-        self.playlists = playlists;
-        self.layouts.clear();
-        self.schedule_edits()
-    }
     pub(super) fn playlists(&mut self) -> Result<()> {
-        let playlists = self.db.playlists()?;
-        let changed = match self.queue.window.as_ref().map(|w| &w.source) {
-            Some(SourceRef::Playlist(id)) => {
-                self.playlists.iter().find(|p| &p.id == id)
-                    != playlists.iter().find(|p| &p.id == id)
+        let (playlists, edits) = self.db.playlist_view()?;
+        // A playlist-only refresh cannot change track availability or duration.
+        // Preserve the computed layout and frozen draw order for metadata edits.
+        let mut order_changed = false;
+        let mut renamed = false;
+        if !self.layouts.is_empty()
+            || matches!(
+                self.queue.window.as_ref().map(|w| &w.source),
+                Some(SourceRef::Playlist(_))
+            )
+        {
+            let old: HashMap<_, _> = self.playlists.iter().map(|p| (&p.id, p)).collect();
+            let new: HashMap<_, _> = playlists.iter().map(|p| (&p.id, p)).collect();
+            let same_tracks = |id: &String| {
+                old.get(id)
+                    .zip(new.get(id))
+                    .is_some_and(|(a, b)| a.songs == b.songs)
+            };
+            self.layouts.retain(|id, _| same_tracks(id));
+            if let Some(SourceRef::Playlist(id)) = self.queue.window.as_ref().map(|w| &w.source) {
+                order_changed = !same_tracks(id) && (old.contains_key(id) || new.contains_key(id));
+                if let Some(p) = new.get(id)
+                    && self.queue.source_name != p.name
+                {
+                    self.queue.source_name.clone_from(&p.name);
+                    renamed = true;
+                }
             }
-            _ => false,
-        };
-        self.refresh_playlists(playlists.into())?;
-        if changed {
+        }
+        self.playlists = playlists.into();
+        self.schedule_edits()?;
+        if order_changed {
             self.refresh_playlist_source()?;
+        }
+        if order_changed || renamed {
             self.persist()?;
             self.transport()?;
         }
-        self.emit(Event::Playlists(self.playlists.clone(), self.db.pending()?));
+        self.emit(Event::Playlists(self.playlists.clone(), edits));
         Ok(())
     }
     pub(super) fn sync_due(&self) -> Result<bool> {
@@ -45,37 +64,36 @@ impl State {
         Ok(self.prefs.interval > 0
             && now.saturating_sub(self.last_sync) / 60 >= self.prefs.interval)
     }
-    pub(super) fn sync(&mut self) -> Result<()> {
+    pub(super) fn sync(&mut self, force: bool) -> Result<()> {
         if self.busy || self.writes.running.is_some() {
             return Ok(());
         }
         let client = self.client()?;
         let mut writer = self.db.sync_connection()?;
-        self.busy = true;
-        self.sync_playlists()?;
         self.emit(Event::Status("Checking library…".into()));
         let (tx, events) = (self.tx.clone(), self.events.clone());
-        thread::spawn(move || {
-            let result = writer.sync_from(&client, |s| {
+        background("catalog-sync", move || {
+            let result = writer.sync_catalog(&client, force, |s| {
                 let _ = events.try_send(Event::Status(s));
             });
             let _ = tx.try_send(Request::Synced(result));
-        });
-        Ok(())
+        })?;
+        self.busy = true;
+        self.sync_playlists()
     }
     pub(super) fn sync_playlists(&mut self) -> Result<()> {
         if self.reading_playlists || self.writes.running.is_some() {
             return Ok(());
         }
         let client = self.client()?;
-        self.reading_playlists = true;
         if !self.busy {
             self.emit(Event::Status("Reading playlists…".into()));
         }
         let tx = self.tx.clone();
-        thread::spawn(move || {
+        background("playlists-refresh", move || {
             let _ = tx.try_send(Request::PlaylistsRefreshed(client.playlists()));
-        });
+        })?;
+        self.reading_playlists = true;
         Ok(())
     }
     pub(super) fn playlists_refreshed(&mut self, remote: Result<Vec<Playlist>>) -> Result<()> {

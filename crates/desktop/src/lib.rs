@@ -353,6 +353,9 @@ impl<I> Model<I> {
         }
     }
     fn send(&self, r: Request) {
+        if matches!(r, Request::Find(..) | Request::LocateSong(..)) {
+            self.worker.navigated(self.generation, self.find_id);
+        }
         let _ = self.worker.requests.try_send(r);
     }
     fn control(&self, c: Control) {

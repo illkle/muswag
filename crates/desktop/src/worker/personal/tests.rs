@@ -517,3 +517,113 @@ fn page_cache_age_starts_when_http_finishes_even_if_the_worker_was_busy() -> Res
     assert!(!state.db.fresh(&r, 1, 160)?);
     Ok(())
 }
+
+#[test]
+fn publication_keeps_transport_live_and_drains_user_edits_on_shutdown() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut s, events) = super::super::tests::state(dir.path())?;
+    s.client = Some(Client::new(Credentials::new(
+        "http://127.0.0.1:1",
+        "fixture",
+        "fixture",
+    )?)?);
+    s.busy = true;
+    s.personal.writing = true; // Keep delivery offline.
+    let reader = s.db.sync_connection()?;
+    let gate = reader.publication_lock();
+    let (send, work) = unbounded();
+    let edit = Change {
+        base: None,
+        local: Some(Playlist {
+            id: "local".into(),
+            name: "Mix".into(),
+            ..Default::default()
+        }),
+        attempted: false,
+    };
+    thread::scope(|scope| -> Result<()> {
+        let edit = edit.clone();
+        let task = scope.spawn(move || -> Result<()> {
+            let _guard = gate.lock().unwrap();
+            send.try_send(Request::SetStar(Media::Song, "s".into(), true))
+                .unwrap();
+            send.try_send(Request::Change(edit)).unwrap();
+            for percent in [40, 51, 80] {
+                send.try_send(Request::Control(Control::Volume {
+                    percent,
+                    muted: false,
+                    save: true,
+                }))
+                .unwrap();
+            }
+            send.try_send(Request::Control(Control::Enqueue(
+                vec!["s".into()],
+                QueueGap::Enqueue,
+            )))
+            .unwrap();
+            send.try_send(Request::Shutdown).unwrap();
+            let mut notified = false;
+            let start = Instant::now();
+            loop {
+                ensure!(
+                    start.elapsed() < Duration::from_secs(3),
+                    "transport blocked behind catalog"
+                );
+                match events.try_recv() {
+                    Ok(Event::Status(text)) => notified |= text.contains("waiting"),
+                    Ok(Event::Transport(t)) => {
+                        assert!(notified);
+                        assert_eq!(t.manual_len, 1);
+                        break;
+                    }
+                    _ => {}
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(reader.pending()?.is_empty());
+            assert!(!reader.is_starred(Media::Song, "s")?);
+            assert!(reader.load_queue()?.upcoming().is_empty());
+            assert_eq!(reader.load::<Option<(u8, bool)>>("volume")?, None);
+            Ok(())
+        });
+        s.process(work)?;
+        task.join().unwrap()
+    })?;
+    drop(s);
+    let db = Library::open(dir.path(), None)?;
+    assert_eq!(db.pending()?, [edit]);
+    assert!(db.is_starred(Media::Song, "s")?);
+    assert_eq!(db.load_queue()?.upcoming()[0].id, "s");
+    assert_eq!(db.load::<(u8, bool)>("volume")?, (80, false));
+    Ok(())
+}
+
+#[test]
+fn deferred_listen_survives_track_change_without_marking_the_next_one_sent() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut state, _) = super::super::tests::state(dir.path())?;
+    state
+        .queue
+        .start(vec!["first".into(), "next".into()], Some(0));
+    state.deferred = Some(Deferred::default());
+    state.playing = true;
+    state.playback(Update::Duration(32.))?;
+    let start = Instant::now();
+    for seconds in [0, 16, 17] {
+        state.listen_tick(start + Duration::from_secs(seconds), seconds as f64)?;
+    }
+    assert_eq!(state.db.personal_pending(None)?.listens, 0);
+    assert!(state.queue.advance());
+    state.playback(Update::Duration(35.))?;
+    state.persist()?;
+    let (tx, rx) = unbounded();
+    tx.try_send(Request::Meter(false)).unwrap();
+    tx.try_send(Request::Shutdown).unwrap();
+    state.process(rx)?;
+    assert_eq!(state.db.personal_pending(None)?.listens, 1);
+    let clock: Clock = state.db.load("listen_clock")?;
+    assert!(!clock.sent);
+    assert_eq!(clock.key, state.queue.current.as_ref().map(|item| item.key));
+    assert_eq!(state.db.claim_listen()?.unwrap().song, "first");
+    Ok(())
+}

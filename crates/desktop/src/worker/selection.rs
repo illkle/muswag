@@ -37,7 +37,7 @@ impl Selection {
                             ensure!(a.count == 0, "No tracks available for this release");
                         }
                     }
-                    db.artist(id)?.into_iter().map(|s| s.id).collect()
+                    db.artist_song_ids(id)?
                 }
             };
             if songs.is_empty() {
@@ -164,15 +164,17 @@ impl State {
         let songs = selection.songs;
         ensure!(!songs.is_empty(), "Selected songs have changed");
         match selection.target {
-            Destination::Add(Some(id), _) => self.append(id, songs),
-            Destination::Add(None, gap) => self.control(Control::Enqueue(songs, gap)),
+            Destination::Add(Some(id), _) => self.handle(Request::Append(id, songs)),
+            Destination::Add(None, gap) => {
+                self.handle(Request::Control(Control::Enqueue(songs, gap)))
+            }
             Destination::Create(mut playlist) => {
                 playlist.songs = songs;
-                self.edit(Change {
+                self.handle(Request::Change(Change {
                     base: None,
                     local: Some(playlist),
                     attempted: false,
-                })
+                }))
             }
             Destination::Play { name, shuffle } => self.play_group(songs, name, shuffle),
         }
@@ -210,19 +212,7 @@ impl State {
             return Ok((kind, ids));
         }
         let result = match view {
-            View::Albums { .. } => {
-                let mut ids = Vec::new();
-                for range in ranges {
-                    ids.extend(
-                        self.db
-                            .albums(order, range.start as usize, range.len())?
-                            .0
-                            .into_iter()
-                            .map(|a| a.id),
-                    );
-                }
-                (Media::Album, ids)
-            }
+            View::Albums { .. } => (Media::Album, self.db.album_ids(order, ranges)?),
             View::Songs(SongList::All(sort)) => (Media::Song, self.db.song_ids(*sort, ranges)?),
             _ => bail!("The list changed. Select the rows again"),
         };

@@ -43,6 +43,8 @@ struct Track {
     token: u128,
     upstream: String,
     key: String,
+    id: String,
+    stored: AtomicBool,
     state: Mutex<State>,
     changed: Condvar,
     current: AtomicBool,
@@ -86,7 +88,7 @@ struct Lease(Arc<Track>);
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.0.cancel();
+        self.0.cancel(false);
     }
 }
 
@@ -168,11 +170,7 @@ impl Source {
     }
 
     pub fn invalidate(&self) {
-        let t = self.track();
-        t.cancel();
-        if let Some(store) = t.manager.store() {
-            let _ = store.invalidate(&t.key);
-        }
+        self.track().cancel(true);
     }
 }
 
@@ -281,9 +279,12 @@ impl AudioCache {
                         && matches!(req.method(), Method::Get | Method::Head)
                     {
                         let t = lease.0.clone();
-                        thread::spawn(move || {
-                            let _ = t.serve(req);
-                        });
+                        let _ =
+                            thread::Builder::new()
+                                .name("audio-response".into())
+                                .spawn(move || {
+                                    let _ = t.serve(req);
+                                });
                     } else {
                         let _ = req.respond(Response::empty(404));
                     }
@@ -324,7 +325,7 @@ impl AudioCache {
     fn revoke(&self) {
         for (_, lease) in self.routes.lock().unwrap().drain() {
             if let Some(lease) = lease.upgrade() {
-                lease.0.cancel();
+                lease.0.cancel(false);
             }
         }
     }
@@ -354,6 +355,8 @@ impl AudioCache {
                 token: rand::random(),
                 upstream: client.stream(id)?,
                 key,
+                id: id.to_owned(),
+                stored: AtomicBool::new(false),
                 state: Mutex::new(State::Idle),
                 changed: Condvar::new(),
                 current: AtomicBool::new(current),

@@ -29,6 +29,8 @@ pub enum Action {
     Volume { fraction: f32, save: bool },
     ReloadPlaylists,
     SyncLibrary,
+    RescanLibrary,
+    RetryLibrary,
     CheckServer,
     ClearCovers,
     Settings(Section),
@@ -80,6 +82,12 @@ pub enum Action {
 impl<I> Model<I> {
     pub fn act(&mut self, a: Action) {
         if !self.online {
+            if matches!(a, Action::RetryLibrary) && !self.error.is_empty() {
+                self.error.clear();
+                self.loading = true;
+                self.worker.restart();
+                self.load(0);
+            }
             return;
         }
         self.error.clear();
@@ -94,6 +102,7 @@ impl<I> Model<I> {
             self.search = Search::default();
         }
         match a {
+            Action::RetryLibrary => (),
             Action::OpenHit(i) => self.activate_hit(i, false),
             Action::PlayHit(i) => self.activate_hit(i, true),
             Action::FocusSearch | Action::ClearSearch => self.search.focused = true,
@@ -166,7 +175,8 @@ impl<I> Model<I> {
             Action::ReloadPlaylists => self.send(Request::RefreshPlaylists),
             Action::ClearCovers => self.send(Request::ClearCovers(self.session)),
             Action::CheckServer => self.check_server(),
-            Action::SyncLibrary => self.send(Request::Sync),
+            Action::SyncLibrary => self.send(Request::Sync { force: false }),
+            Action::RescanLibrary => self.send(Request::Sync { force: true }),
             Action::Shuffle => self.control(Control::Shuffle(!self.shuffle)),
             Action::PlayAlbum(id, name) => {
                 self.control(Control::Start(View::Album { id, name }, PlayFrom::First))
@@ -213,6 +223,10 @@ impl<I> Model<I> {
         page: usize,
     ) -> bool {
         if !self.online {
+            if !self.error.is_empty() && key == "enter" {
+                self.act(Action::RetryLibrary);
+                return true;
+            }
             return false;
         }
         if self.dialog.is_some() || self.settings.is_some() {

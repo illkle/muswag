@@ -362,6 +362,7 @@ impl<I> Model<I> {
         self.update_playing_row();
         self.generation += 1;
         self.find_id += 1;
+        self.worker.navigated(self.generation, self.find_id);
         self.prefix.clear();
         self.pending.get_mut().clear();
         self.pages.clear();

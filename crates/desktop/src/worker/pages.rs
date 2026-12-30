@@ -1,7 +1,69 @@
 //! Build pages and release metadata for the active view.
 use super::*;
 
+pub(super) struct Cursor {
+    order: SongOrder,
+    revision: i64,
+    start: usize,
+    first: String,
+    last: String,
+    len: usize,
+}
+
 impl State {
+    fn songs_page(&mut self, order: SongOrder, start: usize) -> Result<Page> {
+        let count = self.song_count.is_none();
+        let mut result = None;
+        if let Some(cursor) = &self.song_cursor
+            && cursor.order == order
+        {
+            let from = if cursor.start.checked_sub(PAGE) == Some(start) {
+                Some(FromSong::Before(&cursor.first))
+            } else if cursor.len == PAGE && start.checked_sub(PAGE) == Some(cursor.start) {
+                Some(FromSong::After(&cursor.last))
+            } else {
+                None
+            };
+            if let Some(from) = from {
+                result = self
+                    .db
+                    .song_page(order, from, PAGE as u32, count)?
+                    .filter(|page| page.revision == cursor.revision);
+            }
+        }
+        let page = match result {
+            Some(page) => page,
+            None => self
+                .db
+                .song_page(
+                    order,
+                    FromSong::Offset(start.try_into()?),
+                    PAGE as u32,
+                    count,
+                )?
+                .context("Missing song page")?,
+        };
+        self.song_count = page.total.or(self.song_count);
+        self.song_cursor = page
+            .songs
+            .first()
+            .zip(page.songs.last())
+            .map(|(first, last)| Cursor {
+                order,
+                revision: page.revision,
+                start,
+                first: first.id.clone(),
+                last: last.id.clone(),
+                len: page.songs.len(),
+            });
+        Ok(Page {
+            revision: page.revision,
+            total: self.song_count.unwrap_or_default() as usize,
+            rows: page.songs.into_iter().map(Item::from).collect(),
+            ..Default::default()
+        })
+    }
+
     pub(super) fn playlist_layout(
         &mut self,
         id: &str,
@@ -16,6 +78,9 @@ impl State {
         Ok(Some((p, &self.layouts[id])))
     }
     pub(super) fn page(&mut self, v: &View, start: usize) -> Result<Page> {
+        if let View::Songs(SongList::All(order)) = v {
+            return self.songs_page(*order, start);
+        }
         let mut page = Page {
             revision: self.row_revision(v)?,
             ..Default::default()
@@ -38,20 +103,6 @@ impl State {
         }
         let data = match v {
             View::Home => vec![],
-            View::Songs(SongList::All(sort)) => {
-                let songs = self
-                    .db
-                    .song_page(
-                        *sort,
-                        FromSong::Offset(start as u32),
-                        PAGE as u32,
-                        self.song_count.is_none(),
-                    )?
-                    .unwrap();
-                self.song_count = songs.total.or(self.song_count);
-                page.total = self.song_count.unwrap_or_default() as usize;
-                songs.songs
-            }
             View::Songs(_) => unreachable!("favorite pages loaded above"),
             View::Albums { .. } => {
                 let (albums, total) = self.db.albums(self.prefs.album_order, start, PAGE)?;
@@ -94,18 +145,14 @@ impl State {
                 albums
             }
             View::Discography { id, .. } => {
-                let songs = self.db.artist(id)?;
-                for (i, s) in songs.iter().enumerate() {
-                    if (i == 0 || s.album_id != songs[i - 1].album_id)
-                        && let Some(a) = self.db.album_info(&s.album_id)?
-                    {
-                        let release_info = metadata(&a, false);
-                        let mut item = Item::from(a);
-                        item.release_info = release_info;
-                        page.releases.push((i, item));
-                    }
+                let discography = self.db.discography(id)?;
+                for (i, album) in discography.releases {
+                    let release_info = metadata(&album, false);
+                    let mut item = Item::from(album);
+                    item.release_info = release_info;
+                    page.releases.push((i, item));
                 }
-                songs
+                discography.songs
             }
             View::Playlist { id, .. } => {
                 let Some((p, layout)) = self.playlist_layout(id)? else {

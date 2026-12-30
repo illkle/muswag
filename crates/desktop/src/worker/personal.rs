@@ -18,6 +18,13 @@ pub enum Message {
     ListenProbe(bool),
 }
 
+pub(super) struct PendingListen {
+    id: String,
+    key: u64,
+    started: i64,
+    heard: f64,
+}
+
 #[derive(Default)]
 pub(super) struct Personal {
     pub(super) epoch: u64,
@@ -144,23 +151,41 @@ impl State {
         let clock = &mut self.personal.clock;
         if clock.tick(now, pos) {
             clock.sent = true;
-            let stored = serde_json::to_string(clock)?;
-            let counts =
-                match self
-                    .db
-                    .record_listen(&item.id, clock.started, clock.heard, Some(&stored))
-                {
-                    Ok(counts) => counts,
-                    Err(error) => {
-                        clock.sent = false;
-                        return Err(error);
-                    }
-                };
-            self.publish_stats(counts)?;
-            self.submit_next()?;
-            self.pending_personal()?;
+            let listen = PendingListen {
+                id: item.id.clone(),
+                key: item.key,
+                started: clock.started,
+                heard: clock.heard,
+            };
+            if let Some(pending) = &mut self.deferred {
+                pending.listens.push(listen);
+            } else {
+                self.store_listen(listen)?;
+            }
         }
         Ok(())
+    }
+
+    pub(super) fn store_listen(&mut self, listen: PendingListen) -> Result<()> {
+        let clock = &mut self.personal.clock;
+        let current = clock.key == Some(listen.key) && clock.started == listen.started;
+        let stored = current.then(|| serde_json::to_string(clock)).transpose()?;
+        let counts =
+            match self
+                .db
+                .record_listen(&listen.id, listen.started, listen.heard, stored.as_deref())
+            {
+                Ok(counts) => counts,
+                Err(error) => {
+                    if current {
+                        clock.sent = false;
+                    }
+                    return Err(error);
+                }
+            };
+        self.publish_stats(counts)?;
+        self.submit_next()?;
+        self.pending_personal()
     }
     pub(super) fn publish_stats(&mut self, counts: Counts) -> Result<()> {
         if !counts.is_empty() {
@@ -189,11 +214,14 @@ impl State {
             self.emit(Event::Stars(self.db.stars()?));
             self.publish_stats(self.db.counts()?)?;
             self.personal.reconcile = self.db.next_star()?.is_some();
-            self.read_personal(Resource::Favorites, self.personal.reconcile)?;
-            self.submit_next()?;
-            self.pending_personal()?;
         }
         Ok(())
+    }
+
+    pub(super) fn resume_personal(&mut self) -> Result<()> {
+        self.read_personal(Resource::Favorites, self.personal.reconcile)?;
+        self.submit_next()?;
+        self.pending_personal()
     }
 
     pub(super) fn personal_busy(&self) -> bool {
@@ -228,10 +256,9 @@ impl State {
         let client = self.client()?;
         let tx = self.tx.clone();
         let epoch = self.personal.epoch;
-        thread::spawn(move || {
+        background("personal-sync", move || {
             let _ = tx.try_send(Request::Personal(epoch, job(client)));
-        });
-        Ok(())
+        })
     }
 
     pub(super) fn read_personal(&mut self, r: Resource, force: bool) -> Result<()> {
@@ -307,7 +334,11 @@ impl State {
         }
         if let Some(l) = self.db.claim_listen()? {
             let seq = l.seq;
-            self.task(move |c| Message::Submitted(seq, c.scrobble(&l)))?;
+            if let Err(error) = self.task(move |c| Message::Submitted(seq, c.scrobble(&l))) {
+                // No thread was created, so the claimed listen was never sent.
+                self.db.finish_listen(seq, false)?;
+                return Err(error);
+            }
             self.personal.submitting = Some(seq);
         }
         Ok(())
@@ -545,8 +576,9 @@ impl State {
         {
             // A detail refresh cannot change the artists or playlists tables.
             // Invalidate derived data without rereading the entire catalog.
-            self.search.invalidate();
+            self.search.invalidate(&self.db);
             self.song_count = None;
+            self.song_cursor = None;
             self.layouts.clear();
             self.queue_keys = Arc::default();
             if let Some(album) = self.db.album_info(id)? {

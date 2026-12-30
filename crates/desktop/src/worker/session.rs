@@ -17,6 +17,36 @@ impl State {
         }
     }
     pub(super) fn restore(&mut self) -> Result<()> {
+        // Do not expose a half-restored session or start background writes if
+        // a later read fails. Only an opened session accepts user commands.
+        let (buffer, initial) = unbounded();
+        let events = std::mem::replace(&mut self.events, buffer);
+        let loaded = self.restore_local();
+        self.events = events;
+        loaded?;
+        while let Ok(event) = initial.try_recv() {
+            self.emit(event);
+        }
+        // A failed refresh must not stop an otherwise usable local session.
+        if self.client.is_some() {
+            if let Err(error) = self.resume_personal() {
+                self.emit(Event::Error(format!("{error:#}")));
+            }
+            if let Err(error) = self.sync_if_due() {
+                self.emit(Event::Error(format!("{error:#}")));
+            }
+        }
+        Ok(())
+    }
+
+    fn sync_if_due(&mut self) -> Result<()> {
+        if self.last_sync == 0 || self.sync_due()? {
+            self.sync(false)?;
+        }
+        Ok(())
+    }
+
+    fn restore_local(&mut self) -> Result<()> {
         self.writes = Default::default();
         self.player = None;
         self.source = None;
@@ -36,7 +66,6 @@ impl State {
         }
         self.last_sync = self.db.load("synced_at")?;
         self.emit(Event::SyncedAt(self.last_sync));
-        self.resize_cache(prefs.audio_cache_mb);
         self.prefs = prefs.clone();
         self.emit(Event::Preferences(prefs));
         self.queue = self.db.load_queue()?;
@@ -54,22 +83,6 @@ impl State {
             account.map(|a| a.url.clone()).unwrap_or_default(),
             account.map(|a| a.username.clone()).unwrap_or_default(),
         ));
-        if let Some(client) = self.client.clone() {
-            if let Some(features) = self.db.load("server_features")? {
-                self.emit(Event::Features(features));
-            } else {
-                // Older profiles and imported logins have no cached handshake.
-                let tx = self.tx.clone();
-                thread::spawn(move || {
-                    if let Ok(features) = client.server_features() {
-                        let _ = tx.try_send(Request::Features(
-                            client.credentials().url.clone(),
-                            features,
-                        ));
-                    }
-                });
-            }
-        }
         self.emit(Event::AlbumArt(self.db.album_art()?));
         self.restore_personal()?;
         self.library()?;
@@ -77,12 +90,31 @@ impl State {
         // library is only necessary at the boundary or on a catalog change.
         self.refresh_source(false)?;
         self.transport()?;
-        if self.client.is_some() && (self.last_sync == 0 || self.sync_due()?) {
-            self.sync()?
+        self.resize_cache(self.prefs.audio_cache_mb);
+        if let Some(client) = self.client.clone() {
+            if let Some(features) = self.db.load("server_features")? {
+                self.emit(Event::Features(features));
+            } else {
+                // Older profiles and imported logins have no cached handshake.
+                let tx = self.tx.clone();
+                if let Err(error) = background("server-features", move || {
+                    if let Ok(features) = client.server_features() {
+                        let _ = tx.try_send(Request::Features(
+                            client.credentials().url.clone(),
+                            features,
+                        ));
+                    }
+                }) {
+                    self.emit(Event::Error(format!("{error:#}")));
+                }
+            }
         }
         Ok(())
     }
     pub(super) fn persist(&mut self) -> Result<()> {
+        if self.defer_checkpoint() {
+            return Ok(());
+        }
         self.db.save_playback(
             &mut self.queue,
             self.position,
@@ -116,7 +148,6 @@ impl State {
             "Please wait for sync to finish"
         );
         let client = Client::new(auth)?;
-        self.emit(Event::Status("Checking login…".into()));
         if let Some(old) = &self.client {
             let a = old.credentials();
             let b = client.credentials();
@@ -125,13 +156,14 @@ impl State {
                 "Sign out before switching accounts"
             );
         }
-        self.busy = true;
+        self.emit(Event::Status("Checking login…".into()));
         let tx = self.tx.clone();
-        thread::spawn(move || {
+        background("check-login", move || {
             let _ = tx.try_send(Request::LoginChecked(
                 client.server_features().map(|features| (client, features)),
             ));
-        });
+        })?;
+        self.busy = true;
         Ok(())
     }
     pub(super) fn login_checked(&mut self, result: Result<(Client, ServerFeatures)>) -> Result<()> {

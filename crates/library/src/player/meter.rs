@@ -142,25 +142,27 @@ pub(super) struct Meter {
 }
 
 impl Meter {
-    pub fn drain(input: impl Read + Send + 'static) -> Self {
+    pub fn drain(input: impl Read + Send + 'static) -> std::io::Result<Self> {
         let meter = Self::default();
         let frames = meter.frames.clone();
         // Always drain stdout independently of IPC and UI to avoid blocking mpv.
-        thread::spawn(move || {
-            let mut parser = Parser::default();
-            let mut reader = BufReader::new(input);
-            let mut line = Vec::new();
-            while let Ok(1..) = reader.read_until(b'\n', &mut line) {
-                if let Ok(text) = std::str::from_utf8(&line)
-                    && let Some(frame) = parser.line(text)
-                    && let Some(timeline) = frames.lock().unwrap().as_mut()
-                {
-                    timeline.push(frame);
+        thread::Builder::new()
+            .name("mpv-output".into())
+            .spawn(move || {
+                let mut parser = Parser::default();
+                let mut reader = BufReader::new(input);
+                let mut line = Vec::new();
+                while let Ok(1..) = reader.read_until(b'\n', &mut line) {
+                    if let Ok(text) = std::str::from_utf8(&line)
+                        && let Some(frame) = parser.line(text)
+                        && let Some(timeline) = frames.lock().unwrap().as_mut()
+                    {
+                        timeline.push(frame);
+                    }
+                    line.clear();
                 }
-                line.clear();
-            }
-        });
-        meter
+            })?;
+        Ok(meter)
     }
 
     pub fn reset(&self) {

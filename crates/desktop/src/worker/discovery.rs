@@ -13,10 +13,9 @@ impl State {
         } else {
             String::new()
         };
-        self.emit(Event::Engine(None));
         let events = self.events.clone();
         let tx = self.tx.clone();
-        thread::spawn(move || {
+        background("mpv-probe", move || {
             let result = if choice.as_ref().is_some_and(|p| !p.is_empty()) {
                 engine::check(std::path::Path::new(&manual), "Chosen manually").and_then(
                     |checked| {
@@ -39,7 +38,8 @@ impl State {
             {
                 let _ = tx.try_send(Request::MeterReady(id));
             }
-        });
+        })?;
+        self.emit(Event::Engine(None));
         Ok(())
     }
     pub(super) fn discovered(

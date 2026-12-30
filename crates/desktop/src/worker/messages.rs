@@ -130,7 +130,7 @@ pub enum Request {
     Control(Control),
     Login(Credentials),
     Logout,
-    Sync,
+    Sync { force: bool },
     Change(Change),
     CreateQueued(Playlist, Vec<u64>),
     CreateSelected(Playlist, SelectedRows),

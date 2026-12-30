@@ -1,15 +1,40 @@
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
     io::{self, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Version {
+    size: Option<i64>,
+    duration: Option<f64>,
+}
+
+impl Version {
+    fn changed(self, other: Self) -> bool {
+        // Different endpoints can round the duration to whole seconds.
+        self.size.zip(other.size).is_some_and(|(a, b)| a != b)
+            || self
+                .duration
+                .zip(other.duration)
+                .is_some_and(|(a, b)| (a - b).abs() > 1.)
+    }
+}
+
+pub(super) struct Cached {
+    pub file: File,
+    pub bytes: u64,
+    pub stale: bool,
+}
 
 struct Download {
     file: File,
     key: String,
+    version: Version,
     reserved: u64,
     cursor: u64,
 }
@@ -19,6 +44,7 @@ struct Download {
 pub(super) struct Store {
     dir: PathBuf,
     db: Connection,
+    catalog: Option<Connection>,
     limit: u64,
     clock: i64,
     pending: HashMap<u128, Download>,
@@ -43,28 +69,46 @@ impl Store {
     pub fn open(root: &Path) -> Result<Self> {
         let dir = root.join("audio");
         fs::create_dir_all(&dir)?;
-        let db = Connection::open(root.join("audio.sqlite"))?;
-        db.execute_batch(
+        let mut db = Connection::open(root.join("audio.sqlite"))?;
+        let tx = db.transaction()?;
+        tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS audio (
             key TEXT PRIMARY KEY, bytes INTEGER NOT NULL, played INTEGER NOT NULL
         ); CREATE INDEX IF NOT EXISTS recency ON audio(played)",
         )?;
         // Preserve recordings and listen order from the precomputed visualizer.
         // reconcile() removes obsolete .bands files along with other orphans.
-        if db.column_exists(None, "audio", "bands")? {
-            db.execute_batch("ALTER TABLE audio DROP COLUMN bands")?;
+        if tx.column_exists(None, "audio", "bands")? {
+            tx.execute_batch("ALTER TABLE audio DROP COLUMN bands")?;
         }
         // A saved recording uses the same file. Pinning only changes which
         // bytes count against automatic eviction, never the audio itself.
-        if !db.column_exists(None, "audio", "pinned")? {
-            db.execute_batch("ALTER TABLE audio ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")?;
+        if !tx.column_exists(None, "audio", "pinned")? {
+            tx.execute_batch("ALTER TABLE audio ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")?;
         }
+        if !tx.column_exists(None, "audio", "source_size")? {
+            tx.execute_batch(
+                "ALTER TABLE audio ADD COLUMN source_size INTEGER;
+                 ALTER TABLE audio ADD COLUMN duration REAL;
+                 ALTER TABLE audio ADD COLUMN alternate INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
+        tx.commit()?;
+        // Playback must also work without a catalog (or during a catalog write).
+        let catalog =
+            Connection::open_with_flags(root.join("muswag.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .and_then(|db| {
+                    db.busy_timeout(Duration::ZERO)?;
+                    Ok(db)
+                })
+                .ok();
         let clock = db.query_row("SELECT COALESCE(max(played),0) FROM audio", [], |r| {
             r.get(0)
         })?;
         let mut store = Self {
             dir,
             db,
+            catalog,
             clock,
             limit: 0,
             pending: HashMap::new(),
@@ -78,27 +122,52 @@ impl Store {
         self.dir.join(format!("{key}.{suffix}"))
     }
 
+    fn media(&self, key: &str, alternate: bool) -> PathBuf {
+        self.path(key, if alternate { "alt.media" } else { "media" })
+    }
+
+    pub fn version(&self, id: &str) -> Version {
+        let Some(db) = &self.catalog else {
+            return Version::default();
+        };
+        db.prepare_cached(
+            "SELECT json_extract(data,'$.size'),json_extract(data,'$.duration') FROM songs WHERE id=?1
+             UNION ALL SELECT json_extract(data,'$.size'),json_extract(data,'$.duration')
+             FROM favorite_info WHERE kind='song' AND id=?1 LIMIT 1"
+        ).and_then(|mut stmt| stmt.query_row([id], |r| Ok(Version {
+            size: r.get::<_,Option<i64>>(0)?.filter(|n| *n>0),
+            duration: r.get::<_,Option<f64>>(1)?.filter(|n| *n>0. && n.is_finite()),
+        }))).unwrap_or_default()
+    }
+
     fn reconcile(&mut self) -> Result<()> {
         let mut keep = HashSet::new();
-        let mut stmt = self.db.prepare("SELECT key,bytes FROM audio")?;
+        let tx = self.db.unchecked_transaction()?;
+        let mut stmt = tx.prepare("SELECT key,bytes,alternate FROM audio")?;
         let rows = stmt
             .query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)? as u64,
+                    r.get::<_, bool>(2)?,
+                ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(stmt);
-        for (key, bytes) in rows {
-            let audio = self.path(&key, "media");
+        for (key, bytes, alternate) in rows {
+            let audio = self.media(&key, alternate);
             if key.len() != 32
                 || !key.bytes().all(|c| c.is_ascii_hexdigit())
                 || bytes == 0
                 || size(&audio) != Some(bytes)
             {
-                self.db.execute("DELETE FROM audio WHERE key=?1", [&key])?;
+                tx.prepare_cached("DELETE FROM audio WHERE key=?1")?
+                    .execute([&key])?;
                 continue;
             }
             keep.insert(audio);
         }
+        tx.commit()?;
         // Remove orphans before evicting even the least recently played entry.
         keep.extend(self.pending.values().map(|d| self.path(&d.key, "part")));
         for item in fs::read_dir(&self.dir)? {
@@ -120,7 +189,7 @@ impl Store {
             params![key, pinned],
         )? != 0;
         if !pinned {
-            self.make_room(0, i64::MAX)?;
+            self.make_room(0, i64::MAX, None)?;
         }
         Ok(found)
     }
@@ -142,7 +211,7 @@ impl Store {
             self.reconcile()?;
         }
         self.limit = limit;
-        self.make_room(0, i64::MAX)
+        self.make_room(0, i64::MAX, None)
     }
 
     fn accounted_bytes(&self) -> Result<u64> {
@@ -154,7 +223,7 @@ impl Store {
         Ok(used + self.pending.values().map(|d| d.reserved).sum::<u64>())
     }
 
-    fn make_room(&self, extra: u64, priority: i64) -> Result<()> {
+    fn make_room(&self, extra: u64, priority: i64, keep: Option<&str>) -> Result<()> {
         ensure!(extra <= self.limit, "Track exceeds cache capacity");
         let mut over = self.accounted_bytes()?.saturating_sub(self.limit - extra);
         // Keep the most recent listen ahead of speculative prefetch. Older
@@ -172,17 +241,24 @@ impl Store {
         // the cache or evict another member of the playback window.
         let mut victims = Vec::new();
         let mut stmt = self.db.prepare(
-            "SELECT key,bytes FROM audio WHERE pinned=0 AND played<=?1 ORDER BY played,rowid",
+            "SELECT key,bytes,alternate FROM audio WHERE pinned=0 AND played<=?1 ORDER BY played,rowid",
         )?;
         let rows = stmt.query_map([ceiling], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)? as u64,
+                r.get::<_, bool>(2)?,
+            ))
         })?;
         for row in rows {
-            let (key, bytes) = row?;
-            if speculative && self.protected.contains(&key) {
+            let (key, bytes, alternate) = row?;
+            if speculative && self.protected.contains(&key)
+                || keep == Some(&key)
+                || keep.is_some() && self.pending.values().any(|d| d.key == key)
+            {
                 continue;
             }
-            victims.push(key);
+            victims.push((key, alternate));
             over = over.saturating_sub(bytes);
             if over == 0 {
                 break;
@@ -190,27 +266,36 @@ impl Store {
         }
         ensure!(over == 0, "Insufficient cache space");
         drop(stmt);
-        for key in victims {
-            self.evict(&key)?;
-        }
-        Ok(())
+        let tx = self.db.unchecked_transaction()?;
+        let result = victims
+            .into_iter()
+            .try_for_each(|(key, alternate)| self.evict(&key, alternate));
+        // A later filesystem error cannot roll back files already removed.
+        tx.commit()?;
+        result
     }
 
     pub fn invalidate(&self, key: &str) -> Result<()> {
         // A player failure alone must never delete a user-saved file.
-        if self
+        if let Some(alternate) = self
             .db
-            .prepare("SELECT 1 FROM audio WHERE key=?1 AND pinned=0")?
-            .exists([key])?
+            .query_row(
+                "SELECT alternate FROM audio WHERE key=?1 AND pinned=0",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()?
         {
-            self.evict(key)?;
+            self.evict(key, alternate)?;
         }
         Ok(())
     }
 
-    fn evict(&self, key: &str) -> Result<()> {
-        remove(&self.path(key, "media"))?;
-        self.db.execute("DELETE FROM audio WHERE key=?1", [key])?;
+    fn evict(&self, key: &str, alternate: bool) -> Result<()> {
+        remove(&self.media(key, alternate))?;
+        self.db
+            .prepare_cached("DELETE FROM audio WHERE key=?1")?
+            .execute([key])?;
         Ok(())
     }
 
@@ -223,22 +308,49 @@ impl Store {
         Ok(self.clock)
     }
 
-    pub fn lookup(&self, key: &str) -> Result<Option<File>> {
-        let Some(bytes) = self
+    pub fn lookup(&self, key: &str, version: Version) -> Result<Option<Cached>> {
+        let Some((bytes, alternate, pinned, saved)) = self
             .db
-            .query_row("SELECT bytes FROM audio WHERE key=?1", [key], |r| {
-                r.get::<_, i64>(0).map(|size| size as u64)
+            .prepare_cached(
+                "SELECT bytes,alternate,pinned,source_size,duration FROM audio WHERE key=?1",
+            )?
+            .query_row([key], |r| {
+                Ok((
+                    r.get::<_, i64>(0)? as u64,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, bool>(2)?,
+                    Version {
+                        size: r.get(3)?,
+                        duration: r.get(4)?,
+                    },
+                ))
             })
             .optional()?
         else {
             return Ok(None);
         };
-        let path = self.path(key, "media");
+        let path = self.media(key, alternate);
         if size(&path) != Some(bytes) {
-            self.evict(key)?;
+            self.evict(key, alternate)?;
             return Ok(None);
         }
-        Ok(Some(File::open(path)?))
+        let file = File::open(path)?;
+        let changed = saved.changed(version);
+        if !changed
+            && (saved.size.is_none() && version.size.is_some()
+                || saved.duration.is_none() && version.duration.is_some())
+        {
+            // Adopt previously unknown metadata without invalidating old
+            // profiles, or requiring an online connection on upgrade.
+            let _ = self.db.execute(
+                "UPDATE audio SET source_size=coalesce(source_size,?1),duration=coalesce(duration,?2)
+                 WHERE key=?3", params![version.size, version.duration, key]);
+        }
+        Ok(Some(Cached {
+            file,
+            bytes,
+            stale: !pinned && changed,
+        }))
     }
 
     pub fn start(
@@ -247,13 +359,14 @@ impl Store {
         key: &str,
         bytes: Option<u64>,
         played: i64,
+        version: Version,
     ) -> Result<File> {
         ensure!(
             self.limit > 0 && !self.pending.values().any(|d| d.key == key),
             "Unavailable"
         );
         let reserved = bytes.unwrap_or(0);
-        self.make_room(reserved, played)?;
+        self.make_room(reserved, played, Some(key))?;
         let path = self.path(key, "part");
         let file = File::create(&path)?;
         let reader = File::open(&path).inspect_err(|_| {
@@ -264,6 +377,7 @@ impl Store {
             Download {
                 file,
                 key: key.to_owned(),
+                version,
                 reserved,
                 cursor: 0,
             },
@@ -282,7 +396,7 @@ impl Store {
                 .max(256 * 1024)
                 .min(self.limit.saturating_sub(d.reserved));
             ensure!(d.reserved + extra >= written, "Too large");
-            self.make_room(extra, played)?;
+            self.make_room(extra, played, Some(&d.key))?;
             self.pending.get_mut(&token).unwrap().reserved += extra;
         }
         let d = self.pending.get_mut(&token).unwrap();
@@ -304,17 +418,40 @@ impl Store {
             remove(&part)?;
             return Ok(false);
         };
-        let media = self.path(&d.key, "media");
+        // A crash before the SQLite commit must leave the previous complete
+        // file readable. Alternate paths and let reconcile remove any orphan.
+        let previous = self
+            .db
+            .query_row(
+                "SELECT alternate,pinned FROM audio WHERE key=?1",
+                [&d.key],
+                |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
+            )
+            .optional()
+            .inspect_err(|_| {
+                let _ = remove(&part);
+            })?;
+        if matches!(previous, Some((_, true))) {
+            remove(&part)?;
+            return Ok(false);
+        }
+        let alternate = matches!(previous, Some((false, _)));
+        let media = self.media(&d.key, alternate);
         if let Err(e) = fs::rename(&part, &media) {
             remove(&part)?;
             return Err(e.into());
         }
         if let Err(e) = self.db.execute(
-            "INSERT INTO audio(key,bytes,played) VALUES (?1,?2,?3)",
-            params![d.key, length as i64, played],
+            "INSERT INTO audio(key,bytes,played,source_size,duration,alternate) VALUES (?1,?2,?3,?4,?5,?6)
+             ON CONFLICT(key) DO UPDATE SET bytes=excluded.bytes,played=max(played,excluded.played),
+             source_size=excluded.source_size,duration=excluded.duration,alternate=excluded.alternate",
+            params![d.key, length as i64, played, d.version.size, d.version.duration, alternate],
         ) {
             remove(&media)?;
             return Err(e.into());
+        }
+        if previous.is_some() {
+            let _ = remove(&self.media(&d.key, !alternate));
         }
         Ok(true)
     }
@@ -325,7 +462,7 @@ mod tests {
     use super::*;
     fn insert(store: &mut Store, key: &str, played: bool) -> Result<()> {
         let priority = if played { store.listen(key)? } else { 0 };
-        store.start(1, key, Some(10), priority)?;
+        store.start(1, key, Some(10), priority, Default::default())?;
         store.write(1, 0, &[42; 10], priority)?;
         assert!(store.finish(1, Some(10), priority)?);
         Ok(())
@@ -348,23 +485,79 @@ mod tests {
         store.listen(&a)?;
         fs::remove_file(store.path(&d, "media"))?;
         fs::write(store.dir.join("orphan"), [0; 100])?;
-        store.start(2, &"e".repeat(32), Some(5), 0)?;
+        store.start(2, &"e".repeat(32), Some(5), 0, Default::default())?;
         drop(store);
 
         let mut store = Store::open(dir.path())?;
         store.resize(35)?;
         assert_eq!(fs::read_dir(&store.dir)?.count(), 3);
-        assert!(store.lookup(&d)?.is_none());
-        assert!(store.lookup(&a)?.is_some());
+        assert!(store.lookup(&d, Default::default())?.is_none());
+        assert!(store.lookup(&a, Default::default())?.is_some());
         assert!(!store.path(&a, "bands").exists());
         store.resize(25)?;
-        assert!(store.lookup(&c)?.is_none());
-        assert!(store.lookup(&b)?.is_some());
+        assert!(store.lookup(&c, Default::default())?.is_none());
+        assert!(store.lookup(&b, Default::default())?.is_some());
         store.resize(15)?;
-        assert!(store.lookup(&b)?.is_none());
-        assert!(store.lookup(&a)?.is_some());
+        assert!(store.lookup(&b, Default::default())?.is_none());
+        assert!(store.lookup(&a, Default::default())?.is_some());
         store.resize(0)?;
         assert_eq!(fs::read_dir(&store.dir)?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_recording_adopts_metadata_and_survives_failed_replacement() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let key = "a".repeat(32);
+        fs::create_dir(dir.path().join("audio"))?;
+        let original = dir.path().join("audio").join(format!("{key}.media"));
+        fs::write(&original, b"old")?;
+        let db = Connection::open(dir.path().join("audio.sqlite"))?;
+        db.execute_batch("CREATE TABLE audio(key TEXT PRIMARY KEY,bytes INTEGER NOT NULL,played INTEGER NOT NULL)")?;
+        db.execute("INSERT INTO audio VALUES(?1,3,7)", [&key])?;
+        drop(db);
+        let mut s = Store::open(dir.path())?;
+        let version = Version {
+            size: Some(50),
+            duration: Some(120.),
+        };
+        assert!(!s.lookup(&key, version)?.unwrap().stale);
+        let new = Version {
+            size: Some(70),
+            ..version
+        };
+        assert!(s.lookup(&key, new)?.unwrap().stale);
+        // Both versions consume budget until the pointer changes.
+        s.resize(5)?;
+        assert!(s.start(1, &key, Some(3), i64::MAX, new).is_err());
+        assert_eq!(fs::read(&original)?, b"old");
+        s.resize(6)?;
+        s.db.execute_batch(
+            "CREATE TEMP TRIGGER fail_write BEFORE UPDATE ON audio
+            BEGIN SELECT RAISE(FAIL,'index unavailable'); END;",
+        )?;
+        s.start(1, &key, Some(3), i64::MAX, new)?;
+        s.write(1, 0, b"new", i64::MAX)?;
+        assert!(s.finish(1, Some(3), 0).is_err());
+        assert_eq!(fs::read(&original)?, b"old");
+        // A crash between moving a new file and committing it leaves an orphan.
+        fs::write(s.media(&key, true), b"bad")?;
+        drop(s);
+        let mut s = Store::open(dir.path())?;
+        assert!(s.lookup(&key, new)?.unwrap().stale);
+        assert!(!s.media(&key, true).exists());
+        s.resize(6)?;
+        s.start(2, &key, Some(3), 0, new)?;
+        s.write(2, 0, b"new", 0)?;
+        assert!(s.finish(2, Some(3), 0)?);
+        assert_eq!(fs::read(s.media(&key, true))?, b"new");
+        assert!(!original.exists());
+        assert_eq!(
+            s.db.query_row("SELECT played FROM audio", [], |r| r.get::<_, i64>(0))?,
+            7
+        );
+        s.resize(0)?;
+        assert_eq!(fs::read_dir(s.dir)?.count(), 0);
         Ok(())
     }
 
@@ -375,16 +568,22 @@ mod tests {
         let key = "a".repeat(32);
         s.resize(20)?;
         insert(&mut s, &key, true)?;
-        assert!(s.start(2, "huge", Some(21), i64::MAX).is_err());
-        assert!(s.start(3, "next", Some(11), 0).is_err());
-        assert!(s.lookup(&key)?.is_some());
-        s.start(4, "first", Some(10), 0)?;
+        assert!(
+            s.start(2, "huge", Some(21), i64::MAX, Default::default())
+                .is_err()
+        );
+        assert!(s.start(3, "next", Some(11), 0, Default::default()).is_err());
+        assert!(s.lookup(&key, Default::default())?.is_some());
+        s.start(4, "first", Some(10), 0, Default::default())?;
         s.write(4, 0, &[1; 5], 0)?;
-        assert!(s.start(5, "next", Some(11), i64::MAX).is_err());
+        assert!(
+            s.start(5, "next", Some(11), i64::MAX, Default::default())
+                .is_err()
+        );
         s.resize(10)?;
         assert!(!s.finish(4, Some(10), 0)?);
-        assert!(s.lookup(&key)?.is_some());
-        s.start(6, "unknown", None, i64::MAX)?;
+        assert!(s.lookup(&key, Default::default())?.is_some());
+        s.start(6, "unknown", None, i64::MAX, Default::default())?;
         s.write(6, 0, &[0; 10], i64::MAX)?;
         assert!(s.write(6, 10, &[0], i64::MAX).is_err());
         assert!(!s.finish(6, None, 0)?);

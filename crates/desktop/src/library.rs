@@ -73,7 +73,7 @@ impl Music {
             } else {
                 (WarningCircle, theme::DANGER)
             };
-            return col().grow(1.).center().pb(24.).child(
+            let status = col().grow(1.).center().pb(24.).child(
                 line()
                     .gap(10.)
                     .padding(14.)
@@ -81,6 +81,16 @@ impl Music {
                     .child(self.icon_at(icon, color, 19.))
                     .child(panel::prose(m.status(), 14., color).key("status").shrink()),
             );
+            return if !m.online && !m.error.is_empty() {
+                status.child(panel::button(
+                    "retry-library",
+                    "Try again",
+                    A::RetryLibrary,
+                    false,
+                ))
+            } else {
+                status
+            };
         }
         let favorites = |title| (Heart, title, "Use the heart to save your favorites here.");
         let (icon, title, caption) = match m.view {

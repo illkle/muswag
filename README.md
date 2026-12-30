@@ -46,6 +46,8 @@ The native profile lives in the `muswag/native` directory under the OS configura
 
 Finish syncing pending edits in the old app before switching. Local playlist edits, queue, playback position, preferences and artwork from the old installation stay there. Signing out of the native app clears its saved session and library. It will never automatically reimport the login into that profile.
 
+Only one running copy of muswag can use a native profile at a time. If the library is already open, close the other window and choose **Try again** or press Enter. You can also retry after restoring access to the profile directory.
+
 For an isolated development profile, set `MUSWAG_HOME` to a new directory. This disables automatic login import unless `MUSWAG_IMPORT_DB` also points to a source database. A separate local profile still uses the real server. Playlist edits affect that account.
 
 ## Audio cache and visualizer
@@ -56,7 +58,9 @@ Muswag starts downloading the current recording while mpv starts up. A private l
 
 Muswag prepares up to two upcoming tracks. The first can start when the current recording is complete or has about 20 seconds of audio ahead. Preloading backs off when the lead drops below 8 seconds or playback stalls. The second follows when both earlier recordings are complete. Skipping ahead reuses the bytes already on disk. Leaving the playback queue window releases unfinished downloads.
 
-The native profile keeps recordings under `audio/` in their original format without encryption. The automatic budget includes completed recordings and space reserved for downloads. The separate `audio.sqlite` index stores opaque track keys, sizes, listen order and a flag for recordings excluded from automatic eviction. The library can pin a complete recording without copying it. Manual saving is not exposed in the player yet. Startup removes abandoned downloads, orphan files and entries with missing or truncated audio. Eviction uses the least recent listen first. Prefetching a track does not count as a listen.
+The native profile keeps recordings under `audio/` in their original format without encryption. The automatic budget includes completed recordings and space reserved for downloads. The separate `audio.sqlite` index stores opaque track keys, sizes, duration, listen order and a flag for recordings excluded from automatic eviction. The library can pin a complete recording without copying it. Manual saving is not exposed in the player yet. Startup removes abandoned downloads, orphan files and entries with missing or truncated audio. Eviction uses the least recent listen first. Prefetching a track does not count as a listen.
+
+When the synced source size changes or the duration changes by more than one second, muswag requests a fresh copy the next time it opens the recording. It keeps playing an already open file and leaves pinned recordings alone. If the server is unavailable when the request starts, the previous copy remains playable. A replacement becomes the cached copy only after the download completes. Servers that reuse an ID and report the same size and duration can leave a replacement undetected.
 
 The playing row shows a soft gradient with three slowly orbiting highlights. Bass, mids and treble brighten and expand them independently. Two groups of six dots take turns spreading out from the centre and fading at the edge. The dots keep a steady rhythm even in silence. On pause, they ease from their current positions into two vertical bars. The gradient dims and stops moving.
 
@@ -109,9 +113,11 @@ Changes save automatically. Text fields apply after a short pause or when you le
 
 Open **Settings → Server & sync** to sync now or set the refresh interval. Choose **Never** to turn off automatic sync or **Custom** to enter an interval in minutes. New profiles sync on first launch and default to a week between automatic refreshes. **Library → Refresh playlists** (Command or Ctrl with Shift+P) checks playlists independently.
 
-Browsing, search and playlist edits work offline. Streaming requires the server.
+Browsing, search, playlist edits and playback of fully cached tracks work offline. Other tracks require the server.
 
-When the server supplies a matching scan identifier, the catalog refresh can skip reading unchanged albums’ tracks. Servers without that support require a full read.
+When the server supplies a matching scan identifier, the catalog refresh can skip reading unchanged albums’ tracks. Choose **Full rescan** to bypass that identifier. The first sync after upgrading also rereads the song list once. A failed song request leaves the previous catalog intact. If the server only supports album reads, muswag keeps standalone tracks and retries song enumeration on the next sync.
+
+During a bulk update, playback controls and browsing remain available. Local edits wait in memory for the database writer. Normal shutdown waits for those edits to be saved.
 
 ### Page refreshes
 
@@ -138,7 +144,7 @@ For tracks longer than 30 seconds, muswag submits a listen after half the durati
 
 You can retry an explicitly rejected listen in **Settings → Server & sync**. If the server may have received a submission but its response was lost, muswag keeps the local entry and skips automatic resubmission to avoid duplicates. Choose **Keep local** to acknowledge it without sending it again.
 
-Pending playlist edits survive restart and catalog refresh. After an interrupted write, muswag checks the server before retrying. A dot appears on **Settings** when a playlist or favorite edit has been waiting to sync for a minute. You can review pending changes and listens at any time in **Settings → Server & sync**. **Save as copy** keeps a separate playlist and **Use server** discards your pending edit. **Sync and log out** waits for playlists, favorites and listens. If changes remain unresolved, muswag keeps you signed in. **Discard changes and log out** clears the reviewed local changes.
+Pending playlist edits survive restart and catalog refresh. After an interrupted write, muswag checks the server before retrying. Independent changes to the name and description merge automatically. Conflicting changes to the same field or an unconfirmed description stay available for review. A dot appears on **Settings** when a playlist or favorite edit has been waiting to sync for a minute. You can review pending changes and listens at any time in **Settings → Server & sync**. **Save as copy** keeps a separate playlist and **Use server** discards your pending edit. **Sync and log out** waits for playlists, favorites and listens. If changes remain unresolved, muswag keeps you signed in. **Discard changes and log out** clears the reviewed local changes.
 
 ### Search
 
@@ -146,7 +152,7 @@ Search combines titles, artists, albums and years. Exact titles come first. A ma
 
 Search ignores case, accents and punctuation such as the slash in `AC/DC`. It allows one typo in words of four or more characters and leaves numbers such as release years unchanged. Russian transliteration and keyboard layout correction work per word, so both `kino live` and `rbyj live` can find live recordings by Кино. Initials such as `RHCP` also find Red Hot Chili Peppers alongside titles containing the abbreviation.
 
-The search thread reopens a local Tantivy index until the catalog changes. A short-lived helper builds a missing index and releases its memory when it exits. If the helper is unavailable, the search thread builds the index itself. A small in-memory index keeps playlist names current without rebuilding the catalog. Tantivy ranks both indexes together before applying the 20-result limit.
+The search thread reopens a local Tantivy index until the indexed fields or catalog membership change. A cover-only update reuses the index. A short-lived helper builds a missing index and releases its memory when it exits. If the helper is unavailable, the search thread builds the index itself. A small in-memory index keeps playlist names current without rebuilding the catalog. Tantivy ranks both indexes together before applying the 20-result limit.
 
 ## Verification and preview limits
 

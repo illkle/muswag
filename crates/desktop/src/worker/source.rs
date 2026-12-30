@@ -22,9 +22,8 @@ impl State {
 
     fn shuffled_ids(&mut self, window: &SourceWindow, seed: u64) -> Result<&[(usize, String)]> {
         if self.shuffled_source.is_none() {
-            let mut ids: Vec<_> = self
-                .db
-                .queued_source(window.snapshot, 0..u32::MAX as usize)?
+            let mut ids: Vec<_> = window
+                .read(&self.db, 0..u32::MAX as usize)?
                 .into_iter()
                 .enumerate()
                 .collect();
@@ -84,7 +83,7 @@ impl State {
                 let ids = match &view {
                     View::Album { id, .. } => self.db.album_song_ids(id)?,
                     View::Artist { id, .. } | View::Discography { id, .. } => {
-                        self.db.artist(id)?.into_iter().map(|r| r.id).collect()
+                        self.db.artist_song_ids(id)?
                     }
                     _ => bail!("No playback source for this view"),
                 };
@@ -107,37 +106,66 @@ impl State {
                 return Ok(());
             }
         };
-        let snapshot =
-            if let Some((Media::Song, order)) = view.favorite_order(self.prefs.album_order) {
-                // Freeze precisely the order shown by the filter. Existing saved
-                // queues keep their source kind and their original snapshot.
+        // A catalog publish can hold SQLite's single writer for seconds.
+        // Read the selected order from the last committed version and play
+        // immediately. Only the durable checkpoint needs to wait.
+        let (snapshot, staged) = match &source {
+            SourceRef::Favorites => {
+                let (_, order) = view
+                    .favorite_order(self.prefs.album_order)
+                    .context("Missing favorite order")?;
                 let index = self.personal.filtered(&self.db, order)?;
-                self.db.snapshot_ids(index.ids())?
-            } else {
-                self.snapshot(&source)?
-            };
+                if self.deferred.is_some() {
+                    (0, Some(Arc::from(index.ids())))
+                } else {
+                    (self.db.snapshot_ids(index.ids())?, None)
+                }
+            }
+            SourceRef::Songs(order) if self.deferred.is_some() => {
+                let ids = self
+                    .db
+                    .song_ids(*order, std::iter::once(0..u32::MAX).collect())?;
+                (0, Some(ids.into()))
+            }
+            SourceRef::Playlist(id) if self.deferred.is_some() => {
+                let ids = self.playlist_ids(id, std::iter::once(0..u32::MAX).collect())?;
+                (0, Some(ids.into()))
+            }
+            _ => (self.snapshot(&source)?, None),
+        };
+        let mut window = SourceWindow {
+            source,
+            snapshot,
+            staged,
+            start: 0,
+            end: 0,
+            last: None,
+            next: None,
+            has_more: false,
+            seed: shuffle.then(rand::random),
+            first: None,
+            ordered_from: None,
+        };
         let index = if let (Some(id), Some(i)) = (expected, index) {
-            if self
-                .db
-                .queued_source(snapshot, i..i + 1)?
+            if window
+                .read(&self.db, i..i + 1)?
                 .first()
                 .is_some_and(|s| s == id)
             {
                 Some(i)
             } else {
                 Some(
-                    self.db
-                        .queued_offset(snapshot, id, i)?
+                    window
+                        .offset(&self.db, id, i)?
                         .context("This track is no longer available")?,
                 )
             }
         } else {
             index
         };
-        let first = if shuffle && let Some(i) = index {
-            let id = self
-                .db
-                .queued_source(snapshot, i..i + 1)?
+        window.first = if shuffle && let Some(i) = index {
+            let id = window
+                .read(&self.db, i..i + 1)?
                 .pop()
                 .context("No songs in this view")?;
             Some((id, i))
@@ -148,18 +176,6 @@ impl State {
             0
         } else {
             index.unwrap_or_default()
-        };
-        let mut window = SourceWindow {
-            source,
-            snapshot,
-            start: 0,
-            end: 0,
-            last: None,
-            next: None,
-            has_more: false,
-            seed: shuffle.then(rand::random),
-            first,
-            ordered_from: None,
         };
         self.shuffled_source = None;
         let ids = self.window_ids(&mut window, at)?;
@@ -188,7 +204,7 @@ impl State {
         index: usize,
         id: &str,
     ) -> Result<Option<usize>> {
-        self.db.queued_offset(window.snapshot, id, index)
+        window.offset(&self.db, id, index)
     }
     fn read_range(&mut self, w: &SourceWindow, range: Range<usize>) -> Result<Vec<String>> {
         if let Some(seed) = w.seed {
@@ -200,7 +216,7 @@ impl State {
                 .map(|(_, id)| id.clone())
                 .collect())
         } else {
-            self.db.queued_source(w.snapshot, range)
+            w.read(&self.db, range)
         }
     }
 
@@ -280,6 +296,7 @@ impl State {
             }
         }
         w.snapshot = self.snapshot(&w.source)?;
+        w.staged = None;
         if w.seed.is_none() {
             if let Some(id) = &w.last
                 && let Some(i) = self.anchor_index(&w, w.end.saturating_sub(1), id)?
@@ -299,7 +316,7 @@ impl State {
         let Some(mut w) = self.queue.window.clone() else {
             return Ok(());
         };
-        if w.snapshot == 0 {
+        if w.snapshot == 0 && w.staged.is_none() {
             if let SourceRef::Playlist(id) = &w.source
                 && !self.playlists.iter().any(|p| &p.id == id)
             {
@@ -1044,6 +1061,103 @@ mod tests {
         )?;
         Ok(s)
     }
+    #[test]
+    fn staged_playback_keeps_the_selected_order_through_publish_and_restart() -> Result<()> {
+        for view in [
+            View::songs(),
+            View::Playlist {
+                id: "p".into(),
+                name: "mix".into(),
+            },
+            View::Songs(SongList::Favorites(SongOrder::default())),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let mut s = playlist_state(dir.path(), 135)?;
+            s.persist()?;
+            if view.favorites() {
+                for id in ["021", "022", "023", "024"] {
+                    s.db.want_star(Media::Song, id, true)?;
+                }
+            }
+            if matches!(view, View::Playlist { .. }) {
+                let mut p = s.playlists[0].clone();
+                p.songs.insert(0, "missing".into());
+                p.songs[82] = "022".into();
+                s.db.replace_playlists(&[p])?;
+                s.playlists()?;
+            }
+            s.deferred = Some(Deferred::default());
+            let index = if view.favorites() {
+                1
+            } else if matches!(view, View::Playlist { .. }) {
+                83
+            } else {
+                22
+            };
+            s.start_source(
+                view.clone(),
+                PlayFrom::Row {
+                    index,
+                    id: "022".into(),
+                },
+            )?;
+            s.refresh_source(false)?;
+            let window = s.queue.window.as_ref().unwrap();
+            let ids = window.staged.clone().unwrap();
+            if matches!(view, View::Playlist { .. }) {
+                assert_eq!(s.queue.source_gap(), 82);
+                assert_eq!(s.playing_playlist_row()?, Some(("p".into(), 82)));
+            }
+            s.shuffle_source(true)?;
+            s.shuffle_source(false)?;
+            s.extend_queue()?;
+            s.queue.insert(vec!["extra".into()], QueueGap::Enqueue);
+            s.persist()?;
+            assert_eq!(s.db.load_queue()?.current.unwrap().id, "000");
+            let upcoming = s.queue.upcoming().to_vec();
+            // Replace the visible catalog before the writer becomes available.
+            s.db.sync_connection()?.replace(&Snapshot::default())?;
+            s.deferred = None;
+            s.persist()?;
+            assert!(s.queue.window.as_ref().unwrap().staged.is_none());
+            drop(s);
+            let db = Library::open(dir.path(), None)?;
+            let queue = db.load_queue()?;
+            assert_eq!(queue.current.as_ref().unwrap().id, "022");
+            assert_eq!(queue.upcoming(), upcoming);
+            let window = queue.window.unwrap();
+            assert_ne!(window.snapshot, 0);
+            assert_eq!(db.queued_source(window.snapshot, 0..1000)?, ids.as_ref());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn metadata_only_edit_preserves_playlist_layout_and_shuffled_source() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let mut s = playlist_state(d.path(), 125)?;
+        s.shuffle_source(true)?;
+        s.persist()?;
+        let snapshot = s.queue.window.as_ref().unwrap().snapshot;
+        let upcoming = s.queue.upcoming().to_vec();
+        let layout = s.playlist_layout("p")?.unwrap().1.positions.as_ptr();
+        let mut p = s.playlists[0].clone();
+        p.name = "New title".into();
+        p.comment = "New description".into();
+        s.db.replace_playlists(&[p.clone()])?;
+        s.playlists()?;
+        assert_eq!(s.layouts["p"].positions.as_ptr(), layout);
+        assert_eq!(s.queue.upcoming(), upcoming);
+        let saved = s.db.load_queue()?;
+        assert_eq!(saved.source_name, p.name);
+        assert_eq!(saved.window.unwrap().snapshot, snapshot);
+        p.songs.swap(3, 10);
+        s.db.replace_playlists(&[p])?;
+        s.playlists()?;
+        assert_ne!(s.queue.window.as_ref().unwrap().snapshot, snapshot);
+        Ok(())
+    }
+
     #[test]
     fn removed_page_boundary_keeps_the_first_unseen_song() -> Result<()> {
         let d = tempfile::tempdir()?;

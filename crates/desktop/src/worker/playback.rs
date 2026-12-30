@@ -339,7 +339,7 @@ impl State {
                     }
                 }
                 self.emit_position();
-                if self.last_save.elapsed() > Duration::from_secs(3) {
+                if self.last_save.elapsed() > Duration::from_secs(3) && !self.defer_checkpoint() {
                     self.db.save_progress(pos, &self.personal.clock)?;
                     self.last_save = Instant::now();
                 }
@@ -442,7 +442,9 @@ impl State {
     fn set_position(&mut self, seconds: f64) -> Result<()> {
         self.position = seconds;
         self.emit_position();
-        self.db.save_progress(seconds, &self.personal.clock)?;
+        if !self.defer_checkpoint() {
+            self.db.save_progress(seconds, &self.personal.clock)?;
+        }
         self.last_save = Instant::now();
         Ok(())
     }
@@ -581,7 +583,7 @@ impl State {
                     self.volume = percent;
                     self.muted = muted;
                 }
-                if save {
+                if save && !self.defer_checkpoint() {
                     self.db.save("volume", &(percent, muted))?;
                 }
                 return Ok(());

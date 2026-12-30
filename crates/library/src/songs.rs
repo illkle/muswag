@@ -112,6 +112,7 @@ pub enum FromSong<'a> {
 
 #[derive(Debug)]
 pub struct SongPage {
+    pub revision: i64,
     pub songs: Vec<Record>,
     pub total: Option<u32>,
 }
@@ -160,35 +161,75 @@ impl Library {
         let total = count
             .then(|| tx.query_row("SELECT count(*) FROM songs", [], |row| row.get(0)))
             .transpose()?;
+        // The cursor and its revision must come from the same WAL snapshot.
+        let revision = tx.query_row(
+            "SELECT coalesce((SELECT CAST(value AS INTEGER) FROM state WHERE key='catalog_revision'),0)",
+            [], |r| r.get(0),
+        )?;
         tx.commit()?;
-        Ok(Some(SongPage { songs, total }))
+        Ok(Some(SongPage {
+            songs,
+            total,
+            revision,
+        }))
     }
 
     /// Resolve a virtual selection in library order, including rows the UI never loaded.
-    pub fn song_ids(
+    pub fn song_ids(&mut self, order: SongOrder, ranges: Vec<Range<u32>>) -> Result<Vec<String>> {
+        self.selected_ids(
+            &format!(
+                "SELECT id FROM songs ORDER BY {} LIMIT ? OFFSET ?",
+                order.order_by(false)
+            ),
+            ranges,
+        )
+    }
+
+    pub fn album_ids(
         &mut self,
-        order: SongOrder,
-        mut ranges: Vec<Range<u32>>,
+        order: crate::AlbumOrder,
+        ranges: Vec<Range<u32>>,
     ) -> Result<Vec<String>> {
+        self.selected_ids(
+            &format!(
+                "SELECT id FROM albums ORDER BY {},id LIMIT ? OFFSET ?",
+                order.sort()
+            ),
+            ranges,
+        )
+    }
+
+    fn selected_ids(&mut self, sql: &str, mut ranges: Vec<Range<u32>>) -> Result<Vec<String>> {
+        ranges.retain(|r| !r.is_empty());
         ranges.sort_unstable_by_key(|r| r.start);
         let tx = self.db.transaction()?;
         let mut ids = Vec::new();
-        let mut statement = tx.prepare_cached(&format!(
-            "SELECT id FROM songs ORDER BY {} LIMIT ? OFFSET ?",
-            order.order_by(false)
-        ))?;
-        let mut covered = 0;
-        for range in ranges {
-            let start = range.start.max(covered);
-            if start >= range.end {
-                continue;
+        let mut statement = tx.prepare_cached(sql)?;
+        // A new OFFSET walks the index from the beginning. Stream across
+        // small gaps instead, allocating strings only for selected rows.
+        let mut remaining = ranges.as_slice();
+        while let Some(first) = remaining.first() {
+            let mut end = first.end;
+            let mut n = 1;
+            for next in &remaining[1..] {
+                if next.start.saturating_sub(end) > 128 {
+                    break;
+                }
+                end = end.max(next.end);
+                n += 1;
             }
-            for id in
-                statement.query_map(params![range.end - start, start], |r| r.get::<_, String>(0))?
-            {
-                ids.push(id?);
+            let mut rows = statement.query(params![end - first.start, first.start])?;
+            let mut selected = &remaining[..n];
+            for index in first.start..end {
+                let Some(row) = rows.next()? else { break };
+                while selected[0].end <= index {
+                    selected = &selected[1..];
+                }
+                if selected[0].start <= index {
+                    ids.push(row.get(0)?);
+                }
             }
-            covered = range.end;
+            remaining = &remaining[n..];
         }
         drop(statement);
         tx.commit()?;

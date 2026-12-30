@@ -25,10 +25,34 @@ pub struct Selection {
     anchor: Option<usize>,
 }
 impl Selection {
+    fn contiguous(&self) -> Option<(usize, usize)> {
+        let first = *self.rows.first()?;
+        let last = *self.rows.last()?;
+        (last - first == self.rows.len() - 1).then_some((first, last))
+    }
+
     pub fn select(&mut self, i: usize, shift: bool, toggle: bool) {
         if shift {
             let a = *self.anchor.get_or_insert(i);
-            self.rows = (a.min(i)..=a.max(i)).collect();
+            let (start, end) = (a.min(i), a.max(i));
+            // Shift + arrows and page keys usually change only one edge.
+            // Rebuild for a long jump or after toggling disjoint rows.
+            if let Some((first, last)) = self.contiguous()
+                && (first..=last).contains(&a)
+                && first.abs_diff(start) <= PAGE
+                && last.abs_diff(end) <= PAGE
+            {
+                for _ in first..start {
+                    self.rows.pop_first();
+                }
+                for _ in end..last {
+                    self.rows.pop_last();
+                }
+                self.rows.extend(start..first);
+                self.rows.extend((last..end).map(|i| i + 1));
+            } else {
+                self.rows = (start..=end).collect();
+            }
         } else {
             self.anchor = Some(i);
             if !toggle {
@@ -41,6 +65,9 @@ impl Selection {
         self.cursor = Some(i);
     }
     pub(super) fn ranges(&self) -> Vec<Range<u32>> {
+        if let Some((first, last)) = self.contiguous() {
+            return std::iter::once(first as u32..(last + 1) as u32).collect();
+        }
         let mut spans = Vec::new();
         let mut it = self.rows.iter().copied().peekable();
         while let Some(start) = it.next() {
@@ -135,4 +162,28 @@ impl<I> Model<I> {
         }
         SelectedRows::Items(kind, ids)
     }
+}
+
+#[test]
+fn extending_a_selection_matches_a_fresh_range_after_toggles_and_direction_changes() {
+    let mut selected = Selection::default();
+    selected.select(500, false, false);
+    for i in [
+        502, 595, 501, 500, 499, 504, 500, 0, 1, 0, 20_000, 19_999, 20_000,
+    ] {
+        selected.select(i, true, false);
+        assert_eq!(selected.cursor, Some(i));
+        assert!(selected.rows.iter().copied().eq(500.min(i)..=500.max(i)));
+        let range = 500.min(i) as u32..(500.max(i) + 1) as u32;
+        assert!(selected.ranges().into_iter().eq(std::iter::once(range)));
+    }
+    selected.select(502, false, true);
+    assert_eq!(selected.ranges(), [500..502, 503..20_001]);
+    selected.select(505, true, false);
+    assert_eq!(selected.rows, [502, 503, 504, 505].into());
+    // A toggle can remove the anchor from an otherwise contiguous selection.
+    selected.select(502, false, true);
+    selected.cursor = Some(507);
+    selected.select(501, true, false);
+    assert_eq!(selected.rows, [501, 502].into());
 }

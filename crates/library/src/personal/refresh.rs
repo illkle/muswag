@@ -282,6 +282,11 @@ impl Library {
         if full {
             stage_favorites(&mut self.db, &data)?;
         }
+        let publication = full.then(|| self.publication.lock().unwrap_or_else(|e| e.into_inner()));
+        ensure!(
+            !publication.as_ref().is_some_and(|p| p.closed),
+            "Library session closed"
+        );
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -334,8 +339,12 @@ impl Library {
             "INSERT OR REPLACE INTO refresh_times VALUES(?,?)",
             params![r.key(), received_at],
         )?;
+        let search_changed = result.catalog_changed
+            && matches!(r, Resource::Album(_))
+            && retired != crate::search::cache_path(&tx)?;
         tx.commit()?;
-        if result.catalog_changed && matches!(r, Resource::Album(_)) {
+        drop(publication);
+        if search_changed {
             self.search_keys = Default::default();
             crate::search::retire(retired);
         }

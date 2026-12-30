@@ -63,17 +63,22 @@ impl Profile {
         Ok(())
     }
 
-    fn launch(&self) -> Result<(Runtime<Music>, async_channel::Receiver<Event>)> {
+    fn opening(&self) -> (Runtime<Music>, async_channel::Receiver<Event>) {
         let (model, events) = Model::scene_profile(self.dir.path());
         // Mount the profile from the first frame so virtual rows never inherit
         // the disconnected fixture's cached layout and paint state.
         let app = desktop_app().recover_panics(false);
         let handle = app.handle();
-        let mut rt = app
+        let rt = app
             .init(move || Music::from_model(model, handle))
             .on_visibility(Music::visibility)
             .on_key_capture(Music::key)
             .headless_runtime((WIDTH, 1200.), Env::default());
+        (rt, events)
+    }
+
+    fn launch(&self) -> Result<(Runtime<Music>, async_channel::Receiver<Event>)> {
+        let (mut rt, events) = self.opening();
         wait(&mut rt, &events, |m| m.online && !m.loading)?;
         Ok((rt, events))
     }
@@ -922,5 +927,38 @@ fn repeated_backspace_in_the_queue_never_edits_the_playlist() -> Result<()> {
     assert!(db.load_queue()?.upcoming().is_empty());
     assert!(db.pending()?.is_empty());
     assert_eq!(db.playlists()?[0].songs, ids);
+    Ok(())
+}
+
+#[test]
+fn retry_library_after_another_instance_exits_and_a_saved_value_is_repaired() -> Result<()> {
+    let (profile, db) = Profile::new()?;
+    let lock = Library::lock_session(profile.dir.path())?;
+    db.save("listen_clock", &"invalid clock")?;
+    let (mut rt, events) = profile.opening();
+    wait(&mut rt, &events, |m| !m.error.is_empty())?;
+    assert!(!rt.state.m.online);
+    assert!(rt.state.m.error.contains("already running"));
+    assert!(rt.presented("retry-library").is_some());
+    assert!(!profile.dir.path().join("audio.sqlite").exists());
+    drop(lock);
+    rt.click("retry-library");
+    draw(&mut rt);
+    wait(&mut rt, &events, |m| m.error.contains("listen_clock"))?;
+    assert!(!rt.state.m.online);
+    assert_eq!(db.load::<String>("listen_clock")?, "invalid clock");
+    assert!(profile.server.try_recv()?.is_none());
+    db.save(
+        "listen_clock",
+        &serde_json::json!({"key":null,"started":0,"heard":0.0,"duration":0.0,"sent":false}),
+    )?;
+    rt.click("retry-library");
+    draw(&mut rt);
+    wait(&mut rt, &events, |m| m.online && !m.loading)?;
+    assert!(rt.state.m.error.is_empty());
+    assert!(rt.presented("retry-library").is_none());
+    assert!(Library::lock_session(profile.dir.path()).is_err());
+    drop(rt);
+    let _next = Library::lock_session(profile.dir.path())?;
     Ok(())
 }

@@ -3,7 +3,7 @@
 //! later operations and the latest local view can still be saved during a write.
 use crate::{Change, Client, Library, Playlist};
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::SystemTime;
@@ -131,7 +131,19 @@ impl Client {
         let mut matches = vec![];
         if let Some(base) = &outbox.change.base {
             if ids.contains(&base.id) {
-                matches.push(self.playlist(&base.id)?);
+                let mut remote = self.playlist(&base.id)?;
+                // A successful write can briefly read back the old metadata.
+                // Retry only the read, never the mutation.
+                if let Some(attempt) = &outbox.attempt
+                    && attempt.confirmed
+                    && let Some(expected) = &attempt.expected
+                    && ((expected.comment != base.comment && remote.comment == base.comment)
+                        || (expected.name != base.name && remote.name == base.name))
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    remote = self.playlist(&base.id)?;
+                }
+                matches.push(remote);
             }
         } else if let Some(a) = &outbox.attempt {
             let wanted = a.expected.as_ref().context("Missing creation details")?;
@@ -264,7 +276,6 @@ impl Outbox {
             );
             ensure!(
                 patch_create
-                    || attempt.confirmed
                     || expected.comment == remote.comment
                     || base.is_some_and(|b| b.comment == expected.comment),
                 "Review the playlist description on the server"
@@ -274,6 +285,21 @@ impl Outbox {
             base.context("Unexpected playlist during creation")?
         };
         let local = if let Some(local) = &self.change.local {
+            // Merge different fields independently. A later offline edit must not
+            // silently overwrite another client's edit to the same field.
+            ensure!(
+                previous.name == local.name
+                    || previous.name == remote.name
+                    || local.name == remote.name,
+                "The playlist was renamed on both devices. Review your edits"
+            );
+            ensure!(
+                patch_create
+                    || previous.comment == local.comment
+                    || previous.comment == remote.comment
+                    || local.comment == remote.comment,
+                "The playlist description changed on both devices. Review your edits"
+            );
             let mut merged = remote.clone();
             if previous.name != local.name {
                 merged.name.clone_from(&local.name);
@@ -339,15 +365,61 @@ impl Outbox {
     }
 }
 
+/// Scheduling only needs the ID, age and any persistent failure. Skipping
+/// the playlist bodies also skips their potentially large operation journals.
+pub struct EditStatus {
+    pub id: String,
+    pub queued_at: SystemTime,
+    pub issue: Option<String>,
+}
+
 impl Library {
-    pub fn outbox(&self, id: &str) -> Result<Option<Outbox>> {
-        let json = self
+    pub fn edit_statuses(&self) -> Result<Vec<EditStatus>> {
+        #[derive(Deserialize)]
+        struct Status {
+            #[serde(default = "SystemTime::now")]
+            queued_at: SystemTime,
+            issue: Option<String>,
+        }
+        let mut stmt = self
             .db
-            .query_row("SELECT data FROM edits WHERE id=?", [id], |r| {
-                r.get::<_, String>(0)
-            })
-            .optional()?;
-        Ok(json.map(|v| serde_json::from_str(&v)).transpose()?)
+            .prepare_cached("SELECT id,data FROM edits ORDER BY rowid")?;
+        let mut rows = stmt.query([])?;
+        let mut statuses = Vec::new();
+        while let Some(row) = rows.next()? {
+            let status: Status = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+            statuses.push(EditStatus {
+                id: row.get(0)?,
+                queued_at: status.queued_at,
+                issue: status.issue,
+            });
+        }
+        Ok(statuses)
+    }
+
+    pub fn outbox(&self, id: &str) -> Result<Option<Outbox>> {
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT data FROM edits WHERE id=?")?;
+        let mut rows = stmt.query([id])?;
+        rows.next()?
+            .map(|row| Ok(serde_json::from_str(row.get_ref(0)?.as_str()?)?))
+            .transpose()
+    }
+
+    pub fn contested_creation(&self, edit: &Outbox, candidate: &Playlist) -> Result<bool> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT data FROM edits WHERE id<>? AND json_type(data,'$.base')='null'
+             AND json_type(data,'$.attempt')='object'",
+        )?;
+        let mut rows = stmt.query([edit.change.id()])?;
+        while let Some(row) = rows.next()? {
+            let other = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+            if edit.conflicts_with_creation(&other, candidate) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Since one worker owns this connection, a single replacement durably
@@ -514,6 +586,99 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_description_requires_readback_even_after_restart() -> Result<()> {
+        let base = playlist("ab");
+        let mut local = base.clone();
+        local.comment = "my description".into();
+        let mut draft = Outbox::new(edit(Some(base.clone()), Some(local.clone())));
+        assert!(matches!(
+            draft.plan(listing(std::slice::from_ref(&base)))?,
+            Plan::Write(_)
+        ));
+        draft.confirmed(None)?;
+        let mut resumed: Outbox = serde_json::from_str(&serde_json::to_string(&draft)?)?;
+        assert!(resumed.plan(listing(&[base])).is_err());
+        assert_eq!(resumed.change.local.as_ref(), Some(&local));
+        assert!(matches!(
+            resumed.plan(listing(&[local]))?,
+            Plan::Complete(Some(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn delayed_description_is_verified_with_one_more_read() -> Result<()> {
+        use serde_json::json;
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let client = Client::new(Credentials::new(
+            &format!("http://{}", server.server_addr()),
+            "fixture",
+            "fixture",
+        )?)?;
+        let base = playlist("");
+        let mut local = base.clone();
+        local.comment = "note".into();
+        let mut draft = Outbox::new(edit(Some(base.clone()), Some(local)));
+        draft.plan(listing(&[base]))?;
+        draft.confirmed(None)?;
+        let task = std::thread::spawn(move || -> Result<()> {
+            for (method, mut body) in [
+                (
+                    "getPlaylists",
+                    json!({"playlists":{"playlist":[{"id":"p"}]}}),
+                ),
+                (
+                    "getPlaylist",
+                    json!({"playlist":{"id":"p","name":"Mix","songCount":0}}),
+                ),
+                (
+                    "getPlaylist",
+                    json!({"playlist":{"id":"p","name":"Mix","songCount":0,"comment":"note"}}),
+                ),
+            ] {
+                let request = server
+                    .recv_timeout(std::time::Duration::from_secs(3))?
+                    .context("missing read")?;
+                assert!(request.url().starts_with(&format!("/rest/{method}.")));
+                body["status"] = json!("ok");
+                request.respond(tiny_http::Response::from_string(
+                    json!({"subsonic-response":body}).to_string(),
+                ))?;
+            }
+            Ok(())
+        });
+        let remote = client.inspect_playlist(&draft)?;
+        task.join().unwrap()?;
+        assert!(matches!(draft.plan(remote)?,Plan::Complete(Some(p)) if p.comment=="note"));
+        Ok(())
+    }
+
+    #[test]
+    fn differing_edits_to_the_same_field_require_review_but_identical_ones_converge() -> Result<()>
+    {
+        for name in [true, false] {
+            let base = playlist("ab");
+            let mut local = base.clone();
+            let mut remote = base.clone();
+            if name {
+                local.name = "Mine".into();
+                remote.name = "Theirs".into();
+            } else {
+                local.comment = "Mine".into();
+                remote.comment = "Theirs".into();
+            }
+            let mut draft = Outbox::new(edit(Some(base), Some(local.clone())));
+            assert!(draft.plan(listing(&[remote])).is_err());
+            assert!(draft.attempt.is_none());
+            assert!(matches!(
+                draft.plan(listing(&[local]))?,
+                Plan::Complete(Some(_))
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn merges_local_details_with_remote_rename_and_added_songs() -> Result<()> {
         let mut local = playlist("aba");
         local.comment = "note".into();
@@ -606,6 +771,12 @@ mod tests {
         let mut created = playlist("aa");
         created.id = "new".into();
         assert!(draft.conflicts_with_creation(&other, &created));
+        let dir = tempfile::tempdir()?;
+        let db = Library::open(dir.path(), None)?;
+        db.save_outbox(draft.change.id(), &draft)?;
+        assert!(!db.contested_creation(&draft, &created)?);
+        db.save_outbox(other.change.id(), &other)?;
+        assert!(db.contested_creation(&draft, &created)?);
         assert!(
             draft
                 .plan(listing(&[created.clone(), created.clone()]))

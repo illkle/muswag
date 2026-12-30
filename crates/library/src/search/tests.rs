@@ -723,3 +723,42 @@ fn query_limits_use_normalized_words_and_bytes() {
         Some(SearchLimit::Bytes(512))
     );
 }
+
+#[test]
+fn upgrade_preserves_index_for_cover_changes_but_reindexes_year_and_parent() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Library::open(dir.path(), None)?;
+    let mut data = Snapshot {
+        songs: vec![track("s", "Orbit", "Moon")],
+        albums: vec![track("a", "Collection", "Moon")],
+        ..Default::default()
+    };
+    db.replace(&data)?;
+    db.prepare_search();
+    let path = cache_path(&db.db)?.unwrap();
+    db.save("server_scan", &"previous")?;
+    db.db.execute_batch(
+        "PRAGMA user_version=9;
+        DROP TRIGGER search_songs_update;
+        CREATE TRIGGER search_songs_update AFTER UPDATE ON songs BEGIN
+        UPDATE state SET value=random() WHERE key='search_generation'; END;",
+    )?;
+    drop(db);
+    let mut db = Library::open(dir.path(), None)?;
+    assert!(db.load::<Option<String>>("server_scan")?.is_none());
+    data.songs[0].cover = "other".into();
+    data.albums[0].duration = 75.;
+    db.sync_connection()?.replace(&data)?;
+    assert_eq!(cache_path(&db.db)?.as_ref(), Some(&path));
+    assert!(path.join("meta.json").exists());
+    assert_eq!(db.search("Orbit")?[0].record.cover, "other");
+    data.songs[0].release = "2022".into();
+    db.replace(&data)?;
+    assert!(!path.exists());
+    assert_eq!(search_ids(&mut db, "2022")?, ["s"]);
+    let before = cache_path(&db.db)?;
+    data.songs[0].album_id = "a".into();
+    db.replace(&data)?;
+    assert_ne!(before, cache_path(&db.db)?);
+    Ok(())
+}

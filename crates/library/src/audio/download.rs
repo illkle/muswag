@@ -127,18 +127,29 @@ pub(super) fn verified_range(
 
 impl Track {
     pub(super) fn get(&self, request: Option<&str>, validator: Option<&str>) -> Result<Response> {
+        self.request(request, validator, false)
+    }
+
+    fn request(
+        &self,
+        request: Option<&str>,
+        validator: Option<&str>,
+        refreshing: bool,
+    ) -> Result<Response> {
         let mut get = self
             .manager
             .http
             .get(&self.upstream)
             .header("Accept-Encoding", "identity");
-        if request.is_some_and(|value| !value.starts_with("bytes=0-")) {
+        if refreshing || request.is_some_and(|value| !value.starts_with("bytes=0-")) {
             // A server that only permits one active stream may not answer
             // while our first socket is open. Fall back to it promptly.
-            let wait = Some(Duration::from_secs(5));
+            let wait = Some(Duration::from_secs(if refreshing { 2 } else { 5 }));
             get = get
                 .config()
+                .timeout_resolve(wait)
                 .timeout_connect(wait)
+                .timeout_send_request(wait)
                 .timeout_recv_response(wait)
                 .timeout_per_read(wait)
                 .build();
@@ -219,15 +230,23 @@ impl Track {
         }
     }
 
-    pub(super) fn cancel(&self) {
+    pub(super) fn cancel(&self, invalidate: bool) {
         let mut state = self.state.lock().unwrap();
         if matches!(*state, State::Cancelled) {
             return;
         }
-        if matches!(*state, State::Local(_)) && !self.complete.load(Relaxed) {
+        if matches!(*state, State::Opening | State::Local(_)) && !self.complete.load(Relaxed) {
             self.release();
         }
         *state = State::Cancelled;
+        // Only the active owner can invalidate its file. A late playback
+        // error after logout must not discard a newer copy under the same key.
+        if invalidate
+            && self.stored.load(Relaxed)
+            && let Some(store) = self.manager.store()
+        {
+            let _ = store.invalidate(&self.key);
+        }
         self.progress.0.lock().unwrap().finished = true;
         self.changed.notify_all();
         drop(state);
@@ -235,39 +254,58 @@ impl Track {
     }
 
     fn download(&self, demand: bool) -> Result<()> {
-        {
+        let (version, cached) = {
             let mut state = self.state.lock().unwrap();
             if !matches!(*state, State::Opening) {
                 return Ok(());
             }
             let store = self.manager.store().context("Missing audio store")?;
-            if let Ok(Some(file)) = store.lookup(&self.key) {
-                let length = file.metadata()?.len();
-                *state = State::Local(Local {
-                    file,
-                    length: Some(length),
-                    spans: std::iter::once(0..length).collect(),
-                    mime: None,
-                    seekable: false,
-                    validator: None,
-                    seek: None,
-                    range_worker: false,
-                    wake_reader: None,
-                });
-                drop(store);
-                self.done();
-                drop(state);
-                self.manager.advance();
-                return Ok(());
-            }
-            if !store.enabled() {
+            let version = store.version(&self.id);
+            let cached = store.lookup(&self.key, version).ok().flatten();
+            if cached.is_none() && !store.enabled() {
                 self.progress.0.lock().unwrap().finished = true;
                 *state = State::Stream(None);
                 self.changed.notify_all();
                 return Ok(());
             }
+            (version, cached)
+        };
+        let Some(cached) = cached else {
+            return self.transfer(demand, version, false);
+        };
+        if cached.stale {
+            let result = self.transfer(demand, version, true);
+            // Once readers have seen the new headers, never mix recordings
+            // on this route. The previous file is still safe on disk.
+            if result.is_ok() || !matches!(*self.state.lock().unwrap(), State::Opening) {
+                return result;
+            }
+            self.release();
         }
-        let response = self.get(Some("bytes=0-"), None)?;
+        let mut state = self.state.lock().unwrap();
+        if !matches!(*state, State::Opening) {
+            return Ok(());
+        }
+        self.stored.store(!cached.stale, Relaxed);
+        *state = State::Local(Local {
+            file: cached.file,
+            length: Some(cached.bytes),
+            spans: std::iter::once(0..cached.bytes).collect(),
+            mime: None,
+            seekable: false,
+            validator: None,
+            seek: None,
+            range_worker: false,
+            wake_reader: None,
+        });
+        self.done();
+        drop(state);
+        self.manager.advance();
+        Ok(())
+    }
+
+    fn transfer(&self, demand: bool, version: store::Version, refreshing: bool) -> Result<()> {
+        let response = self.request(Some("bytes=0-"), None, refreshing)?;
         let partial = response.status().as_u16() == 206;
         let (length, end) = if partial {
             let (span, total) = interval(&response).context("Invalid audio range")?;
@@ -284,7 +322,7 @@ impl Track {
             || length.is_some()
                 && field(&response, "accept-ranges")
                     .is_some_and(|v| v.eq_ignore_ascii_case("bytes"));
-        {
+        let local = {
             let mut state = self.state.lock().unwrap();
             if !matches!(*state, State::Opening) {
                 return Ok(());
@@ -294,6 +332,7 @@ impl Track {
                 &self.key,
                 length,
                 self.priority(),
+                version,
             );
             let Ok(file) = file else {
                 self.progress.0.lock().unwrap().finished = true;
@@ -305,7 +344,7 @@ impl Track {
                 self.changed.notify_all();
                 return Ok(());
             };
-            *state = State::Local(Local {
+            Local {
                 file,
                 length,
                 spans: Vec::new(),
@@ -315,10 +354,33 @@ impl Track {
                 seek: None,
                 range_worker: false,
                 wake_reader: None,
-            });
-            self.changed.notify_all();
+            }
+        };
+        let mut reader = response.into_body().into_reader();
+        // A server can send valid headers and drop the connection immediately.
+        // Keep the offline copy available until new audio actually arrives.
+        let mut first = [0; 8192];
+        let n = if refreshing {
+            let n = reader.read(&mut first)?;
+            ensure!(
+                n > 0 && end.is_none_or(|end| n as u64 <= end),
+                "Invalid audio body"
+            );
+            n
+        } else {
+            0
+        };
+        let mut state = self.state.lock().unwrap();
+        if !matches!(*state, State::Opening) {
+            return Ok(());
         }
-        self.pump(response, end)
+        *state = State::Local(local);
+        self.changed.notify_all();
+        drop(state);
+        if n > 0 {
+            self.write(0, &first[..n])?;
+        }
+        self.pump(reader, end, n as u64)
     }
 
     fn done(&self) {
@@ -335,15 +397,19 @@ impl Track {
     fn finish(&self, length: u64) {
         if let Some(mut store) = self.manager.store() {
             // Keep serving the open handle even if publishing the index fails.
-            let _ = store.finish(self.token, Some(length), self.played.load(Relaxed));
+            let stored = store.finish(self.token, Some(length), self.played.load(Relaxed));
+            self.stored.store(matches!(stored, Ok(true)), Relaxed);
         }
         self.done();
     }
 
     // Fill any remaining gaps after a seek without rereading a downloaded tail.
-    fn pump(&self, response: Response, mut end: Option<u64>) -> Result<()> {
-        let mut reader = response.into_body().into_reader();
-        let mut pos = 0;
+    fn pump(
+        &self,
+        mut reader: ureq::BodyReader<'static>,
+        mut end: Option<u64>,
+        mut pos: u64,
+    ) -> Result<()> {
         let mut resumed = false;
         let mut buf = [0; 64 * 1024];
         loop {
@@ -561,7 +627,17 @@ impl Track {
         }
         local.range_worker = true;
         let t = self.clone();
-        thread::spawn(move || t.seek_worker());
+        if thread::Builder::new()
+            .name("audio-seek".into())
+            .spawn(move || t.seek_worker())
+            .is_err()
+        {
+            // The sequential reader waits while seek is set.
+            local.range_worker = false;
+            local.seek = None;
+            local.seekable = false;
+            self.changed.notify_all();
+        }
     }
 
     pub(super) fn read(

@@ -23,18 +23,14 @@ impl State {
     pub(super) fn schedule_edits(&mut self) -> Result<()> {
         let mut issues = HashMap::new();
         let mut oldest: Option<SystemTime> = None;
-        let pending = self.db.pending()?;
+        let pending = self.db.edit_statuses()?;
         self.writes.queued = !pending.is_empty() || self.writes.logout;
         for edit in pending {
-            let id = edit.id();
-            let Some(outbox) = self.db.outbox(id)? else {
-                continue;
-            };
-            oldest = Some(oldest.map_or(outbox.queued_at, |time| time.min(outbox.queued_at)));
-            if let Some(issue) = outbox.issue {
-                issues.insert(id.into(), issue);
-            } else if let Some(retry) = self.writes.pauses.get(id) {
-                issues.insert(id.into(), retry.message.clone());
+            oldest = Some(oldest.map_or(edit.queued_at, |time| time.min(edit.queued_at)));
+            if let Some(issue) = edit.issue {
+                issues.insert(edit.id, issue);
+            } else if let Some(retry) = self.writes.pauses.get(&edit.id) {
+                issues.insert(edit.id, retry.message.clone());
             }
         }
         self.emit(Event::PlaylistIssues(issues, oldest));
@@ -93,27 +89,34 @@ impl State {
             return Ok(());
         }
         self.writes.queued = false;
-        let pending = self.db.pending()?;
+        let pending = self.db.edit_statuses()?;
         let now = Instant::now();
         let mut next_retry = None;
         for edit in &pending {
-            let id = edit.id().to_owned();
-            if let Some(retry) = self.writes.pauses.get(&id)
+            if edit.issue.is_some() {
+                continue;
+            }
+            let id = &edit.id;
+            if let Some(retry) = self.writes.pauses.get(id)
                 && retry.at > now
             {
                 next_retry = Some(retry.at.min(next_retry.unwrap_or(retry.at)));
                 continue;
             }
-            let outbox = self.db.outbox(&id)?.context("Missing pending edit")?;
-            if outbox.issue.is_some() {
-                continue;
-            }
+            let outbox = self.db.outbox(id)?.context("Missing pending edit")?;
+            let id = id.clone();
             let client = self.client()?;
             let tx = self.tx.clone();
-            self.writes.running = Some(id.clone());
-            thread::spawn(move || {
-                let _ = tx.try_send(Request::Inspected(id, client.inspect_playlist(&outbox)));
-            });
+            let reply_id = id.clone();
+            if let Err(error) = background("playlist-inspect", move || {
+                let _ = tx.try_send(Request::Inspected(
+                    reply_id,
+                    client.inspect_playlist(&outbox),
+                ));
+            }) {
+                return self.failed_write(id, error);
+            }
+            self.writes.running = Some(id);
             return Ok(());
         }
         // Coalesce retries across all pending playlists. A long offline
@@ -121,14 +124,17 @@ impl State {
         if let Some(at) = next_retry
             && self.writes.wakeup.is_none_or(|t| t <= now || t > at)
         {
-            self.writes.wakeup = Some(at);
             let weak = self.tx.downgrade();
-            thread::spawn(move || {
+            if let Err(error) = background("playlist-retry", move || {
                 thread::sleep(at.saturating_duration_since(Instant::now()));
                 if let Some(tx) = weak.upgrade() {
                     let _ = tx.try_send(Request::FlushEdits);
                 }
-            });
+            }) {
+                self.writes.queued = true;
+                return Err(error);
+            }
+            self.writes.wakeup = Some(at);
         }
         if self.writes.logout {
             if self.personal_busy() {
@@ -159,13 +165,7 @@ impl State {
         let contested = if outbox.change.base.is_none()
             && let Some(candidate) = observed
         {
-            let mut claimed = false;
-            for edit in self.db.pending()? {
-                if let Some(other) = self.db.outbox(edit.id())? {
-                    claimed |= outbox.conflicts_with_creation(&other, candidate);
-                }
-            }
-            claimed
+            self.db.contested_creation(&outbox, candidate)?
         } else {
             false
         };
@@ -201,9 +201,23 @@ impl State {
                 self.playlists()
             }
             Ok(Plan::Write(write)) => {
+                // Reserve a worker before marking a creation as attempted.
+                // Dropping the sender on a failed commit cancels the write.
+                let client = self.client()?;
+                let tx = self.tx.clone();
+                let next_id = outbox.change.id().to_owned();
+                let reply_id = next_id.clone();
+                let (start, ready) = std::sync::mpsc::channel::<Change>();
+                if let Err(error) = background("playlist-write", move || {
+                    if let Ok(change) = ready.recv() {
+                        let _ =
+                            tx.try_send(Request::Saved(reply_id, client.write_playlist(&change)));
+                    }
+                }) {
+                    return self.failed_write(id, error);
+                }
                 // Commit the attempt first, including any new server ID obtained
                 // during creation. A crash now will be reconciled by reading.
-                let next_id = outbox.change.id().to_owned();
                 self.db
                     .finish_edit(&id, outbox.change.base.as_ref(), Some(&outbox))?;
                 if id != next_id {
@@ -212,12 +226,10 @@ impl State {
                     self.emit(Event::PlaylistRenamed(id, next_id.clone()));
                 }
                 self.playlists()?;
-                let client = self.client()?;
-                let tx = self.tx.clone();
-                self.writes.running = Some(next_id.clone());
-                thread::spawn(move || {
-                    let _ = tx.try_send(Request::Saved(next_id, client.write_playlist(&write)));
-                });
+                start
+                    .send(write)
+                    .map_err(|_| anyhow::anyhow!("Playlist worker stopped"))?;
+                self.writes.running = Some(next_id);
                 Ok(())
             }
         }

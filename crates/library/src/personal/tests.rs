@@ -46,6 +46,65 @@ fn favorite_dates_sort_effective_stars_by_instant_and_keep_unknown_dates_last() 
 }
 
 #[test]
+fn mixed_favorites_keep_catalog_keys_and_the_order_of_unavailable_items() -> Result<()> {
+    use crate::{AlbumOrder, SongField, SongOrder};
+    let dir = tempfile::tempdir()?;
+    let mut db = Library::open(dir.path(), None)?;
+    db.replace(&Snapshot {
+        songs: vec![Record {
+            id: "local".into(),
+            title: "Alpha".into(),
+            artist: "Zulu".into(),
+            album: "Last".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })?;
+    let stars = snapshot(serde_json::json!({
+        "song":[
+            {"id":"local","title":"Old title","artist":"Alpha","starred":"2026-03-01"},
+            {"id":"remote","title":"Café \"Север\"","artist":"Beta","album":"First","starred":"2026-03-02"}
+        ],
+        "album":[{"id":"release","name":"First","artist":"Beta","starred":"2026-01-01"}]
+    }))?;
+    db.apply_personal(&Resource::Favorites, stars, 1)?;
+    for kind in ["song", "album"] {
+        for (id, date) in [
+            ("a", "2026-01-01"),
+            ("c", "2026-02-01"),
+            ("b", "2026-02-01"),
+        ] {
+            db.db
+                .execute("INSERT INTO favorites VALUES (?1,?2,?3)", [kind, id, date])?;
+        }
+    }
+    let revision = db.filtered_revision()?;
+    for field in [SongField::Title, SongField::Artist, SongField::Album] {
+        for descending in [false, true] {
+            let order = FavoriteOrder::Songs(SongOrder { field, descending });
+            let index = db.favorite_index(order, revision)?;
+            let local_first = (field == SongField::Title) != descending;
+            let expected = if local_first {
+                ["local", "remote"]
+            } else {
+                ["remote", "local"]
+            };
+            assert_eq!(index.ids()[..2], expected);
+            assert_eq!(index.ids()[2..], ["b", "c", "a"]);
+            if field == SongField::Title {
+                assert_eq!(index.position("cafe \"сев"), usize::from(local_first));
+            }
+        }
+    }
+    let date = db.favorite_index(FavoriteOrder::SongsByDate { descending: true }, revision)?;
+    assert_eq!(date.ids(), ["remote", "local", "b", "c", "a"]);
+    assert_eq!(date.position("alpha"), 1);
+    let albums = db.favorite_index(FavoriteOrder::Albums(AlbumOrder::Artist), revision)?;
+    assert_eq!(albums.ids(), ["release", "b", "c", "a"]);
+    Ok(())
+}
+
+#[test]
 fn oldest_favorite_edit_only_counts_outstanding_revisions() -> Result<()> {
     use std::time::{Duration, UNIX_EPOCH};
     let dir = tempfile::tempdir()?;
@@ -237,6 +296,7 @@ fn saved_source_retains_unloaded_tracks_until_the_queue_is_replaced() -> Result<
     queue.window = Some(crate::SourceWindow {
         source: crate::SourceRef::Favorites,
         snapshot: db.snapshot_favorites()?,
+        staged: None,
         start: 0,
         end: 1,
         last: Some("a".into()),

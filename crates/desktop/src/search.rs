@@ -253,12 +253,23 @@ type Query = (String, Arc<[Playlist]>);
 #[derive(Default)]
 pub(super) struct SearchWorker {
     revision: u64,
-    queries: Option<Sender<Query>>,
+    generation: Option<i64>,
+    queries: Option<Sender<(u64, Query)>>,
 }
 impl SearchWorker {
-    pub fn invalidate(&mut self) {
+    fn generation(db: &Library) -> Option<i64> {
+        db.load("search_generation").ok().flatten()
+    }
+
+    pub fn invalidate(&mut self, db: &Library) {
         self.revision += 1;
-        self.queries = None;
+        // Even a display-only change retires in-flight results. Keep the
+        // reader warm if the underlying Tantivy generation is still current.
+        if self.queries.is_some()
+            && (self.generation.is_none() || self.generation != Self::generation(db))
+        {
+            self.queries = None;
+        }
     }
 
     pub fn request(
@@ -267,10 +278,10 @@ impl SearchWorker {
         replies: &Sender<Request>,
         query: Option<Query>,
     ) -> anyhow::Result<()> {
-        if self.queries.is_none() {
+        if self.queries.as_ref().is_none_or(Sender::is_closed) {
             let mut reader = db.search_reader()?;
-            let (send, receive) = async_channel::bounded::<Query>(1);
-            let revision = self.revision;
+            let (send, receive) = async_channel::bounded::<(u64, Query)>(1);
+            self.generation = Self::generation(db);
             let tx = replies.downgrade();
             std::thread::Builder::new()
                 .name("library-search".into())
@@ -288,9 +299,12 @@ impl SearchWorker {
                                 .status();
                         }
                     });
-                    while let Ok((text, playlists)) = receive.recv_blocking() {
+                    while let Ok((revision, (text, playlists))) = receive.recv_blocking() {
+                        if receive.is_closed() {
+                            break;
+                        }
                         let result = reader.search_with_playlists(&text, &playlists);
-                        if !receive.is_empty() {
+                        if receive.is_closed() || !receive.is_empty() {
                             continue;
                         }
                         let Some(tx) = tx.upgrade() else { break };
@@ -303,7 +317,7 @@ impl SearchWorker {
             self.queries
                 .as_ref()
                 .unwrap()
-                .force_send(q)
+                .force_send((self.revision, q))
                 .map_err(|_| anyhow::anyhow!("Search stopped"))?;
         }
         Ok(())
@@ -312,4 +326,43 @@ impl SearchWorker {
     pub fn current(&self, revision: u64) -> bool {
         self.revision == revision
     }
+}
+
+#[test]
+fn display_changes_reuse_search_reader_but_retire_the_previous_query() -> anyhow::Result<()> {
+    use muswag_library::{Record, Snapshot};
+    let dir = tempfile::tempdir()?;
+    let mut db = Library::open(dir.path(), None)?;
+    let mut data = Snapshot {
+        songs: vec![Record {
+            id: "s".into(),
+            title: "Winter".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    db.replace(&data)?;
+    let (send, receive) = async_channel::bounded(1);
+    let mut worker = SearchWorker {
+        revision: 1,
+        generation: db.load("search_generation")?,
+        queries: Some(send),
+    };
+    data.songs[0].cover = "new".into();
+    db.replace(&data)?;
+    worker.invalidate(&db);
+    assert!(!worker.current(1));
+    let (replies, _events) = async_channel::unbounded();
+    for text in ["Win", "Winter"] {
+        worker.request(&db, &replies, Some((text.into(), Arc::default())))?;
+    }
+    let (revision, (text, _)) = receive.try_recv()?;
+    assert!(worker.current(revision));
+    assert_eq!(text, "Winter");
+    data.songs[0].title = "Spring".into();
+    db.replace(&data)?;
+    worker.invalidate(&db);
+    assert!(receive.is_closed());
+    assert!(!worker.current(revision));
+    Ok(())
 }

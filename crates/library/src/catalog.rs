@@ -24,6 +24,9 @@ pub struct Record {
     pub album_id: String,
     pub cover: String,
     pub duration: f64,
+    /// Original file size reported by the server, independent of transcoding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     pub genre: String,
     pub release: String,
     pub added: String,
@@ -138,6 +141,14 @@ impl Record {
             cover: text(v, "coverArt"),
             genre: text(v, "genre"),
             duration: v["duration"].as_f64().unwrap_or_default(),
+            size: (kind == Kind::Song)
+                .then(|| {
+                    v["size"]
+                        .as_u64()
+                        .or_else(|| v["size"].as_str()?.parse().ok())
+                })
+                .flatten()
+                .filter(|&n| n > 0 && n <= i64::MAX as u64),
             track: number("track"),
             disc: number("discNumber"),
             release,
@@ -168,10 +179,13 @@ fn read(db: &Connection, sql: &str, args: impl Params) -> Result<Vec<Record>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 fn values<T: serde::de::DeserializeOwned>(db: &Connection, sql: &str) -> Result<Vec<T>> {
-    db.prepare(sql)?
-        .query_map([], |r| r.get::<_, String>(0))?
-        .map(|v| Ok(serde_json::from_str(&v?)?))
-        .collect()
+    let mut statement = db.prepare_cached(sql)?;
+    let mut rows = statement.query([])?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        result.push(serde_json::from_str(row.get_ref(0)?.as_str()?)?);
+    }
+    Ok(result)
 }
 pub(crate) fn pending(db: &Connection) -> Result<Vec<Change>> {
     values(db, "SELECT data FROM edits ORDER BY rowid")
@@ -213,6 +227,24 @@ const OWN_ALBUMS: &str = "own(id) AS (
     SELECT album FROM album_coowners WHERE artist=?1
 )";
 
+fn artist_sql(fields: &str) -> String {
+    format!(
+        "WITH {OWN_ALBUMS}, matches(id) AS (
+            SELECT s.id FROM own a CROSS JOIN songs s ON s.album=a.id
+            UNION SELECT id FROM songs WHERE artist=?1
+            UNION SELECT song FROM credits WHERE artist=?1
+        )
+        SELECT {fields} FROM matches m CROSS JOIN songs s ON s.id=m.id
+        LEFT JOIN albums a ON a.id=s.album
+        ORDER BY a.id IN own DESC,a.released DESC,s.album,s.disc,s.track,s.id"
+    )
+}
+
+pub struct Discography {
+    pub songs: Vec<Record>,
+    pub releases: Vec<(usize, Record)>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", from = "String")]
 pub enum AlbumOrder {
@@ -243,15 +275,21 @@ impl From<String> for AlbumOrder {
 }
 
 impl AlbumOrder {
-    pub(crate) fn page_sql(self) -> String {
-        let sort = match self {
+    pub(crate) fn sort(self) -> &'static str {
+        match self {
             Self::Year => "released='',released",
             Self::Artist => "sort_artist,released DESC",
             Self::ArtistDesc => "sort_artist DESC,released DESC",
             Self::Added => "added DESC",
             Self::YearDesc => "released DESC",
-        };
-        format!("SELECT id,data FROM albums ORDER BY {sort},id LIMIT ? OFFSET ?")
+        }
+    }
+
+    pub(crate) fn page_sql(self) -> String {
+        format!(
+            "SELECT id,data FROM albums ORDER BY {},id LIMIT ? OFFSET ?",
+            self.sort()
+        )
     }
 
     pub fn reversed(self) -> Self {
@@ -380,23 +418,39 @@ impl Library {
         ))
     }
     pub fn artist(&self, id: &str) -> Result<Vec<Record>> {
-        read(
-            &self.db,
-            &format!(
-                "WITH {OWN_ALBUMS}, matches(id) AS (
-                SELECT s.id FROM own a CROSS JOIN songs s ON s.album=a.id
-                UNION SELECT id FROM songs WHERE artist=?1
-                UNION SELECT song FROM credits WHERE artist=?1
-            )
-            SELECT s.id,s.data FROM matches m CROSS JOIN songs s ON s.id=m.id
-            LEFT JOIN albums a ON a.id=s.album
-            ORDER BY a.id IN own DESC,a.released DESC,s.album,s.disc,s.track,s.id"
-            ),
-            [id],
-        )
+        read(&self.db, &artist_sql("s.id,s.data"), [id])
+    }
+
+    /// Playback and selection only need the order, never the serialized records.
+    pub fn artist_song_ids(&self, id: &str) -> Result<Vec<String>> {
+        let mut query = self.db.prepare_cached(&artist_sql("s.id"))?;
+        Ok(query
+            .query_map([id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Resolve headings and tracks from the same catalog revision.
+    pub fn discography(&self, id: &str) -> Result<Discography> {
+        let tx = self.db.unchecked_transaction()?;
+        let songs = self.artist(id)?;
+        let mut releases = Vec::new();
+        for (i, song) in songs.iter().enumerate() {
+            if (i == 0 || song.album_id != songs[i - 1].album_id)
+                && let Some(album) = self.album_info(&song.album_id)?
+            {
+                releases.push((i, album));
+            }
+        }
+        tx.commit()?;
+        Ok(Discography { songs, releases })
     }
     pub fn tracks(&self, ids: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Vec<Record>> {
-        let mut out = vec![];
+        let ids = ids.into_iter();
+        // Keep the entire page in one WAL snapshot, even with repeated tracks.
+        let tx = (ids.size_hint().1 != Some(1))
+            .then(|| self.db.unchecked_transaction())
+            .transpose()?;
+        let mut out = Vec::with_capacity(ids.size_hint().0);
         let mut stmt = self.db.prepare_cached(
             "SELECT id,data FROM songs WHERE id=?1
                  UNION ALL SELECT id,data FROM favorite_info WHERE kind='song' AND id=?1 LIMIT 1",
@@ -405,6 +459,9 @@ impl Library {
             if let Some(item) = stmt.query_map([id.as_ref()], song)?.next() {
                 out.push(item?);
             }
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
         }
         Ok(out)
     }
@@ -434,17 +491,31 @@ impl Library {
         }
         Ok(layout)
     }
+    fn unedited_playlists(&self) -> Result<Vec<Playlist>> {
+        // Exclude overwritten or deleted rows before decoding their song lists.
+        values(
+            &self.db,
+            "SELECT data FROM playlists p WHERE NOT EXISTS
+            (SELECT 1 FROM edits e WHERE e.id=p.id) ORDER BY p.rowid",
+        )
+    }
+
     pub fn playlists(&self) -> Result<Vec<Playlist>> {
-        let mut items: Vec<Playlist> = values(&self.db, "SELECT data FROM playlists")?;
-        for edit in self.pending()? {
-            items.retain(|p| p.id != edit.id());
-            if let Some(p) = edit.local {
-                items.push(p)
-            }
-        }
+        let mut items = self.unedited_playlists()?;
+        items.extend(self.pending()?.into_iter().filter_map(|edit| edit.local));
         items.sort_by_cached_key(|p| sort_key(&p.name));
         Ok(items)
     }
+
+    /// The sidebar and pending-change UI share one read of the edit journal.
+    pub fn playlist_view(&self) -> Result<(Vec<Playlist>, Vec<Change>)> {
+        let mut items = self.unedited_playlists()?;
+        let edits = self.pending()?;
+        items.extend(edits.iter().filter_map(|edit| edit.local.clone()));
+        items.sort_by_cached_key(|p| sort_key(&p.name));
+        Ok((items, edits))
+    }
+
     pub fn pending(&self) -> Result<Vec<Change>> {
         pending(&self.db)
     }
@@ -463,6 +534,27 @@ mod tests {
     use super::*;
     use crate::Snapshot;
     use serde_json::json;
+
+    #[test]
+    fn source_size_is_optional_and_only_belongs_to_recordings() -> Result<()> {
+        for value in [json!(123456), json!("123456")] {
+            let v = json!({"id":"track", "size":value});
+            assert_eq!(Record::parse(&v, Kind::Song)?.size, Some(123456));
+            let album = Record::parse(&v, Kind::Album)?;
+            assert!(serde_json::to_value(album)?.get("size").is_none());
+        }
+        for value in [
+            json!(null),
+            json!(0),
+            json!(-5),
+            json!("unknown"),
+            json!(u64::MAX),
+        ] {
+            let v = json!({"id":"track", "size":value});
+            assert_eq!(Record::parse(&v, Kind::Song)?.size, None);
+        }
+        Ok(())
+    }
 
     #[test]
     fn album_orders_keep_release_ties_and_missing_dates() -> Result<()> {
@@ -495,6 +587,10 @@ mod tests {
         ] {
             let (rows, total) = db.albums(order, 0, 4)?;
             assert_eq!(total, 4);
+            assert_eq!(
+                db.album_ids(order, vec![0..1, 2..4])?,
+                [&rows[0].id, &rows[2].id, &rows[3].id].map(String::as_str)
+            );
             assert_eq!(rows.into_iter().map(|r| r.id).collect::<String>(), expected);
             assert_eq!(order.reversed().reversed(), order);
         }
@@ -609,7 +705,23 @@ mod tests {
             ],
             ..Default::default()
         })?;
-        let songs = db.artist("hero")?;
+        let Discography { songs, releases } = db.discography("hero")?;
+        assert_eq!(db.artist_song_ids("hero")?, ["2", "1", "3", "4"]);
+        assert_eq!(db.artist_song_ids("partner")?, ["3", "5"]);
+        assert_eq!(
+            releases
+                .iter()
+                .map(|(i, a)| (*i, a.id.as_str()))
+                .collect::<Vec<_>>(),
+            [(0, "b"), (1, "a"), (2, "c")]
+        );
+        assert_eq!(
+            db.tracks(["3", "missing", "1", "3"])?
+                .into_iter()
+                .map(|s| s.id)
+                .collect::<Vec<_>>(),
+            ["3", "1", "3"]
+        );
         let (albums, own) = db.artist_albums("hero")?;
         assert_eq!(own, 2);
         assert_eq!(

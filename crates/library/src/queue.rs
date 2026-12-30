@@ -2,7 +2,7 @@ use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Occurrence {
     pub key: u64,
     pub id: String,
@@ -80,6 +80,10 @@ pub struct Queue {
     cursor: usize,
     #[serde(skip)]
     dirty: bool,
+    // For a large saved list, a bounded run of consecutive additions can be
+    // stored separately in queue_manual. Coordinates refer to the live list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inserted: Option<std::ops::Range<usize>>,
     custom_order: bool,
     pub shuffled: bool,
     pub source_name: String,
@@ -98,6 +102,10 @@ pub struct SourceWindow {
     /// The saved source order in SQLite. Older queues acquire it on restore.
     #[serde(default)]
     pub snapshot: i64,
+    /// A new source selected while a catalog transaction owns the writer.
+    /// Keep the exact IDs until the next queue checkpoint can freeze them.
+    #[serde(skip)]
+    pub staged: Option<std::sync::Arc<[String]>>,
     pub start: usize,
     /// Absolute source offset, independent of edits to the live list.
     #[serde(default)]
@@ -113,6 +121,39 @@ pub struct SourceWindow {
     #[serde(default)]
     pub ordered_from: Option<usize>,
     pub first: Option<(String, usize)>,
+}
+
+impl SourceWindow {
+    pub fn read(
+        &self,
+        db: &crate::Library,
+        range: std::ops::Range<usize>,
+    ) -> anyhow::Result<Vec<String>> {
+        if let Some(ids) = &self.staged {
+            return Ok(ids
+                .get(range.start..range.end.min(ids.len()))
+                .unwrap_or_default()
+                .to_vec());
+        }
+        db.queued_source(self.snapshot, range)
+    }
+
+    pub fn offset(
+        &self,
+        db: &crate::Library,
+        id: &str,
+        index: usize,
+    ) -> anyhow::Result<Option<usize>> {
+        if let Some(ids) = &self.staged {
+            return Ok(ids
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| *s == id)
+                .min_by_key(|(i, _)| i.abs_diff(index))
+                .map(|(i, _)| i));
+        }
+        db.queued_offset(self.snapshot, id, index)
+    }
 }
 
 #[derive(Deserialize)]
@@ -186,6 +227,9 @@ impl crate::Library {
             &self.db,
             rusqlite::TransactionBehavior::Immediate,
         )?;
+        if let Some(key) = self.matching_snapshot(ids)? {
+            return Ok(key);
+        }
         let key = self.next_snapshot()?;
         tx.execute(
             "INSERT INTO queue_source SELECT ?,key,value FROM json_each(?)",
@@ -194,6 +238,33 @@ impl crate::Library {
         tx.commit()?;
         Ok(key)
     }
+
+    // Repeated clicks in a playlist or in favorites often change only the
+    // playhead. Reuse the saved source only after checking every occurrence,
+    // including the unseen tail. No second in-memory copy or hash is needed.
+    fn matching_snapshot(&self, ids: &[String]) -> anyhow::Result<Option<i64>> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT snapshot,position,id FROM queue_source
+             WHERE snapshot=(SELECT json_extract(value,'$.window.snapshot')
+                             FROM state WHERE key='queue_live')
+             ORDER BY position",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut key = None;
+        for (i, id) in ids.iter().enumerate() {
+            let Some(row) = rows.next()? else {
+                return Ok(None);
+            };
+            if row.get::<_, i64>(1)? != i as i64 || row.get_ref(2)?.as_str()? != id {
+                return Ok(None);
+            }
+            if i == 0 {
+                key = Some(row.get(0)?);
+            }
+        }
+        Ok(if rows.next()?.is_none() { key } else { None })
+    }
+
     fn next_snapshot(&self) -> anyhow::Result<i64> {
         Ok(self.db.query_row(
             "SELECT max(coalesce((SELECT max(snapshot) FROM queue_source),0),
@@ -233,6 +304,16 @@ impl crate::Library {
     pub fn load_queue(&self) -> anyhow::Result<Queue> {
         if let Some(mut queue) = self.load::<Option<Queue>>("queue_live")? {
             queue.items = self.load("queue_items")?;
+            if let Some(range) = &queue.inserted {
+                let extra: Vec<Occurrence> = self.load("queue_manual")?;
+                anyhow::ensure!(
+                    !range.is_empty()
+                        && range.start <= queue.items.len()
+                        && range.len() == extra.len(),
+                    "Invalid saved queue additions"
+                );
+                queue.items.splice(range.start..range.start, extra);
+            }
             if queue.window.as_ref().is_some_and(|w| w.seed.is_some()) {
                 queue.shuffle_prefix = self.load("queue_shuffle_prefix")?;
             }
@@ -283,6 +364,7 @@ impl crate::Library {
             prefix_changed: false,
             cursor: old.cursor,
             dirty: true,
+            inserted: None,
             custom_order: false,
             shuffled: old.shuffled,
             source_name: old.source_name,
@@ -310,8 +392,22 @@ impl crate::Library {
         volume: (u8, bool),
         clock: Option<&impl Serialize>,
     ) -> anyhow::Result<()> {
+        if let Some(window) = &mut queue.window
+            && let Some(ids) = &window.staged
+        {
+            // As for a normal start, retain the previous snapshot until its
+            // replacement and the matching cursor are safely committed.
+            window.snapshot = self.snapshot_ids(ids)?;
+            window.staged = None;
+            queue.rewrite_items();
+        }
         let tx = self.db.unchecked_transaction()?;
-        if queue.dirty {
+        if queue.dirty
+            && let Some(range) = &queue.inserted
+        {
+            // The immutable playback source and base order have not changed.
+            self.save("queue_manual", &queue.items[range.clone()])?;
+        } else if queue.dirty {
             if let Some(key) = queue.window.as_ref().map(|w| w.snapshot) {
                 tx.execute(
                     "DELETE FROM queue_source WHERE snapshot<?1 OR snapshot>?1",
@@ -364,6 +460,13 @@ impl crate::Library {
 }
 
 impl Queue {
+    // A structural edit outside the insertion run folds that run back into
+    // queue_items at the next successful checkpoint.
+    fn rewrite_items(&mut self) {
+        self.inserted = None;
+        self.dirty = true;
+    }
+
     pub fn upcoming(&self) -> &[Occurrence] {
         &self.items[self.cursor..]
     }
@@ -379,10 +482,19 @@ impl Queue {
         }
     }
     pub fn selected_ids(&self, keys: &[u64]) -> Vec<String> {
+        let mut items = self.current.iter().chain(self.upcoming());
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        if let [key] = keys {
+            return items
+                .find(|o| o.key == *key)
+                .map(|o| o.id.clone())
+                .into_iter()
+                .collect();
+        }
         let selected = keys.iter().copied().collect::<HashSet<_>>();
-        self.current
-            .iter()
-            .chain(self.upcoming())
+        items
             .filter(|o| selected.contains(&o.key))
             .map(|o| o.id.clone())
             .collect()
@@ -398,7 +510,7 @@ impl Queue {
         let count = self.manual_len();
         if count > 0 {
             self.items.drain(self.cursor..self.cursor + count);
-            self.dirty = true;
+            self.rewrite_items();
         }
     }
 
@@ -433,6 +545,24 @@ impl Queue {
             })
             .collect();
         self.custom_order |= !manual;
+        // Never accumulate an unbounded edit log. Small and reordered queues
+        // keep the single-array format. A later insert can extend either edge.
+        const LARGE_QUEUE: usize = 4096;
+        const MAX_ADDITIONS: usize = 512;
+        self.inserted = match &self.inserted {
+            Some(run)
+                if run.start <= at && at <= run.end && run.len() + new.len() <= MAX_ADDITIONS =>
+            {
+                Some(run.start..run.end + new.len())
+            }
+            None if !self.dirty
+                && self.items.len() >= LARGE_QUEUE
+                && new.len() <= MAX_ADDITIONS =>
+            {
+                Some(at..at + new.len())
+            }
+            _ => None,
+        };
         self.items.splice(at..at, new);
         self.dirty = true;
     }
@@ -456,6 +586,7 @@ impl Queue {
                 return true;
             }
             self.custom_order |= !o.added || at.is_some_and(|(_, manual)| !manual);
+            self.inserted = None;
             self.dirty = true;
             if let Some((gap, manual)) = at {
                 dest -= usize::from(index < gap);
@@ -485,7 +616,7 @@ impl Queue {
     }
     pub fn set_window(&mut self, window: SourceWindow) {
         self.window = Some(window);
-        self.dirty = true;
+        self.rewrite_items();
     }
     pub fn needs_history(&self) -> bool {
         self.cursor <= 2 && self.window.as_ref().is_some_and(|w| w.start > 0)
@@ -571,6 +702,7 @@ impl Queue {
         }
     }
     pub fn restore_ranks(&mut self, loaded: &[(usize, String)]) {
+        self.rewrite_items();
         for o in &mut self.items[self.cursor..] {
             if !o.added
                 && let Some((rank, id)) = loaded.get(o.rank)
@@ -585,7 +717,7 @@ impl Queue {
             let o = self.occurrence(id, false, first + i);
             self.items.push(o);
         }
-        self.dirty = true;
+        self.rewrite_items();
     }
     /// During ordinary playback the source can supply older history again.
     /// Keep a custom history intact, including inserts and reordered songs.
@@ -598,7 +730,7 @@ impl Queue {
             self.items.drain(..trim);
             self.cursor -= trim;
             window.start += trim;
-            self.dirty = true;
+            self.rewrite_items();
         }
     }
     pub fn prepend_history(&mut self, ids: Vec<String>) {
@@ -613,7 +745,7 @@ impl Queue {
             .collect();
         self.cursor += page.len();
         self.items.splice(..0, page);
-        self.dirty = true;
+        self.rewrite_items();
     }
     pub fn start(&mut self, ids: Vec<String>, at: Option<usize>) {
         let additions = self
@@ -684,27 +816,33 @@ impl Queue {
             return;
         }
         self.shuffled = enabled;
-        let mut songs = self.items[self.cursor..]
-            .iter()
-            .filter(|o| !o.added)
-            .cloned()
-            .collect::<Vec<_>>();
-        if enabled {
-            for (i, o) in songs.iter_mut().enumerate() {
-                o.rank = i;
+        let reorder = |songs: &mut [Occurrence]| {
+            if enabled {
+                for (i, o) in songs.iter_mut().enumerate() {
+                    o.rank = i;
+                }
+                songs.shuffle(&mut rand::rng());
+            } else {
+                songs.sort_by_key(|o| o.rank);
             }
-            songs.shuffle(&mut rand::rng());
+        };
+        let start = self.cursor + self.manual_len();
+        let slots = &mut self.items[start..];
+        if slots.iter().all(|o| !o.added) {
+            reorder(slots);
         } else {
-            songs.sort_by_key(|o| o.rank);
+            // Move the songs around fixed inserts without cloning their IDs.
+            let mut songs = slots
+                .iter_mut()
+                .filter(|o| !o.added)
+                .map(std::mem::take)
+                .collect::<Vec<_>>();
+            reorder(&mut songs);
+            for (slot, song) in slots.iter_mut().filter(|o| !o.added).zip(songs) {
+                *slot = song;
+            }
         }
-        for (slot, song) in self.items[self.cursor..]
-            .iter_mut()
-            .filter(|o| !o.added)
-            .zip(songs)
-        {
-            *slot = song;
-        }
-        self.dirty = true;
+        self.rewrite_items();
     }
     pub fn clear(&mut self) {
         *self = Self {
@@ -776,9 +914,13 @@ mod tests {
         q.start(["a", "b", "c"].map(String::from).to_vec(), Some(0));
         let a = q.current.as_ref().unwrap().key;
         let [b, c]: [u64; 2] = keys(&q).try_into().unwrap();
+        assert!(q.selected_ids(&[]).is_empty());
+        assert_eq!(q.selected_ids(&[a]), ["a"]);
+        assert_eq!(q.selected_ids(&[c]), ["c"]);
         assert!(!q.select(a));
         assert!(!q.previous());
         assert!(q.advance());
+        assert!(q.selected_ids(&[a]).is_empty());
         assert!(!q.select(a));
         q.remove_queued(&[a, b]);
         assert!(q.select(c));
@@ -837,6 +979,52 @@ mod tests {
             draws.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
             [3, 2, 0, 1, 4]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_reuse_checks_duplicate_positions_and_the_entire_unseen_tail() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let db = crate::Library::open(dir.path(), None)?;
+        let ids = ["a", "b", "a", "c", "a"].map(String::from);
+        let key = db.snapshot_ids(&ids)?;
+        let mut q = Queue::default();
+        q.start(ids[..2].to_vec(), Some(0));
+        q.window = Some(SourceWindow {
+            source: SourceRef::Playlist("mix".into()),
+            snapshot: key,
+            staged: None,
+            start: 0,
+            end: 2,
+            last: Some("b".into()),
+            next: Some("a".into()),
+            has_more: true,
+            seed: None,
+            ordered_from: None,
+            first: None,
+        });
+        db.save_queue(&mut q, 0., (70, false))?;
+        assert_eq!(db.snapshot_ids(&ids)?, key);
+        for changed in [
+            vec!["a", "b", "a", "a", "c"],
+            vec!["a", "b", "a", "c"],
+            vec!["a", "b", "a", "c", "a", "a"],
+        ] {
+            let changed: Vec<_> = changed.into_iter().map(String::from).collect();
+            let fresh = db.snapshot_ids(&changed)?;
+            assert_ne!(fresh, key);
+            assert_eq!(db.queued_source(fresh, 0..10)?, changed);
+            assert_eq!(db.snapshot_ids(&ids)?, key);
+            assert_eq!(db.queued_source(key, 0..10)?, ids);
+        }
+        // A missing position must not make a damaged snapshot look shorter.
+        db.db.execute(
+            "DELETE FROM queue_source WHERE snapshot=? AND position=2",
+            [key],
+        )?;
+        let shorter = ["a", "b", "c", "a"].map(String::from);
+        assert_ne!(db.snapshot_ids(&shorter)?, key);
         Ok(())
     }
 
@@ -912,6 +1100,99 @@ mod tests {
         q.clear();
         db.save_queue(&mut q, 0., (50, false))?;
         assert!(db.load_queue()?.upcoming().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn large_queue_merges_bounded_insertions_and_checkpoints_disjoint_edits() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let db = crate::Library::open(dir.path(), None)?;
+        let mut q = Queue::default();
+        q.start((0..5000).map(|i| (i % 43).to_string()).collect(), Some(8));
+        db.save_queue(&mut q, 0., (38, true))?;
+        let anchor = q.upcoming()[1000].key;
+        q.insert(vec!["first".into(), "third".into()], Before(anchor));
+        let first = q.upcoming()[1000].key;
+        q.insert(vec!["second".into()], After(first));
+        q.insert(vec!["before".into()], Before(first));
+        q.insert(vec!["last".into()], Before(anchor));
+        db.save_queue(&mut q, 0., (38, true))?;
+        let loaded = db.load_queue()?;
+        assert_eq!(loaded.items, q.items);
+        assert_eq!(loaded.inserted.unwrap().len(), 5);
+        q.insert(vec!["separate".into()], Enqueue);
+        assert!(q.inserted.is_none());
+        db.save_queue(&mut q, 0., (38, true))?;
+        assert!(
+            db.load::<Option<Vec<Occurrence>>>("queue_manual")?
+                .is_none()
+        );
+        q.insert(vec!["x".into(); 512], Enqueue);
+        db.save_queue(&mut q, 0., (38, true))?;
+        assert_eq!(db.load_queue()?.items, q.items);
+        q.insert(vec!["overflow".into()], Enqueue);
+        assert!(q.inserted.is_none());
+        db.save_queue(&mut q, 0., (38, true))?;
+        let mut loaded = db.load_queue()?;
+        assert_eq!(loaded.items, q.items);
+        loaded.insert(vec!["extra".into()], Enqueue);
+        loaded.remove_queued(&[first]);
+        loaded.clear_manual();
+        db.save_queue(&mut loaded, 0., (38, true))?;
+        assert_eq!(db.load_queue()?.items, loaded.items);
+        assert!(loaded.inserted.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn large_queue_additions_survive_restarts_rollbacks_and_structural_edits() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let db = crate::Library::open(dir.path(), None)?;
+        let mut q = Queue::default();
+        q.start((0..5000).map(|i| i.to_string()).collect(), Some(50));
+        db.save_queue(&mut q, 0., (50, false))?;
+        let saved = q.items.clone();
+        db.db.execute_batch("CREATE TRIGGER detect_rewrite BEFORE INSERT ON state WHEN NEW.key='queue_items' BEGIN SELECT RAISE(FAIL,'rewritten'); END;
+            CREATE TRIGGER reject_cursor BEFORE INSERT ON state WHEN NEW.key='queue_live' BEGIN SELECT RAISE(FAIL,'rejected'); END;")?;
+        q.insert(vec!["same".into(), "same".into()], Enqueue);
+        assert!(db.save_queue(&mut q, 0., (50, false)).is_err());
+        assert_eq!(db.load_queue()?.items, saved);
+        db.db.execute_batch("DROP TRIGGER reject_cursor")?;
+        db.save_queue(&mut q, 0., (50, false))?;
+        assert!(q.advance());
+        q.insert(vec!["more".into()], Enqueue);
+        db.save_queue(&mut q, 1., (50, false))?;
+        assert!(
+            db.db
+                .prepare("SELECT 1 FROM referenced_tracks WHERE id='more'")?
+                .exists([])?
+        );
+        db.db.execute_batch("DROP TRIGGER detect_rewrite")?;
+        drop(db);
+        let db = crate::Library::open(dir.path(), None)?;
+        let mut loaded = db.load_queue()?;
+        assert_eq!(q.items, loaded.items);
+        assert_eq!(q.current, loaded.current);
+        assert_eq!(loaded.manual_len(), 2);
+        let k = loaded.upcoming()[1].key;
+        let dest = loaded.upcoming()[100].key;
+        loaded.move_queued(&[k], After(dest));
+        db.save_queue(&mut loaded, 1., (50, false))?;
+        assert!(
+            db.load::<Option<Vec<Occurrence>>>("queue_manual")?
+                .is_none()
+        );
+        assert_eq!(db.load_queue()?.items, loaded.items);
+        loaded.insert(vec!["extra".into()], Before(dest));
+        db.save_queue(&mut loaded, 1., (50, false))?;
+        loaded.shuffle(true);
+        db.save_queue(&mut loaded, 1., (50, false))?;
+        assert_eq!(db.load_queue()?.items, loaded.items);
+        loaded.clear();
+        db.save_queue(&mut loaded, 0., (50, false))?;
+        assert!(db.load_queue()?.items.is_empty());
         Ok(())
     }
 

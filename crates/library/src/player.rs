@@ -35,9 +35,10 @@ pub enum Update {
     Exited,
 }
 pub struct Player {
-    _process: Process,
+    process: Process,
     meter: meter::Meter,
     pipe: Pipe,
+    buffer: Vec<u8>,
     generation: u64,
 }
 
@@ -151,6 +152,8 @@ impl Decoder {
 #[cfg(unix)]
 fn spawn(cmd: &mut Command) -> Result<(Process, Pipe)> {
     let (parent, child) = Pipe::pair()?;
+    // A stalled child must not indefinitely block the library worker or quit.
+    parent.set_write_timeout(Some(std::time::Duration::from_secs(2)))?;
     let fd: std::os::fd::OwnedFd = child.into();
     let child = cmd
         .stdin(Stdio::from(fd))
@@ -230,24 +233,29 @@ impl Player {
         let (mut process, pipe) =
             spawn(&mut cmd).context("Could not start mpv. Install mpv or set MUSWAG_MPV")?;
         let mut player = Self {
-            meter: meter::Meter::drain(process.child.stdout.take().unwrap()),
-            _process: process,
+            meter: meter::Meter::drain(process.child.stdout.take().context("Missing mpv output")?)
+                .context("Cannot start mpv output reader")?,
+            process,
             pipe,
+            buffer: Vec::with_capacity(512),
             generation: 0,
         };
         let reader = BufReader::new(player.pipe.try_clone()?);
-        thread::spawn(move || {
-            let mut decoder = Decoder::default();
-            for line in reader.lines().map_while(Result::ok) {
-                if let Ok(message) = serde_json::from_str::<Value>(&line)
-                    && let Some(update) = decoder.decode(&message)
-                {
-                    notify(decoder.generation, update);
+        thread::Builder::new()
+            .name("mpv-events".into())
+            .spawn(move || {
+                let mut decoder = Decoder::default();
+                for line in reader.lines().map_while(Result::ok) {
+                    if let Ok(message) = serde_json::from_str::<Value>(&line)
+                        && let Some(update) = decoder.decode(&message)
+                    {
+                        notify(decoder.generation, update);
+                    }
                 }
-            }
-            notify(decoder.generation, Update::Exited);
-        });
-        for (n, key) in [
+                notify(decoder.generation, Update::Exited);
+            })
+            .context("Cannot start mpv event reader")?;
+        let observers = [
             "time-pos",
             "duration",
             "pause",
@@ -258,13 +266,29 @@ impl Player {
         ]
         .iter()
         .enumerate()
-        {
-            player.command(json!(["observe_property", n, key]))?;
-        }
+        .map(|(n, key)| json!({"command":["observe_property", n, key]}));
+        player.send(observers)?;
         Ok(player)
     }
+    // Each IPC message is newline-delimited. Batch related commands in order
+    // so a slider move or track switch needs only one write to the pipe.
+    fn send(&mut self, messages: impl IntoIterator<Item = Value>) -> Result<()> {
+        self.buffer.clear();
+        for message in messages {
+            serde_json::to_writer(&mut self.buffer, &message)?;
+            self.buffer.push(b'\n');
+        }
+        if let Err(error) = self.pipe.write_all(&self.buffer) {
+            // A partial line cannot safely be followed by the next command.
+            // Closing the child triggers the normal generation-aware recovery.
+            let _ = self.process.child.kill();
+            return Err(error).context("mpv disconnected");
+        }
+        Ok(())
+    }
+
     fn command(&mut self, cmd: Value) -> Result<()> {
-        writeln!(self.pipe, "{}", json!({"command":cmd})).context("mpv disconnected")
+        self.send([json!({"command":cmd})])
     }
     /// Enable only after the selected engine has passed its meter probe.
     pub fn set_meter(&mut self, enabled: bool) -> Result<()> {
@@ -294,9 +318,6 @@ impl Player {
         }
         self.meter.reset();
         self.generation += 1;
-        if paused {
-            self.pause(true)?
-        }
         // An explicit start=0 can cause an unnecessary seek after probing.
         let command = if start > 0. {
             json!(["loadfile",url,"replace",-1,{"start":start.to_string()}])
@@ -304,19 +325,21 @@ impl Player {
             json!(["loadfile", url, "replace"])
         };
         let request = json!({"request_id":self.generation,"command":command});
-        writeln!(self.pipe, "{request}").context("mpv disconnected")?;
-        if !paused {
-            self.pause(false)?
+        let pause = json!({"command":["set_property","pause",paused]});
+        if paused {
+            self.send([pause, request])
+        } else {
+            self.send([request, pause])
         }
-        Ok(())
     }
     /// Keep a single successor in mpv. On EOF it opens this stream itself.
     pub fn prefetch(&mut self, url: Option<&str>) -> Result<()> {
-        self.command(json!(["playlist-clear"]))?;
+        let clear = json!({"command":["playlist-clear"]});
         if let Some(url) = url {
-            self.command(json!(["loadfile", url, "append"]))?
+            self.send([clear, json!({"command":["loadfile",url,"append"]})])
+        } else {
+            self.send([clear])
         }
-        Ok(())
     }
     pub fn pause(&mut self, paused: bool) -> Result<()> {
         self.command(json!(["set_property", "pause", paused]))
@@ -324,11 +347,13 @@ impl Player {
     pub fn seek(&mut self, seconds: f64) -> Result<()> {
         self.meter.reset();
         let request = json!({"request_id":-1,"command":["seek", seconds, "absolute+exact"]});
-        writeln!(self.pipe, "{request}").context("mpv disconnected")
+        self.send([request])
     }
     pub fn volume(&mut self, percent: u8, muted: bool) -> Result<()> {
-        self.command(json!(["set_property", "volume", percent.min(100)]))?;
-        self.command(json!(["set_property", "mute", muted]))
+        self.send([
+            json!({"command":["set_property", "volume", percent.min(100)]}),
+            json!({"command":["set_property", "mute", muted]}),
+        ])
     }
     pub fn stop(&mut self) -> Result<()> {
         self.command(json!(["stop"]))

@@ -155,30 +155,88 @@ fn playlist(v: &Value, username: &str) -> Result<Playlist> {
     })
 }
 
-/// Keep the listing order and publish only a complete read. Bound parallel
-/// requests independently of the size of the music collection.
+/// Keep four reads in flight at most. A slow response must not hold up an
+/// entire group of later requests. Only complete batches are published.
+fn read_batch<T: Sync, R: Send>(
+    items: &[T],
+    read: impl Fn(&T) -> Result<R> + Sync,
+    mut progress: impl FnMut(usize),
+) -> Result<Vec<R>> {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        mpsc,
+    };
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let (send, receive) = mpsc::channel();
+        let mut readers = Vec::new();
+        if items.len() > 1 {
+            for _ in 0..items.len().min(4) {
+                let (send, next, read) = (send.clone(), &next, &read);
+                let worker = std::thread::Builder::new()
+                    .name("catalog-read".into())
+                    .spawn_scoped(scope, move || {
+                        loop {
+                            let i = next.fetch_add(1, Relaxed);
+                            let Some(item) = items.get(i) else { break };
+                            let value = read(item);
+                            if value.is_err() {
+                                next.store(items.len(), Relaxed);
+                            }
+                            if send.send((i, value)).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                let Ok(worker) = worker else { break };
+                readers.push(worker);
+            }
+        }
+        drop(send);
+        // A single item or a system unable to start another thread can use
+        // the calling network worker without losing any rows.
+        if readers.is_empty() {
+            return items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| {
+                    let value = read(item)?;
+                    progress(i + 1);
+                    Ok(value)
+                })
+                .collect();
+        }
+        let mut rows: Vec<_> = (0..items.len()).map(|_| None).collect();
+        let mut result = Ok(());
+        for (n, (i, value)) in receive.into_iter().enumerate() {
+            match value {
+                Ok(value) => rows[i] = Some(value),
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
+            progress(n + 1);
+        }
+        // Join every reader, including those still inside an HTTP call when
+        // another reader failed. Progress callbacks stay on this thread.
+        for reader in readers {
+            if reader.join().is_err() {
+                result = Err(anyhow::anyhow!("Catalog reader stopped unexpectedly"));
+            }
+        }
+        result?;
+        rows.into_iter()
+            .map(|row| row.context("Incomplete catalog response"))
+            .collect()
+    })
+}
+
 fn read_playlists(
     ids: &[String],
     read: impl Fn(&str) -> Result<Playlist> + Sync,
 ) -> Result<Vec<Playlist>> {
-    let batch = |group: &[String]| group.iter().map(|id| read(id)).collect::<Result<Vec<_>>>();
-    if ids.len() < 2 {
-        return batch(ids);
-    }
-    std::thread::scope(|scope| {
-        let jobs = ids
-            .chunks(ids.len().div_ceil(4))
-            .map(|group| scope.spawn(move || batch(group)))
-            .collect::<Vec<_>>();
-        let mut result = Vec::with_capacity(ids.len());
-        for job in jobs {
-            result.extend(
-                job.join()
-                    .map_err(|_| anyhow::anyhow!("Playlist reader stopped unexpectedly"))??,
-            );
-        }
-        Ok(result)
-    })
+    read_batch(ids, |id| read(id), |_| {})
 }
 
 impl Client {
@@ -393,7 +451,12 @@ impl Client {
         Ok(None)
     }
     pub fn sync(&self, progress: impl Fn(String)) -> Result<Snapshot> {
-        let (mut snapshot, _) = self.download(None, &progress)?;
+        let (mut snapshot, unchanged) = self.download(None, &progress)?;
+        // A bare Snapshot can be passed to replace(), which prunes all missing IDs.
+        ensure!(
+            unchanged.is_none(),
+            "This server only supports album-based sync"
+        );
         progress("Reading playlists…".into());
         snapshot.playlists = self.playlists()?;
         Ok(snapshot)
@@ -409,11 +472,13 @@ impl Client {
             .then(|| format!("{} {}", last, text(status, "count")))
     }
 
+    /// None means every song was enumerated. Some limits replacement to albums,
+    /// excluding the listed unchanged IDs (empty for an album-only fallback).
     pub(crate) fn download(
         &self,
         baseline: Option<HashMap<String, String>>,
         progress: &impl Fn(String),
-    ) -> Result<(Snapshot, HashSet<String>)> {
+    ) -> Result<(Snapshot, Option<HashSet<String>>)> {
         let mut result = Snapshot::default();
         progress("Reading artists…".into());
         let artists = self.json("getArtists", &[])?;
@@ -452,11 +517,14 @@ impl Client {
             );
         }
         let mut unchanged = HashSet::new();
-        let mut tracks = if baseline.is_some() {
-            HashMap::new()
+        // An album-only read cannot tell us whether standalone tracks disappeared.
+        let tracks = if baseline.is_some() {
+            None
         } else {
             self.all_tracks(!ids.is_empty(), progress)?
         };
+        let albums_only = tracks.is_none();
+        let mut tracks = tracks.unwrap_or_default();
         let mut missing = Vec::new();
         for album in &result.albums {
             if let Some(old) = &baseline
@@ -487,7 +555,11 @@ impl Client {
             result.songs.extend(rows);
         }
         result.songs.extend(tracks.remove("").unwrap_or_default());
-        Ok((result, unchanged))
+        ensure!(
+            tracks.is_empty(),
+            "Song list refers to an unlisted album. Try syncing again"
+        );
+        Ok((result, albums_only.then_some(unchanged)))
     }
     fn fill_missing(
         &self,
@@ -495,40 +567,19 @@ impl Client {
         tracks: &mut HashMap<String, Vec<Record>>,
         progress: &impl Fn(String),
     ) -> Result<()> {
-        use std::sync::{
-            atomic::{AtomicUsize, Ordering},
-            mpsc,
-        };
         if missing.is_empty() {
             return Ok(());
         }
-        let next = AtomicUsize::new(0);
-        std::thread::scope(|scope| {
-            let (send, receive) = mpsc::channel();
-            for _ in 0..missing.len().min(4) {
-                let (send, next) = (send.clone(), &next);
-                scope.spawn(move || {
-                    while let Some(album) = missing.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        let rows = self.album_tracks(album);
-                        if rows.is_err() {
-                            // Stop scheduling work. Already running calls finish in this scope.
-                            next.store(missing.len(), Ordering::Relaxed);
-                        }
-                        if send.send((&album.id, rows)).is_err() {
-                            break;
-                        }
-                    }
-                });
-            }
-            drop(send);
-            // Progress may borrow non-Sync state owned by the caller.
-            progress(format!("Reading albums… 0/{}", missing.len()));
-            for (i, (id, rows)) in receive.into_iter().enumerate() {
-                tracks.insert(id.clone(), rows?);
-                progress(format!("Reading albums… {}/{}", i + 1, missing.len()));
-            }
-            Ok(())
-        })
+        progress(format!("Reading albums… 0/{}", missing.len()));
+        let rows = read_batch(
+            missing,
+            |album| self.album_tracks(album),
+            |n| progress(format!("Reading albums… {n}/{}", missing.len())),
+        )?;
+        for (album, songs) in missing.iter().zip(rows) {
+            tracks.insert(album.id.clone(), songs);
+        }
+        Ok(())
     }
 
     fn album_tracks(&self, album: &Record) -> Result<Vec<Record>> {
@@ -548,7 +599,7 @@ impl Client {
         &self,
         has_albums: bool,
         progress: &impl Fn(String),
-    ) -> Result<HashMap<String, Vec<Record>>> {
+    ) -> Result<Option<HashMap<String, Vec<Record>>>> {
         let mut tracks: HashMap<String, Vec<Record>> = HashMap::new();
         let mut seen = HashSet::new();
         let mut offset = 0;
@@ -564,7 +615,16 @@ impl Client {
                     ("songOffset", &offset.to_string()),
                 ],
             ) {
-                Err(_) if offset == 0 && has_albums => break,
+                Err(e)
+                    if offset == 0
+                        && has_albums
+                        && matches!(
+                            e.downcast_ref::<ureq::Error>(),
+                            Some(ureq::Error::StatusCode(404 | 405 | 501))
+                        ) =>
+                {
+                    return Ok(None);
+                }
                 other => other?,
             };
             ensure!(
@@ -592,7 +652,7 @@ impl Client {
             );
             offset += songs.len();
         }
-        Ok(tracks)
+        Ok(Some(tracks))
     }
 }
 
@@ -653,6 +713,37 @@ fn playlist_readers_are_bounded_and_keep_the_listing_order() -> Result<()> {
         })
         .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn slow_first_playlist_does_not_hold_up_the_rest_of_its_batch() -> Result<()> {
+    use std::sync::mpsc;
+    let ids: Vec<_> = (0..12).map(|id| id.to_string()).collect();
+    let (progress, received) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let wait = std::sync::Mutex::new(wait);
+    let playlists = std::thread::scope(|scope| -> Result<_> {
+        let job = scope.spawn(|| {
+            read_playlists(&ids, |id| {
+                if id == "0" {
+                    wait.lock().unwrap().recv_timeout(Duration::from_secs(5))?;
+                } else {
+                    progress.send(())?;
+                }
+                Ok(Playlist {
+                    id: id.into(),
+                    ..Default::default()
+                })
+            })
+        });
+        for _ in 1..ids.len() {
+            received.recv_timeout(Duration::from_secs(5))?;
+        }
+        release.send(())?;
+        job.join().unwrap()
+    })?;
+    assert_eq!(playlists.into_iter().map(|p| p.id).collect::<Vec<_>>(), ids);
     Ok(())
 }
 
@@ -748,5 +839,31 @@ fn album_fallback_is_bounded_and_merges_in_listing_order() -> Result<()> {
     respond(first);
     reply(second.1, json!({"album":{"song":[]}}));
     assert!(sync.join().unwrap().is_err());
+    Ok(())
+}
+
+#[test]
+fn first_song_page_timeout_does_not_enable_album_fallback() -> Result<()> {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let mut client = Client::new(Credentials::new(
+        &format!("http://{}", server.server_addr()),
+        "fixture",
+        "fixture",
+    )?)?;
+    client.http = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_millis(250)))
+        .build()
+        .into();
+    let read = std::thread::spawn(move || client.all_tracks(true, &|_| {}));
+    let _unanswered = server
+        .recv_timeout(Duration::from_secs(3))?
+        .context("missing request")?;
+    let Err(error) = read.join().unwrap() else {
+        panic!("timeout accepted as a partial read")
+    };
+    assert!(matches!(
+        error.downcast_ref::<ureq::Error>(),
+        Some(ureq::Error::Timeout(_))
+    ));
     Ok(())
 }

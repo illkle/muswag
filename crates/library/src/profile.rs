@@ -4,25 +4,61 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{fs, path::Path};
 
 const SCHEMA: &str = include_str!("schema.sql");
+
+#[must_use = "keep the profile locked for the lifetime of the session"]
+pub struct SessionLock(fs::File);
+
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        // A concurrent fork can retain a duplicate until exec. Waiting for
+        // the last descriptor to close could reject an immediate retry.
+        let _ = self.0.unlock();
+    }
+}
+
+fn ensure_profile(dir: &Path) -> Result<()> {
+    if !dir.try_exists()? {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.recursive(true).create(dir)?;
+    }
+    Ok(())
+}
+
 impl Library {
+    /// Acquire before opening any database, migrating it or pruning caches.
+    /// Keep the file alive until all session-owned resources have been dropped.
+    pub fn lock_session(dir: &Path) -> Result<SessionLock> {
+        ensure_profile(dir)?;
+        let file = fs::File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(dir.join("session.lock"))
+            .context("Cannot open the library lock")?;
+        match file.try_lock() {
+            Ok(()) => Ok(SessionLock(file)),
+            Err(fs::TryLockError::WouldBlock) => anyhow::bail!(
+                "Muswag is already running with this library. Close the other window and try again."
+            ),
+            Err(fs::TryLockError::Error(e)) => Err(e).context("Cannot lock the library"),
+        }
+    }
+
     /// An empty credentials table after sign out must never resurrect the old session.
     pub fn open(dir: &Path, legacy: Option<&Path>) -> Result<Self> {
-        if !dir.try_exists()? {
-            let mut builder = fs::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
-            }
-            builder.recursive(true).create(dir)?;
-        }
+        ensure_profile(dir)?;
         let mut db = Connection::open(dir.join("muswag.db"))?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
         )?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 9, "This library requires a newer Muswag");
+        ensure!(version <= 10, "This library requires a newer Muswag");
         if version == 0 {
             tx.execute_batch(SCHEMA)?;
             if let Some(path) = legacy
@@ -57,6 +93,18 @@ impl Library {
             upgrade_personal_data(&tx)?;
             tx.pragma_update(None, "user_version", 9)?;
         }
+        if version < 10 {
+            // Previous releases could mark an album-only fallback as a full scan.
+            // Re-enumerate songs once on the next sync to recover standalone tracks.
+            tx.execute_batch(
+                "DELETE FROM state WHERE key='server_scan';
+                 DROP TRIGGER IF EXISTS search_songs_update;
+                 DROP TRIGGER IF EXISTS search_albums_update;
+                 DROP TRIGGER IF EXISTS search_artists_update;",
+            )?;
+            tx.execute_batch(include_str!("search/triggers.sql"))?;
+            tx.pragma_update(None, "user_version", 10)?;
+        }
         // Older clients saved playlist edits without a timestamp. Start the
         // reminder delay once and preserve both the journal and rowid order.
         tx.execute(
@@ -68,7 +116,7 @@ impl Library {
         // Both full scans and album refreshes write the catalog. Invalidate
         // the search index in the same transaction, on every connection.
         for table in ["albums", "artists", "songs"] {
-            for event in ["insert", "update", "delete"] {
+            for event in ["insert", "delete"] {
                 tx.execute_batch(&format!(
                     "CREATE TRIGGER IF NOT EXISTS search_{table}_{event}
                      AFTER {event} ON {table} BEGIN
@@ -85,6 +133,7 @@ impl Library {
         crate::search::cleanup(&db);
         Ok(Self {
             db,
+            publication: Default::default(),
             search_keys: Default::default(),
         })
     }
@@ -142,20 +191,20 @@ impl Library {
         Ok(())
     }
     pub fn load<T: serde::de::DeserializeOwned + Default>(&self, key: &str) -> Result<T> {
-        let value: Option<String> = self
+        let mut stmt = self
             .db
-            .query_row("SELECT value FROM state WHERE key=?", [key], |r| r.get(0))
-            .optional()?;
-        Ok(value
-            .map(|v| serde_json::from_str(&v))
-            .transpose()?
-            .unwrap_or_default())
+            .prepare_cached("SELECT value FROM state WHERE key=?")?;
+        let mut rows = stmt.query([key])?;
+        let Some(row) = rows.next()? else {
+            return Ok(T::default());
+        };
+        serde_json::from_str(row.get_ref(0)?.as_str()?)
+            .with_context(|| format!("Cannot read saved library state ({key})"))
     }
-    pub fn save(&self, key: &str, value: &impl serde::Serialize) -> Result<()> {
-        self.db.execute(
-            "INSERT OR REPLACE INTO state VALUES (?,?)",
-            params![key, serde_json::to_string(value)?],
-        )?;
+    pub fn save(&self, key: &str, value: &(impl serde::Serialize + ?Sized)) -> Result<()> {
+        self.db
+            .prepare_cached("INSERT OR REPLACE INTO state VALUES (?,?)")?
+            .execute(params![key, serde_json::to_string(value)?])?;
         Ok(())
     }
 }
@@ -263,6 +312,24 @@ fn save_auth(db: &Connection, a: &Credentials) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_session_releases_the_lock_even_while_a_child_is_starting() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let first = Library::lock_session(dir.path())?;
+        // A fork in another thread shares the open file description until exec.
+        let inherited = first.0.try_clone()?;
+        assert!(Library::lock_session(dir.path()).is_err());
+        drop(first);
+        let second = Library::lock_session(dir.path())?;
+        drop(inherited);
+        assert!(Library::lock_session(dir.path()).is_err());
+        drop(second);
+        let _third = Library::lock_session(dir.path())?;
+        Ok(())
+    }
+
     #[test]
     fn version_one_upgrade_preserves_the_catalog_and_pending_edits() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -286,7 +353,7 @@ mod tests {
         assert_eq!(
             db.db
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))?,
-            9
+            10
         );
         assert!(
             db.db

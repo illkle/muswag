@@ -1,7 +1,7 @@
 //! A disk hit must never wait for the network. A miss goes into a separate
 //! priority queue. Repainting an item promotes its existing job in place.
 mod disk;
-use crate::{Art, Event};
+use crate::{Art, Event, worker::background};
 use async_channel::Sender;
 use disk::Disk;
 pub(crate) use disk::LIFETIME;
@@ -15,7 +15,6 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    thread,
     time::{Duration, Instant},
 };
 
@@ -108,7 +107,10 @@ fn newest(queue: &mut Vec<Job>) -> Option<Job> {
 pub fn start(dir: PathBuf, events: Sender<Event>) -> Sender<Command> {
     let (send, reads) = async_channel::unbounded();
     // Initial cleanup can walk thousands of files. Don't delay profile startup.
-    thread::spawn(move || {
+    let _ = background("cover-cache", move || {
+        if reads.is_closed() {
+            return;
+        }
         let disk = Arc::new(Disk::open(dir, disk::LIMIT));
         run(reads, events, disk);
     });
@@ -123,7 +125,7 @@ fn run(reads: async_channel::Receiver<Command>, events: Sender<Event>, disk: Arc
     for _ in 0..6 {
         let (jobs, pending, events, disk) =
             (jobs.clone(), pending.clone(), events.clone(), disk.clone());
-        thread::spawn(move || {
+        let _ = background("cover-download", move || {
             while jobs.recv_blocking().is_ok() {
                 loop {
                     let Some(job) = newest(&mut pending.lock().unwrap()) else {
@@ -141,59 +143,57 @@ fn run(reads: async_channel::Receiver<Command>, events: Sender<Event>, disk: Arc
             }
         });
     }
-    // A full-size PNG decode or thumbnail repair must not stall the other
-    // visible covers. The model coalesces requests for the same cover ID.
-    for _ in 0..2 {
-        let (reads, pending, wake, events, disk) = (
-            reads.clone(),
-            pending.clone(),
-            wake.clone(),
-            events.clone(),
-            disk.clone(),
-        );
-        thread::spawn(move || {
-            while let Ok(command) = reads.recv_blocking() {
-                let job = match command {
-                    Command::Load(job) => job,
-                    Command::Clear(session) => {
-                        let success = disk.clear(session);
-                        let _ = events.try_send(Event::CoversCleared(session, success));
-                        continue;
-                    }
-                };
-                if job.priority.load(Ordering::Relaxed) == 0 {
-                    let _ = events.try_send(Event::Skipped(job.art));
+    drop(jobs);
+    // Keep serving disk hits even if only the original cache thread started.
+    let read = move || {
+        while let Ok(command) = reads.recv_blocking() {
+            let job = match command {
+                Command::Load(job) => job,
+                Command::Clear(session) => {
+                    let success = disk.clear(session);
+                    let _ = events.try_send(Event::CoversCleared(session, success));
                     continue;
                 }
-                if let Some((img, remaining)) = job.cached(&disk) {
-                    if events
-                        .try_send(Event::CachedImage(job.art.clone(), img, remaining))
-                        .is_err()
-                    {
-                        break;
-                    }
-                    // Display stale pixels immediately, then refresh in the
-                    // same bounded network pool used for misses.
-                    if !remaining.is_zero() {
-                        continue;
-                    }
-                }
-                let mut queue = pending.lock().unwrap();
-                if queue.len() >= 64 {
-                    queue.retain(|pending| {
-                        if pending.priority.load(Ordering::Relaxed) == 0 {
-                            let _ = events.try_send(Event::Skipped(pending.art.clone()));
-                            false
-                        } else {
-                            true
-                        }
-                    });
-                }
-                queue.push(job);
-                let _ = wake.try_send(());
+            };
+            if job.priority.load(Ordering::Relaxed) == 0 {
+                let _ = events.try_send(Event::Skipped(job.art));
+                continue;
             }
-        });
-    }
+            if let Some((img, remaining)) = job.cached(&disk) {
+                if events
+                    .try_send(Event::CachedImage(job.art.clone(), img, remaining))
+                    .is_err()
+                {
+                    break;
+                }
+                // Display stale pixels immediately, then refresh in the
+                // same bounded network pool used for misses.
+                if !remaining.is_zero() {
+                    continue;
+                }
+            }
+            if wake.is_closed() {
+                let _ = events.try_send(Event::Image(job.art, None));
+                continue;
+            }
+            let mut queue = pending.lock().unwrap();
+            if queue.len() >= 64 {
+                queue.retain(|pending| {
+                    if pending.priority.load(Ordering::Relaxed) == 0 {
+                        let _ = events.try_send(Event::Skipped(pending.art.clone()));
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+            queue.push(job);
+            let _ = wake.try_send(());
+        }
+    };
+    // Decode two covers concurrently so a thumbnail repair won't stall other hits.
+    let _ = background("cover-read", read.clone());
+    read();
 }
 
 #[cfg(test)]
@@ -203,6 +203,7 @@ mod tests {
     use std::{
         io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
+        thread,
         time::{Duration, Instant},
     };
 

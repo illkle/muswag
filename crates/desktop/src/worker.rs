@@ -24,10 +24,12 @@ use muswag_library::{
 use selection::Destination;
 use std::{
     collections::HashMap,
-    fs,
     ops::Range,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -35,6 +37,21 @@ use std::{
 pub struct Worker {
     pub requests: Sender<Request>,
     join: Option<thread::JoinHandle<()>>,
+    launcher: Option<Launcher>,
+}
+
+// Spawning a helper can fail under resource pressure. Return the error to the
+// command handler while the session and its queues are still usable.
+pub(crate) fn background(name: &'static str, job: impl FnOnce() + Send + 'static) -> Result<()> {
+    #[cfg(test)]
+    if tests::FAIL_JOB.get() == name {
+        anyhow::bail!("Cannot start {name}");
+    }
+    thread::Builder::new()
+        .name(name.into())
+        .spawn(job)
+        .with_context(|| format!("Cannot start {name}"))?;
+    Ok(())
 }
 #[cfg(any(test, feature = "snap"))]
 pub fn test_worker() -> (Worker, Receiver<Request>) {
@@ -43,6 +60,7 @@ pub fn test_worker() -> (Worker, Receiver<Request>) {
         Worker {
             requests,
             join: None,
+            launcher: None,
         },
         rx,
     )
@@ -55,19 +73,88 @@ impl Drop for Worker {
         }
     }
 }
+struct Launcher {
+    events: Sender<Event>,
+    profile: Option<PathBuf>,
+    navigation: Arc<Navigation>,
+}
+
+// Rune already rejects outdated replies. Skip their reads as well so rapid
+// navigation doesn't queue expensive discographies ahead of playback controls.
+#[derive(Default)]
+struct Navigation {
+    view: AtomicU64,
+    find: AtomicU64,
+}
+
+impl Navigation {
+    fn stale(&self, request: &Request) -> bool {
+        match request {
+            Request::Page(g, ..) => *g < self.view.load(Relaxed),
+            Request::LocateSong(g, ..) | Request::Find(g, ..) => *g < self.find.load(Relaxed),
+            _ => false,
+        }
+    }
+}
+
+impl Launcher {
+    fn launch(&self) -> (Sender<Request>, Option<thread::JoinHandle<()>>) {
+        let (requests, work) = unbounded();
+        let tx = requests.clone();
+        let events = self.events.clone();
+        let profile = self.profile.clone();
+        let navigation = self.navigation.clone();
+        let join = match thread::Builder::new()
+            .name("library".into())
+            .spawn(move || {
+                if let Err(e) = run(events.clone(), tx, work, profile, navigation) {
+                    let _ = events.try_send(Event::Error(format!("{e:#}")));
+                }
+            }) {
+            Ok(join) => Some(join),
+            Err(e) => {
+                let _ = self.events.try_send(Event::Error(format!(
+                    "Cannot start the library worker. {e}"
+                )));
+                None
+            }
+        };
+        (requests, join)
+    }
+}
+
+impl Worker {
+    pub(super) fn navigated(&self, view: u64, find: u64) {
+        if let Some(launcher) = &self.launcher {
+            launcher.navigation.view.store(view, Relaxed);
+            launcher.navigation.find.store(find, Relaxed);
+        }
+    }
+
+    // Reuse the window's reply channel but never replay commands or network
+    // callbacks that were sent to a failed session.
+    pub(super) fn restart(&mut self) {
+        if let Some(launcher) = &self.launcher
+            && self.requests.is_closed()
+        {
+            (self.requests, self.join) = launcher.launch();
+        }
+    }
+}
+
 pub fn connect(profile: Option<PathBuf>) -> (Worker, Receiver<Event>) {
     let (events, rx) = unbounded();
-    let (requests, work) = unbounded();
-    let tx = requests.clone();
-    let join = thread::spawn(move || {
-        if let Err(e) = run(events.clone(), tx, work, profile) {
-            let _ = events.try_send(Event::Error(format!("{e:#}")));
-        }
-    });
+    let launcher = Launcher {
+        events,
+        profile,
+        navigation: Arc::default(),
+    };
+    let (requests, join) = launcher.launch();
     (
         Worker {
             requests,
-            join: Some(join),
+            join,
+            launcher: Some(launcher),
         },
         rx,
     )
@@ -91,28 +178,30 @@ fn run(
     tx: Sender<Request>,
     work: Receiver<Request>,
     profile: Option<PathBuf>,
+    navigation: Arc<Navigation>,
 ) -> Result<()> {
     let (root, legacy) = match profile {
         Some(root) => (root, None),
         None => paths()?,
     };
-    let db = Library::open(&root, legacy.as_deref())?;
-    let lock = fs::File::create(root.join("session.lock"))?;
-    lock.try_lock()
-        .context("Muswag is already running with this library")?;
+    let _session = Library::lock_session(&root)?;
+    let db = Library::open(&root, legacy.as_deref()).context("Cannot open the local library")?;
     let images = covers::start(root.join("covers"), events.clone());
     let mut state = State::new(db, events, tx, images);
+    state.navigation = navigation;
     state.audio = audio::AudioCache::open(&root).ok();
+    let publication = state.db.publication_lock();
+    let startup = publication.lock().unwrap_or_else(|e| e.into_inner());
     state.restore()?;
     if state.audio.is_none() {
         state.emit(Event::Error(
             "Audio cache unavailable. Playing without disk storage.".into(),
         ));
     }
-    state.handle(Request::Discover(None))?;
-    state.flush_edits()?;
+    state.dispatch(Request::Discover(None));
+    drop(startup);
     let timer = state.tx.downgrade();
-    thread::spawn(move || {
+    if let Err(error) = background("sync-timer", move || {
         loop {
             thread::sleep(Duration::from_secs(60));
             let Some(tx) = timer.upgrade() else { break };
@@ -120,24 +209,161 @@ fn run(
                 break;
             }
         }
-    });
-    while let Ok(request) = work.recv_blocking() {
-        if matches!(request, Request::Shutdown) {
-            state.persist()?;
-            break;
-        }
-        if let Err(err) = state.handle(request) {
-            state.emit(Event::Error(format!("{err:#}")));
-        }
-        if let Err(err) = state.flush_edits() {
-            state.cancel_sync_logout();
-            state.emit(Event::Error(format!("{err:#}")));
+    }) {
+        state.emit(Event::Error(format!("{error:#}")));
+    }
+    state.process(work)
+}
+
+#[derive(Default)]
+struct Deferred {
+    requests: Vec<Request>,
+    notified: bool,
+    checkpoint: bool,
+    listens: Vec<personal::PendingListen>,
+}
+
+impl Request {
+    fn changes_queue(&self) -> bool {
+        matches!(
+            self,
+            Self::Control(_) | Self::ExtendQueue(_) | Self::EnqueuePlaylist(..)
+        )
+    }
+}
+
+impl Deferred {
+    fn ready(&self, request: &Request) -> bool {
+        match request {
+            Request::Playback(..)
+            | Request::MeterReady(_)
+            | Request::Meter(_)
+            | Request::Art(..)
+            | Request::Search(_)
+            | Request::Searched(..)
+            | Request::PrepareSearch
+            | Request::Page(..)
+            | Request::QueuePage(..)
+            | Request::Find(..)
+            | Request::LocateSong(..)
+            | Request::Control(Control::Volume { .. } | Control::Seek(..)) => true,
+            // Resolve occurrence keys and visible ranges now. The handler
+            // checks the resulting edit or enqueue again with stable IDs.
+            Request::AppendQueued(..)
+            | Request::CreateQueued(..)
+            | Request::InsertQueued(..)
+            | Request::DuplicateQueued(..)
+            | Request::CreateSelected(..)
+            | Request::Selection(..)
+            | Request::AddAlbum(..) => true,
+            _ => request.changes_queue() && self.queue_ready(request),
         }
     }
-    Ok(())
+
+    // Keep queue operations in order. Only wait for a pending library edit
+    // when it can affect the source of the new queue.
+    fn queue_ready(&self, request: &Request) -> bool {
+        let playlist = match request {
+            Request::EnqueuePlaylist(id, _)
+            | Request::Control(Control::Start(View::Playlist { id, .. }, _)) => Some(id.as_str()),
+            _ => None,
+        };
+        self.requests.iter().all(|earlier| match earlier {
+            Request::Logout | Request::DiscardLogout(..) | Request::SyncLogout => false,
+            Request::SetStar(Media::Song, ..) => !matches!(
+                request,
+                Request::Control(Control::Start(View::Songs(list), _)) if list.favorites()
+            ),
+            Request::Change(c) | Request::Order(c, _) | Request::Resolve(c, _) => {
+                playlist != Some(c.id())
+            }
+            Request::Append(id, _) => playlist != Some(id.as_str()),
+            _ => !earlier.changes_queue(),
+        })
+    }
+}
+
+impl State {
+    fn process(&mut self, work: Receiver<Request>) -> Result<()> {
+        let publication = self.db.publication_lock();
+        while let Ok(request) = work.recv_blocking() {
+            let shutdown = matches!(request, Request::Shutdown);
+            // Both bulk writers send a completion request after dropping the
+            // lock, even on failure. Shutdown must drain without that wakeup.
+            let mut guard = if shutdown {
+                publication.lock().unwrap_or_else(|e| e.into_inner())
+            } else {
+                match publication.try_lock() {
+                    Ok(guard) => guard,
+                    Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        self.during_publication(request);
+                        continue;
+                    }
+                }
+            };
+            if let Some(deferred) = self.deferred.take() {
+                for listen in deferred.listens {
+                    if let Err(e) = self.store_listen(listen) {
+                        self.emit(Event::Error(format!("{e:#}")));
+                    }
+                }
+                if deferred.checkpoint
+                    && let Err(e) = self.persist()
+                {
+                    self.emit(Event::Error(format!("{e:#}")));
+                }
+                if deferred.notified {
+                    self.emit(Event::Status(if self.busy {
+                        "Saving library…".into()
+                    } else if self.reading_playlists {
+                        "Reading playlists…".into()
+                    } else {
+                        String::new()
+                    }));
+                }
+                for pending in deferred.requests {
+                    self.dispatch(pending);
+                }
+            }
+            if shutdown {
+                guard.close();
+                return self.persist();
+            }
+            self.dispatch(request);
+        }
+        Ok(())
+    }
+
+    fn during_publication(&mut self, request: Request) {
+        self.deferred.get_or_insert_with(Default::default);
+        if let Err(e) = self.handle(request) {
+            self.emit(Event::Error(format!("{e:#}")));
+        }
+    }
+
+    fn dispatch(&mut self, request: Request) {
+        if let Err(err) = self.handle(request) {
+            self.emit(Event::Error(format!("{err:#}")));
+        }
+        if let Err(err) = self.flush_edits() {
+            self.cancel_sync_logout();
+            self.emit(Event::Error(format!("{err:#}")));
+        }
+    }
+
+    fn defer_checkpoint(&mut self) -> bool {
+        if let Some(pending) = &mut self.deferred {
+            pending.checkpoint = true;
+            return true;
+        }
+        false
+    }
 }
 
 struct State {
+    navigation: Arc<Navigation>,
+    deferred: Option<Deferred>,
     personal: personal::Personal,
     search: crate::search::SearchWorker,
     db: Library,
@@ -175,6 +401,7 @@ struct State {
     playlists: Arc<[Playlist]>,
     layouts: HashMap<String, PlaylistLayout>,
     song_count: Option<u32>,
+    song_cursor: Option<pages::Cursor>,
 }
 impl State {
     fn new(
@@ -184,6 +411,8 @@ impl State {
         images: Sender<covers::Command>,
     ) -> Self {
         Self {
+            navigation: Arc::default(),
+            deferred: None,
             personal: Default::default(),
             search: Default::default(),
             db,
@@ -221,12 +450,34 @@ impl State {
             playlists: Arc::default(),
             layouts: HashMap::new(),
             song_count: None,
+            song_cursor: None,
         }
     }
     fn emit(&self, e: Event) {
         let _ = self.events.try_send(e);
     }
     fn handle(&mut self, r: Request) -> Result<()> {
+        if self.navigation.stale(&r) {
+            return Ok(());
+        }
+        if let Some(pending) = &mut self.deferred
+            && !pending.ready(&r)
+        {
+            let notify = !pending.notified
+                && matches!(
+                    r,
+                    Request::SetStar(..)
+                        | Request::Change(_)
+                        | Request::Order(..)
+                        | Request::Append(..)
+                );
+            pending.notified |= notify;
+            pending.requests.push(r);
+            if notify {
+                self.emit(Event::Status("Changes waiting for library update…".into()));
+            }
+            return Ok(());
+        }
         match r {
             Request::Discover(choice) => self.discover(choice)?,
             Request::Discovered(id, choice, result) => self.discovered(id, choice, result)?,
@@ -250,22 +501,22 @@ impl State {
             Request::CheckServer(id) => {
                 let client = self.client()?;
                 let events = self.events.clone();
-                thread::spawn(move || {
+                background("server-check", move || {
                     let _ = events.try_send(Event::ServerChecked(id, client.ping().is_ok()));
-                });
+                })?;
             }
             Request::AutoSync => {
                 self.retry_personal()?;
                 if self.client.is_some() && self.sync_due()? {
-                    self.sync()?
+                    self.sync(false)?
                 }
             }
-            Request::Sync | Request::RefreshPlaylists if self.writes.running.is_some() => {
+            Request::Sync { .. } | Request::RefreshPlaylists if self.writes.running.is_some() => {
                 anyhow::bail!("Please wait for playlist changes to finish saving");
             }
-            Request::Sync => {
+            Request::Sync { force } => {
                 self.retry_personal()?;
-                self.sync()?;
+                self.sync(force)?;
             }
             Request::RefreshPlaylists if self.busy => (),
             Request::RefreshPlaylists => self.sync_playlists()?,
@@ -383,7 +634,7 @@ impl State {
             Request::AppendQueued(keys, playlist) => {
                 let ids = self.queue.selected_ids(&keys);
                 if !ids.is_empty() {
-                    self.append(playlist, ids)?;
+                    self.handle(Request::Append(playlist, ids))?;
                 }
             }
             Request::CreateQueued(mut playlist, keys) => {
@@ -392,18 +643,19 @@ impl State {
                     !playlist.songs.is_empty(),
                     "Selected queue items have changed"
                 );
-                self.edit(Change {
+                self.handle(Request::Change(Change {
                     base: None,
                     local: Some(playlist),
                     attempted: false,
-                })?;
+                }))?;
             }
             Request::EnqueuePlaylist(id, before) => {
                 let ids = self.playlist_ids(&id, std::iter::once(0..u32::MAX).collect())?;
                 self.control(Control::Enqueue(ids, before))?;
             }
             Request::DuplicateQueued(keys, before) => {
-                self.control(Control::Enqueue(self.queue.selected_ids(&keys), before))?;
+                let ids = self.queue.selected_ids(&keys);
+                self.handle(Request::Control(Control::Enqueue(ids, before)))?;
             }
             Request::InsertQueued(generation, keys, gap) => {
                 self.emit(Event::InsertQueued(

@@ -34,6 +34,13 @@ pub(crate) fn request_time() -> i64 {
 }
 
 impl Library {
+    /// Shared by this profile's sync connections. The command loop can try
+    /// this lock before dispatching writes and continue servicing WAL reads
+    /// and playback during a bulk commit. Never hold it for network I/O.
+    pub fn publication_lock(&self) -> std::sync::Arc<std::sync::Mutex<crate::Publication>> {
+        self.publication.clone()
+    }
+
     /// A separate WAL connection keeps network requests and bulk SQL off the
     /// command worker. Only the short publication transaction takes a write lock.
     pub fn sync_connection(&self) -> Result<Self> {
@@ -42,6 +49,7 @@ impl Library {
         db.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")?;
         Ok(Self {
             db,
+            publication: self.publication.clone(),
             search_keys: Default::default(),
         })
     }
@@ -49,9 +57,20 @@ impl Library {
     /// Sync artists, albums and songs, and return whether any changed. Playlist
     /// refresh runs independently so it can fail without blocking the catalog.
     pub fn sync_from(&mut self, client: &Client, progress: impl Fn(String)) -> Result<bool> {
+        self.sync_catalog(client, false, progress)
+    }
+
+    /// Force a fresh song enumeration when repairing a previously incomplete catalog.
+    pub fn sync_catalog(
+        &mut self,
+        client: &Client,
+        force: bool,
+        progress: impl Fn(String),
+    ) -> Result<bool> {
         let started = request_time();
         let token = client.scan_token();
-        let incremental = token.is_some() && self.load::<Option<String>>("server_scan")? == token;
+        let incremental =
+            !force && token.is_some() && self.load::<Option<String>>("server_scan")? == token;
         let baseline = if incremental {
             Some(
                 self.db
@@ -68,8 +87,11 @@ impl Library {
         progress("Saving library…".into());
         self.publish(
             &snapshot,
-            incremental.then_some(&unchanged),
-            token.as_deref(),
+            unchanged.as_ref(),
+            // Retry song enumeration next time if the endpoint was unavailable.
+            token
+                .as_deref()
+                .filter(|_| incremental || unchanged.is_none()),
             None,
             started,
         )
@@ -102,6 +124,8 @@ impl Library {
         let ids = serde_json::to_string(&ids)?;
         let albums = ids_json(&catalog.albums)?;
         let artists = ids_json(&catalog.artists)?;
+        let publication = self.publication.lock().unwrap_or_else(|e| e.into_inner());
+        ensure!(!publication.closed, "Library session closed");
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -223,8 +247,10 @@ impl Library {
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
             [serde_json::to_string(&token)?],
         )?;
+        let search_changed = changed && retired != crate::search::cache_path(&tx)?;
         tx.commit()?;
-        if changed {
+        drop(publication);
+        if search_changed {
             self.search_keys = Default::default();
             crate::search::retire(retired);
         }
@@ -329,32 +355,53 @@ pub(crate) fn replace_album(
 }
 
 fn upsert_songs<'a>(db: &Connection, songs: impl IntoIterator<Item = &'a Record>) -> Result<()> {
-    let mut add = db.prepare(
-        "INSERT INTO songs VALUES(?,?,?,?,?,?,?,?,?)
-        ON CONFLICT(id) DO UPDATE SET data=excluded.data, album=excluded.album, artist=excluded.artist,
-        disc=excluded.disc, track=excluded.track, title_key=excluded.title_key,
-        artist_key=excluded.artist_key, album_key=excluded.album_key WHERE data<>excluded.data",
-    )?;
+    // Amortize SQLite's statement journal for the search triggers. RETURNING
+    // limits credit maintenance to records actually inserted or changed.
     let mut clear = db.prepare("DELETE FROM credits WHERE song=?")?;
     let mut credit = db.prepare("INSERT OR IGNORE INTO credits VALUES(?,?)")?;
-    for s in songs {
-        let album = s.album_sort_key();
-        let artist = format!("{}\x01{album}", sort_key(&s.artist));
-        if add.execute(params![
-            s.id,
-            serde_json::to_string(s)?,
-            s.album_id,
-            s.artist_id,
-            s.disc.map(|i| i as i64),
-            s.track.map(|i| i as i64),
-            sort_key(&s.title),
-            artist,
-            album
-        ])? != 0
-        {
-            clear.execute([&s.id])?;
-            for id in &s.credits {
-                credit.execute(params![id, s.id])?;
+    let mut songs = songs.into_iter();
+    const BATCH: usize = 64;
+    let mut batch = Vec::with_capacity(BATCH);
+    loop {
+        batch.clear();
+        batch.extend(songs.by_ref().take(BATCH));
+        if batch.is_empty() {
+            break;
+        }
+        let values = vec!["(?,?,?,?,?,?,?,?,?)"; batch.len()].join(",");
+        let mut add = db.prepare_cached(&format!(
+            "INSERT INTO songs VALUES {values}
+             ON CONFLICT(id) DO UPDATE SET data=excluded.data, album=excluded.album, artist=excluded.artist,
+             disc=excluded.disc, track=excluded.track, title_key=excluded.title_key,
+             artist_key=excluded.artist_key, album_key=excluded.album_key WHERE data<>excluded.data
+             RETURNING id"
+        ))?;
+        let mut credits = HashMap::with_capacity(batch.len());
+        for (i, s) in batch.iter().enumerate() {
+            let album = s.album_sort_key();
+            let artist = format!("{}\x01{album}", sort_key(&s.artist));
+            let args = params![
+                s.id,
+                serde_json::to_string(s)?,
+                s.album_id,
+                s.artist_id,
+                s.disc.map(|i| i as i64),
+                s.track.map(|i| i as i64),
+                sort_key(&s.title),
+                artist,
+                album
+            ];
+            for (j, value) in args.iter().enumerate() {
+                add.raw_bind_parameter(i * args.len() + j + 1, value)?;
+            }
+            credits.insert(s.id.as_str(), &s.credits);
+        }
+        let mut rows = add.raw_query();
+        while let Some(row) = rows.next()? {
+            let song = row.get_ref(0)?.as_str()?;
+            clear.execute([song])?;
+            for id in credits[song] {
+                credit.execute([id.as_str(), song])?;
             }
         }
     }
@@ -411,6 +458,30 @@ mod tests {
             credits: vec![artist.into()],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn song_batches_replace_only_the_changed_credits_across_boundaries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Library::open(dir.path(), None)?;
+        let mut catalog = Snapshot {
+            songs: (0..130)
+                .map(|i| record(&format!("{i:03}"), "a", "original"))
+                .collect(),
+            ..Default::default()
+        };
+        db.replace(&catalog)?;
+        for i in [0, 63, 64, 129] {
+            catalog.songs[i].credits = vec!["guest".into()];
+        }
+        db.replace(&catalog)?;
+        let guest = db.artist("guest")?;
+        assert_eq!(
+            guest.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["000", "063", "064", "129"]
+        );
+        assert_eq!(db.artist("original")?.len(), 126);
+        Ok(())
     }
 
     #[test]

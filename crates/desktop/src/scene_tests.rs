@@ -73,6 +73,21 @@ fn playback_ticks_reuse_the_library() {
     assert!(rt.state.m.rendered_frames() > initial);
 }
 #[test]
+fn type_ahead_redraws_the_track_list_only_when_the_match_arrives() {
+    let mut rt = scene();
+    let initial = rt.state.m.rendered_frames();
+    for letter in ["s", "o"] {
+        key(&mut rt, Key::Text(letter.into()), false, false);
+    }
+    assert_eq!(rt.state.m.prefix, "so");
+    assert_eq!(rt.state.m.rendered_frames(), initial);
+    rt.update(|s, tx| s.events(vec![Event::Jump(2, 36)], tx));
+    draw(&mut rt);
+    assert_eq!(rt.state.m.selected.cursor, Some(36));
+    assert!(rt.state.m.rendered_frames() > initial);
+}
+
+#[test]
 fn track_arrows_glide_at_the_viewport_edge() {
     let mut rt = scene();
     let first_y = rt.presented("row-0").unwrap().0[1];
@@ -1132,6 +1147,7 @@ fn settings_replace_the_library_and_restore_its_scroll_position() {
         ("general", Section::General, "light"),
         ("playback-settings", Section::Playback, "field-5"),
         ("server-sync", Section::ServerSync, "logout"),
+        ("server-sync", Section::ServerSync, "sync-full"),
         ("server-sync", Section::ServerSync, "interval-0"),
         ("server-sync", Section::ServerSync, "clear-covers"),
         ("logout", Section::Logout, "confirm-logout"),
@@ -1385,7 +1401,9 @@ fn search_keeps_focus_and_results_until_the_matching_reply() {
     });
     draw(&mut rt);
     rt.click("search");
+    draw(&mut rt);
     for _ in 0..3 {
+        let frames = rt.state.m.rendered_frames();
         key(&mut rt, Key::Text("a".into()), false, false);
         rt.update(|s, tx| {
             let hits = (0..20)
@@ -1403,6 +1421,7 @@ fn search_keeps_focus_and_results_until_the_matching_reply() {
         draw(&mut rt);
         let before = rt.presented("results").unwrap().0;
         key(&mut rt, Key::Text("z".into()), false, false);
+        assert_eq!(rt.state.m.rendered_frames(), frames);
         assert_eq!(rt.presented("results").unwrap().0, before);
         rt.update(|s, tx| s.events(vec![Event::Results("a".into(), vec![])], tx));
         draw(&mut rt);

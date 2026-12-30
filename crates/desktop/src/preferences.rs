@@ -523,7 +523,10 @@ impl Music {
             .child(setting(
                 "Sync library",
                 &self.last_sync(),
-                button("sync-now", "Sync now", A::SyncLibrary, false),
+                line()
+                    .gap(8.)
+                    .child(button("sync-full", "Full rescan", A::RescanLibrary, false))
+                    .child(button("sync-now", "Sync now", A::SyncLibrary, false)),
             ))
             .child(divider())
             .child(self.validated(0, schedule));
