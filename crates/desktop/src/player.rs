@@ -1,9 +1,53 @@
 use super::*;
 
 const WAIT_DELAY: f64 = 0.25;
+const NO_TIME: &str = "–:––";
 
+pub(super) struct Playhead {
+    width: f32,
+    played: rune::Live<f32>,
+    fraction: rune::Live<f32>,
+    elapsed: rune::LiveText,
+}
+
+impl Default for Playhead {
+    fn default() -> Self {
+        Self {
+            width: 0.,
+            played: rune::Live::new(0.),
+            fraction: rune::Live::new(0.),
+            elapsed: rune::LiveText::new(NO_TIME),
+        }
+    }
+}
+
+fn stamp(model: &Model<Pixels>, seconds: f64) -> String {
+    if model.now.is_some() {
+        time(seconds)
+    } else {
+        NO_TIME.into()
+    }
+}
+
+impl Playhead {
+    pub fn update(&self, model: &Model<Pixels>, bar: &SeekBar) {
+        let seconds = bar.drag.map_or(model.playhead(), |f| f * model.duration);
+        let fraction = (seconds / model.duration.max(1.)).clamp(0., 1.) as f32;
+        self.elapsed.set_instant(stamp(model, seconds));
+        self.fraction.set(fraction);
+        self.played.set(self.width * fraction);
+    }
+
+    fn resize(&mut self, width: f32) {
+        self.width = width;
+        self.played.set(width * self.fraction.get());
+    }
+}
+
+// Reset together on a track change. The live bindings above belong to the window.
 #[derive(Default)]
 pub(super) struct SeekBar {
+    drag: Option<f64>,
     waiting_at: Option<f64>,
     pub waiting: bool,
     ranges: Vec<(f32, f32)>,
@@ -128,31 +172,25 @@ impl Music {
             .child(sweep)
     }
 
-    fn elapsed(&self) -> f64 {
-        self.seeking
-            .filter(|(key, _)| self.m.now.as_ref().is_some_and(|it| it.key == *key))
-            .map_or(self.m.playhead(), |(_, fraction)| {
-                fraction * self.m.duration
-            })
-    }
     fn slider(&self, volume: bool, reduced: bool) -> El {
         let m = &self.m;
-        let progress = if volume {
-            if m.muted { 0. } else { m.volume }
-        } else {
-            (self.elapsed() / m.duration.max(1.)).clamp(0., 1.) as f32
-        };
+        let level = if m.muted { 0. } else { m.volume };
         let mut rail = row().h(4.).radius(2.).fill(rgb(TRACK));
         if !volume {
             rail = rail.child(self.seek_track());
         }
-        let waiting = !volume && self.seek_bar.waiting && self.seeking.is_none();
+        let waiting = !volume && self.seek_bar.waiting && self.seek_bar.drag.is_none();
         let colors = if volume || waiting {
             palette::NEUTRAL
         } else {
             self.playing_palette()
         };
-        let progress_fill = el().h_full().radius(2.).w_frac(progress);
+        let progress_fill = el().h_full().radius(2.);
+        let progress_fill = if volume {
+            progress_fill.w_frac(level)
+        } else {
+            progress_fill.live_width(&self.playhead.played)
+        };
         let progress_fill = if waiting {
             // Leave contrast for the sweep over the already played portion too.
             progress_fill.fill(rgb(INK).mix(rgb(DIM), 0.38))
@@ -191,7 +229,6 @@ impl Music {
             })
             .role("slider")
             .hover_group_pointer()
-            .range_value(progress as f64, 0., 1.)
             .h(16.)
             .justify_center()
             .cursor(Cursor::Pointer)
@@ -204,25 +241,26 @@ impl Music {
                         save: d.cancelled() || d.phase == Phase::Up,
                     });
                 } else if d.cancelled() {
-                    s.seeking = None;
-                } else if let Some(it) = &s.m.now {
-                    let f = f64::from(f);
-                    if d.phase == Phase::Down {
-                        s.seeking = Some((it.key, f));
-                    } else if matches!(d.phase, Phase::Up) {
-                        if s.seeking.take().is_some_and(|(key, _)| key == it.key) {
-                            s.m.act(A::Seek(f));
-                        }
-                    } else if let Some((_, value)) = &mut s.seeking {
-                        *value = f;
+                    s.seek_bar.drag = None;
+                } else if d.phase == Phase::Up {
+                    if s.seek_bar.drag.take().is_some() {
+                        s.m.act(A::Seek(f64::from(f)));
                     }
+                } else if d.phase == Phase::Down || s.seek_bar.drag.is_some() {
+                    s.seek_bar.drag = Some(f64::from(f));
                 }
                 tx.instant();
             });
         if volume {
-            d.w(112.)
+            d.w(112.).range_value(level as f64, 0., 1.)
         } else {
-            d.grow(1.).disabled(m.duration <= 0.)
+            d.grow(1.)
+                .disabled(m.duration <= 0.)
+                .live_range_value(&self.playhead.fraction)
+                .on_layout_tx(|s: &mut Self, [_, _, width, _], tx| {
+                    s.playhead.resize(width);
+                    tx.live_only();
+                })
         }
     }
 
@@ -353,23 +391,18 @@ impl Music {
         } else {
             34.
         };
-        let stamp = |t| {
-            if m.now.is_some() {
-                time(t)
-            } else {
-                "–:––".into()
-            }
-        };
+        self.playhead.update(m, &self.seek_bar);
         line()
             .gap(8.)
             .child(
-                line()
-                    .w(time_width)
-                    .justify_end()
-                    .child(figure(stamp(self.elapsed()), DIM).key("elapsed")),
+                line().w(time_width).justify_end().child(
+                    figure(NO_TIME, DIM)
+                        .key("elapsed")
+                        .live_text_reflow(&self.playhead.elapsed),
+                ),
             )
             .child(self.slider(false, reduced))
-            .child(figure(stamp(m.duration), DIM).w(time_width))
+            .child(figure(stamp(m, m.duration), DIM).w(time_width))
     }
 
     pub(super) fn player(&self, l: Layout, h: f32, reduced: bool) -> El {

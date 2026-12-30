@@ -45,6 +45,7 @@ struct Music {
     icons: Icons<Pixels>,
     visible: bool,
     indicator: playing::Indicator,
+    playhead: player::Playhead,
     seek_bar: player::SeekBar,
     palettes: RefCell<palette::Palettes>,
     playing_rows: RefCell<HashMap<usize, bool>>,
@@ -72,7 +73,6 @@ struct Music {
     credit_menu: Option<Credits>,
     custom_intervals: std::collections::HashSet<NumericSetting>,
     search: TextEdit,
-    seeking: Option<(u64, f64)>,
     history: navigation::History,
     offset: Rc<Cell<rune::ScrollPos>>,
     home_offsets: [f32; 2],
@@ -94,7 +94,7 @@ impl Music {
                 let batch: Vec<_> = std::iter::once(event)
                     .chain(std::iter::from_fn(|| events.try_recv().ok()))
                     .collect();
-                handle.update(move |s, tx| s.events(batch, tx));
+                handle.update_if(move |s, tx| s.worker_update(batch, tx));
             }
         });
         state
@@ -126,10 +126,10 @@ impl Music {
             credit_menu: None,
             custom_intervals: Default::default(),
             search: TextEdit::new(""),
-            seeking: None,
             icons: Icons::new(make),
             visible: true,
             indicator: Default::default(),
+            playhead: Default::default(),
             seek_bar: Default::default(),
             palettes: Default::default(),
             playing_rows: RefCell::default(),

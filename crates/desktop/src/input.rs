@@ -1,6 +1,29 @@
 use super::*;
 
 impl Music {
+    // Position ticks change only live bindings. A mixed batch (including a seek
+    // acknowledgement or a track change) still commits the whole view once.
+    pub(super) fn worker_update(&mut self, batch: Vec<Event>, tx: &mut Tx) -> bool {
+        if batch.iter().all(|e| matches!(e, Event::Position(..))) {
+            for event in batch {
+                self.apply_event(event, tx);
+            }
+            self.playhead.update(&self.m, &self.seek_bar);
+            return false;
+        }
+        self.events(batch, tx);
+        true
+    }
+
+    fn apply_event(&mut self, event: Event, tx: &Tx) {
+        if self.meter.get()
+            && let Event::Position(_, bands) = event
+        {
+            self.indicator.sample.set(Some((tx.clock(), bands)));
+        }
+        self.m.update(event, make);
+    }
+
     pub(super) fn events(&mut self, batch: Vec<Event>, tx: &mut Tx) {
         use muswag_library::player::Update;
         tx.instant();
@@ -10,10 +33,8 @@ impl Music {
         let oldest_edit = self.oldest_edit();
         let previous_shuffle = self.m.shuffle;
         let had_source = self.m.queue_keys.len() > self.m.manual_len;
-        let previous_track = self.m.now.as_ref().map(|item| item.key);
-        let transport = batch
-            .iter()
-            .any(|e| matches!(e, Event::Transport(_) | Event::Session(..)));
+        let mut transport = false;
+        let mut track_changed = false;
         // Only an empty library includes sync progress inside the memoized list.
         if batch.iter().any(|e| match e {
             Event::CatalogProgress(_) => self.m.total == 0,
@@ -30,6 +51,8 @@ impl Music {
         }
         for event in batch {
             if matches!(event, Event::Session(..)) {
+                transport = true;
+                track_changed = true;
                 self.playlist_menu = None;
                 self.target = Source::Rows(0).into();
                 self.playlist_feedback.clear();
@@ -38,22 +61,21 @@ impl Music {
                 self.history = Default::default();
                 self.home_offsets = Default::default();
             }
-            if self.meter.get()
-                && let Event::Position(_, bands) = event
-            {
-                self.indicator.sample.set(Some((tx.clock(), bands)));
-            }
             let results =
                 matches!(&event, Event::Results(query, _) if query == &self.m.search.text);
             if let Event::Image(key, Some(_)) = &event {
                 self.palettes.get_mut().invalidate(key);
             }
-            if let Event::Transport(t) = &event
-                && (!std::sync::Arc::ptr_eq(&self.m.queue_keys, &t.queue_keys)
+            if let Event::Transport(t) = &event {
+                transport = true;
+                let changed = self.m.now.as_ref().map(|i| i.key) != t.now.as_ref().map(|i| i.key);
+                track_changed |= changed;
+                if changed
+                    || !std::sync::Arc::ptr_eq(&self.m.queue_keys, &t.queue_keys)
                     || self.m.queue_tail != t.queue_tail
-                    || self.m.now.as_ref().map(|i| i.key) != t.now.as_ref().map(|i| i.key))
-            {
-                self.queue_selection.reconcile(&self.m, t);
+                {
+                    self.queue_selection.reconcile(&self.m, t);
+                }
             }
             if let Event::RemovalFeedback(message, undo) = event {
                 let until = tx.clock() + if undo { 7. } else { 2. };
@@ -68,7 +90,7 @@ impl Music {
                 tx.wake_at(until);
                 continue;
             }
-            self.m.update(event, make);
+            self.apply_event(event, tx);
             if results && self.m.search.visible() {
                 if let Some(i) = self.m.search.cursor {
                     tx.scroll_into_view(format!("hit-{i}"));
@@ -100,8 +122,7 @@ impl Music {
             self.settings_menu = None;
             self.pending_setting = None;
         }
-        // A cache hit can start and finish loading in a single event batch.
-        let track_changed = previous_track != self.m.now.as_ref().map(|item| item.key);
+        // Even a switch away and back in one batch ends the old drag.
         if track_changed {
             self.indicator.new_track(self.m.playing);
             self.seek_bar = Default::default();

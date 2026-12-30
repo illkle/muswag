@@ -62,7 +62,9 @@ fn playback_ticks_reuse_the_library() {
     let mut rt = scene();
     let initial = rt.state.m.art.rendered_frames();
     for i in 1..=4 {
-        rt.update(|s, tx| s.events(vec![Event::Position(i as f64, [0.; BAND_COUNT])], tx));
+        rt.update_if(|s, tx| {
+            s.worker_update(vec![Event::Position(i as f64, [0.; BAND_COUNT])], tx)
+        });
         draw(&mut rt);
     }
     assert_eq!(rt.state.m.pos, 4.);
@@ -101,7 +103,7 @@ fn track_arrows_glide_at_the_viewport_edge() {
     assert_eq!(rt.state.m.selected.cursor, Some(edge));
     let moving = offset(&rt);
     assert!(moving > 0.);
-    rt.update(|s, tx| s.events(vec![Event::Position(1., [0.; BAND_COUNT])], tx));
+    rt.update_if(|s, tx| s.worker_update(vec![Event::Position(1., [0.; BAND_COUNT])], tx));
     draw(&mut rt);
     assert!(offset(&rt) > moving);
 
@@ -295,6 +297,77 @@ fn player_background_blocks_track_hover_and_selection() {
 }
 
 #[test]
+fn playback_ticks_update_the_clock_and_thumb_without_rebuilding_the_window() {
+    let mut rt = scene();
+    rt.check_live_only(false);
+    rt.update(|s, _| {
+        s.m.now = s.m.item(0).cloned();
+        s.m.duration = 900.;
+    });
+    draw(&mut rt);
+    for (width, zoom, position) in [(WIDTH, 0, 599.8), (900., -1, 600.1), (1400., 2, 801.2)] {
+        rt.update(|s, _| s.m.prefs.zoom_steps = zoom);
+        rt.set_viewport((width, HEIGHT), 1.5);
+        draw(&mut rt);
+        let rebuilds = rt.stats.rebuilds;
+        let tick = |t| Event::Position(t, [0.; BAND_COUNT]);
+        rt.update_if(|s, tx| s.worker_update(vec![tick(position - 0.1), tick(position)], tx));
+        draw(&mut rt);
+        assert_eq!(rt.state.m.pos, position);
+        let elapsed = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("elapsed"))
+            .unwrap();
+        assert_eq!(elapsed.text, Some(time(position)));
+        let tree = rt.accessibility_tree();
+        let (_, slider) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.author_id() == Some("seek"))
+            .unwrap();
+        let fraction = (position / 900.) as f32;
+        assert_eq!(slider.numeric_value(), Some(f64::from(fraction)));
+        let [x, _, w, _] = rt.presented("seek").unwrap().0;
+        let [left, _, size, _] = rt.presented("seek-thumb").unwrap().0;
+        assert!((left + size / 2. - (x + w * fraction)).abs() < 1.);
+        assert_eq!(rt.stats.rebuilds, rebuilds);
+    }
+}
+
+#[test]
+fn replacing_a_track_cancels_the_seek_in_progress() {
+    let mut rt = scene();
+    let load = |rt: &mut Runtime<Music>, key, buffering| {
+        let event = Event::Transport(Box::new(Transport {
+            now: Some(Item {
+                key,
+                seconds: 120.,
+                ..Default::default()
+            }),
+            buffering,
+            ..Default::default()
+        }));
+        rt.update_if(|s, tx| s.worker_update(vec![event], tx));
+        draw(rt);
+    };
+    load(&mut rt, 1, false);
+    let [x, y, w, h] = rt.presented("seek").unwrap().0;
+    let (x, y) = (x + w * 0.75, y + h / 2.);
+    rt.pointer_down(x, y);
+    draw(&mut rt);
+    assert!((rt.presented("seek-thumb").unwrap().0[0] + 6. - x).abs() < 1.);
+    load(&mut rt, 2, true);
+    rt.pointer_move(x - 20., y);
+    rt.frame(0.35);
+    draw(&mut rt);
+    assert!(rt.presented("seek-wait").is_some());
+    rt.pointer_up(x, y);
+    draw(&mut rt);
+    assert_eq!(rt.state.m.playhead(), 0.);
+}
+
+#[test]
 fn releasing_seek_keeps_the_thumb_at_the_drop_point() {
     let mut rt = scene();
     rt.update(|s, _| {
@@ -311,16 +384,19 @@ fn releasing_seek_keeps_the_thumb_at_the_drop_point() {
     let thumb = |rt: &Runtime<Music>| rt.presented("seek-thumb").unwrap().0[0];
     let dragged = thumb(&rt);
     assert!((dragged + 6. - (x + w * 0.75)).abs() < 1.);
+    rt.update_if(|s, tx| s.worker_update(vec![Event::Position(12.05, [0.; BAND_COUNT])], tx));
+    draw(&mut rt);
+    assert_eq!(thumb(&rt), dragged);
     rt.pointer_up(x + w * 0.75, y);
     draw(&mut rt);
     assert_eq!(thumb(&rt), dragged);
     for pos in [12.1, 90.] {
-        rt.update(|s, tx| s.events(vec![Event::Position(pos, [0.; BAND_COUNT])], tx));
+        rt.update_if(|s, tx| s.worker_update(vec![Event::Position(pos, [0.; BAND_COUNT])], tx));
         draw(&mut rt);
         assert_eq!(thumb(&rt), dragged);
     }
-    rt.update(|s, tx| {
-        s.events(
+    rt.update_if(|s, tx| {
+        s.worker_update(
             vec![
                 Event::SeekHandled(0),
                 Event::Player(Update::Pause(false)),
@@ -1656,7 +1732,7 @@ fn playing_shader_only_runs_for_visible_playback() {
     // stop immediately, then resume even if another window still has focus.
     rt.set_live_visible(false);
     assert!(!rt.state.meter.get());
-    rt.update(|s, tx| s.events(vec![Event::Position(0.5, [1.; BAND_COUNT])], tx));
+    rt.update_if(|s, tx| s.worker_update(vec![Event::Position(0.5, [1.; BAND_COUNT])], tx));
     draw(&mut rt);
     assert!(!rt.state.meter.get());
     assert!(rt.state.indicator.sample.get().is_none());
@@ -1668,7 +1744,7 @@ fn playing_shader_only_runs_for_visible_playback() {
     assert!(rt.animating());
     let revision = rt.state.revision;
     let bands = std::array::from_fn(|i| (i + 1) as f32 / BAND_COUNT as f32);
-    rt.update(|s, tx| s.events(vec![Event::Position(1., bands)], tx));
+    rt.update_if(|s, tx| s.worker_update(vec![Event::Position(1., bands)], tx));
     let sample = rt.state.indicator.sample.get();
     assert_eq!(sample.unwrap().1, bands);
     rt.window_focus(true);
@@ -1823,7 +1899,7 @@ fn playing_row_transitions_on_gpu() {
     rt.update(|s, tx| s.events(vec![Event::Player(Update::Buffering(false))], tx));
     let idle = capture(&mut rt, 32);
     assert!(strip(&idle, 0.8) > strip(&half, 0.8) + 8.);
-    rt.update(|s, tx| s.events(vec![Event::Position(1., [1.; BAND_COUNT])], tx));
+    rt.update_if(|s, tx| s.worker_update(vec![Event::Position(1., [1.; BAND_COUNT])], tx));
     let hit = capture(&mut rt, 6);
     assert_ne!(dots(&hit), dots(&idle));
     assert!(strip(&hit, 0.2) > strip(&idle, 0.2));
@@ -1926,7 +2002,9 @@ fn returning_to_home_during_playback_keeps_both_single_album_shelves() {
     rt.pointer_move(1., 1.);
     draw(&mut rt);
     for i in 1..=4 {
-        rt.update(|s, tx| s.events(vec![Event::Position(i as f64, [0.; BAND_COUNT])], tx));
+        rt.update_if(|s, tx| {
+            s.worker_update(vec![Event::Position(i as f64, [0.; BAND_COUNT])], tx)
+        });
         draw(&mut rt);
         for key in ["home-0-0", "home-1-0"] {
             assert!(rt.presented(key).is_some());
