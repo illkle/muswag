@@ -1,6 +1,34 @@
 //! Catalog and playlist refreshes run independently and publish their own results.
 use super::*;
 
+// Name the cause in the UI. The row already identifies the failed job.
+fn message(error: anyhow::Error) -> String {
+    use ureq::Error;
+    match error.downcast_ref::<Error>() {
+        Some(Error::StatusCode(401)) => "Sign in again to sync.".into(),
+        Some(Error::StatusCode(403)) => "Access denied. Check your account permissions.".into(),
+        Some(Error::StatusCode(429)) => "Too many requests. Try again later.".into(),
+        Some(Error::StatusCode(503)) => "Server unavailable (HTTP 503).".into(),
+        Some(Error::StatusCode(code @ 500..=599)) => format!("Server error (HTTP {code})."),
+        Some(Error::StatusCode(code)) => format!("Request rejected (HTTP {code})."),
+        Some(Error::Timeout(_)) => "The server took too long to respond.".into(),
+        Some(Error::HostNotFound | Error::ConnectionFailed | Error::Io(_)) => {
+            "Could not reach the server. Check your connection.".into()
+        }
+        _ => format!("{error:#}"),
+    }
+}
+
+impl Event {
+    pub(super) fn catalog_failed(error: anyhow::Error) -> Self {
+        Self::CatalogFinished(Err(message(error)))
+    }
+
+    pub(super) fn playlists_failed(error: anyhow::Error) -> Self {
+        Self::PlaylistsFinished(Err(message(error)))
+    }
+}
+
 impl State {
     pub(super) fn library(&mut self) -> Result<()> {
         self.search.invalidate(&self.db);
@@ -81,7 +109,7 @@ impl State {
         self.busy = true;
         // The catalog job is already running, even if the second job cannot start.
         if let Err(error) = self.sync_playlists() {
-            self.emit(Event::PlaylistsFinished(Err(format!("{error:#}"))));
+            self.emit(Event::playlists_failed(error));
         }
         Ok(())
     }

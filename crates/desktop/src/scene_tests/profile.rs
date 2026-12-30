@@ -1012,7 +1012,10 @@ fn settings_keep_catalog_progress_visible_when_playlist_sync_fails() -> Result<(
     ))?;
     wait(&mut rt, &events, |m| !m.sync.active())?;
     assert!(rt.state.m.sync.catalog_error.is_none());
-    assert!(rt.state.m.sync.playlist_error.is_some());
+    assert!(rt.elements().iter().any(|e| {
+        e.path.contains("sync-errors")
+            && e.text.as_deref() == Some("Playlists · Server unavailable (HTTP 503).")
+    }));
     assert!(rt.presented("sync-spinner").is_none());
     assert!(
         rt.elements().iter().any(

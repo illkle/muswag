@@ -871,6 +871,59 @@ fn background_activity_keeps_the_playlists_and_cached_library_in_place() {
 }
 
 #[test]
+fn sync_errors_keep_the_selected_section_and_allow_scrolling_back() {
+    let mut rt = scene_size((960., 680.));
+    rt.click("server");
+    draw(&mut rt);
+    rt.click("server-sync");
+    draw(&mut rt);
+    let current = |rt: &Runtime<Music>, key: &str| {
+        let y = rt.presented("current-section").unwrap().0[1];
+        let [_, start, _, height] = rt.presented(key).unwrap().0;
+        assert!((start..start + height).contains(&y), "expected {key}");
+    };
+    current(&rt, "server-sync");
+    rt.click("sync-now");
+    rt.update(|s, tx| {
+        s.events(
+            vec![
+                Event::PlaylistsStarted,
+                Event::PlaylistsFinished(Err("Server unavailable. ".repeat(10))),
+            ],
+            tx,
+        )
+    });
+    draw(&mut rt);
+    current(&rt, "server-sync");
+    rt.update(|s, tx| s.events(vec![Event::CatalogFinished(Ok(()))], tx));
+    draw(&mut rt);
+    current(&rt, "server-sync");
+    rt.click("sync-now");
+    rt.update(|s, tx| {
+        s.events(
+            vec![
+                Event::PlaylistsStarted,
+                Event::CatalogFinished(Err("Offline".into())),
+                Event::PlaylistsFinished(Err("Offline".into())),
+            ],
+            tx,
+        )
+    });
+    draw(&mut rt);
+    current(&rt, "server-sync");
+    let elements = rt.elements();
+    let mut messages = elements
+        .iter()
+        .filter_map(|e| e.text.as_deref())
+        .filter(|s| s.contains("Offline"));
+    assert_eq!(messages.next(), Some("Library and playlists · Offline"));
+    assert_eq!(messages.next(), None);
+    rt.update(|_, tx| tx.scroll_to_instant("settings-scroll", 0., 0.));
+    draw(&mut rt);
+    current(&rt, "general");
+}
+
+#[test]
 fn settings_sync_shows_progress_in_place_until_both_refreshes_finish() {
     let mut rt = scene();
     rt.click("server");

@@ -85,9 +85,10 @@ impl Music {
         }
         // A short final section reaches the bottom before its heading can
         // reach the top. Follow the actual viewport, including zoom and errors.
+        let extra = self.sync_error_height(cx);
         if let Some(bottom) = cx.window_layout_with("settings-scroll", |[_, y, _, h]| y + h)
             && cx.window_layout_with(Section::ServerSync.anchor(), move |[_, y, _, h]| {
-                y + h <= bottom + 1.
+                y + h <= bottom + extra + 1.
             }) == Some(true)
         {
             // In tall windows Playback and Server & sync can share the

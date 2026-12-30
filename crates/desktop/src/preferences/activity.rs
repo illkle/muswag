@@ -2,6 +2,8 @@
 use super::*;
 use updates::Status;
 
+const DETAIL_HEIGHT: f32 = 20.;
+
 impl Music {
     fn task_row(&self, compact: bool, icon: El, title: &str, detail: El, action: El) -> El {
         let copy = col()
@@ -9,7 +11,7 @@ impl Music {
             .min_w(0.)
             .gap(3.)
             .child(weight(title, 15., INK, 550.))
-            .child(detail.min_h(20.));
+            .child(detail.min_h(DETAIL_HEIGHT));
         let info = line().gap(12.).child(icon).child(copy.role("status"));
         if compact {
             col()
@@ -95,10 +97,35 @@ impl Music {
         group
     }
 
+    // A new error can push the last control below the viewport without the user
+    // scrolling. Discount that extra height when highlighting the current section.
+    pub(super) fn sync_error_height(&self, cx: &Cx<Self>) -> f32 {
+        let reserved = if self.m.sync.active() {
+            0.
+        } else {
+            DETAIL_HEIGHT
+        };
+        cx.window_layout_with("sync-errors", move |rect| (rect[3] - reserved).max(0.))
+            .unwrap_or_default()
+    }
+
     pub(super) fn sync_row(&self, compact: bool) -> El {
         let m = &self.m;
         let sync = &m.sync;
         let busy = sync.active();
+        let mut errors = match (&sync.catalog_error, &sync.playlist_error) {
+            (None, None) => None,
+            (Some(a), Some(b)) if a == b => Some(failure(&format!("Library and playlists · {a}"))),
+            (library, playlists) => {
+                let mut messages = col().gap(4.);
+                for (area, error) in [("Library", library), ("Playlists", playlists)] {
+                    if let Some(message) = error {
+                        messages = messages.child(failure(&format!("{area} · {message}")));
+                    }
+                }
+                Some(messages)
+            }
+        };
         let (title, detail, icon) = if busy {
             let title = match &sync.catalog {
                 Some(scan) if scan.force => "Rescanning library",
@@ -119,10 +146,10 @@ impl Music {
                 _ => description(&m.progress),
             };
             (title, detail, self.activity(21.).key("sync-spinner"))
-        } else if sync.catalog_error.is_some() || sync.playlist_error.is_some() {
+        } else if let Some(messages) = errors.take() {
             (
                 "Sync incomplete",
-                description("Try syncing again."),
+                messages.key("sync-errors"),
                 self.icon_at(WarningCircle, theme::DANGER, 21.),
             )
         } else {
@@ -147,14 +174,10 @@ impl Music {
             .child(button("sync-now", "Sync now", A::SyncLibrary, false).disabled(busy))
             .opacity(if busy { 0.5 } else { 1. });
         let row = self.task_row(compact, tile(icon, false), title, detail, actions);
-        let mut group = col().key("library-sync").gap(8.).child(row);
-        for (area, error) in [
-            ("Library", &sync.catalog_error),
-            ("Playlists", &sync.playlist_error),
-        ] {
-            if let Some(message) = error {
-                group = group.child(failure(&format!("{area} · {message}")));
-            }
+        let mut group = col().key("library-sync").child(row);
+        // Keep the remaining job's progress visible after a partial failure.
+        if let Some(messages) = errors {
+            group = group.child(messages.key("sync-errors").pt(8.));
         }
         group
     }

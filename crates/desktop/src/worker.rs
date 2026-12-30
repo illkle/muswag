@@ -343,15 +343,13 @@ impl State {
     }
 
     fn dispatch(&mut self, request: Request) {
-        let failure: fn(String) -> Event = match request {
-            Request::Sync { .. } | Request::Synced(_) => |error| Event::CatalogFinished(Err(error)),
-            Request::RefreshPlaylists | Request::PlaylistsRefreshed(_) => {
-                |error| Event::PlaylistsFinished(Err(error))
-            }
-            _ => Event::Error,
+        let failure: fn(anyhow::Error) -> Event = match request {
+            Request::Sync { .. } | Request::Synced(_) => Event::catalog_failed,
+            Request::RefreshPlaylists | Request::PlaylistsRefreshed(_) => Event::playlists_failed,
+            _ => |error| Event::Error(format!("{error:#}")),
         };
         if let Err(err) = self.handle(request) {
-            self.emit(failure(format!("{err:#}")));
+            self.emit(failure(err));
         }
         if let Err(err) = self.flush_edits() {
             self.cancel_sync_logout();
@@ -522,7 +520,7 @@ impl State {
                     && self.sync_due()?
                     && let Err(error) = self.sync(false)
                 {
-                    self.emit(Event::CatalogFinished(Err(format!("{error:#}"))));
+                    self.emit(Event::catalog_failed(error));
                 }
             }
             Request::Sync { .. } | Request::RefreshPlaylists if self.writes.running.is_some() => {
