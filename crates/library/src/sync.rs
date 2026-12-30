@@ -32,6 +32,31 @@ impl std::fmt::Display for CatalogProgress {
     }
 }
 
+/// Which absence claims a catalog read can make. Only a complete song
+/// enumeration can establish that a standalone track has disappeared.
+pub(crate) enum ScanCoverage {
+    AllSongs,
+    AlbumDelta { unchanged: HashSet<String> },
+    AlbumFallback,
+}
+
+impl ScanCoverage {
+    pub(crate) fn replaces_album(&self, id: &str) -> bool {
+        match self {
+            Self::AllSongs | Self::AlbumFallback => true,
+            Self::AlbumDelta { unchanged } => !unchanged.contains(id),
+        }
+    }
+
+    fn saved_token<'a>(&self, token: Option<&'a str>) -> Option<&'a str> {
+        match self {
+            Self::AllSongs | Self::AlbumDelta { .. } => token,
+            // Retry song enumeration even if the server scan hasn't changed.
+            Self::AlbumFallback => None,
+        }
+    }
+}
+
 // Request start time in microseconds, monotonic even across clock adjustments.
 static LAST_START: AtomicI64 = AtomicI64::new(0);
 pub(crate) fn init_clock(db: &Connection) -> Result<()> {
@@ -116,24 +141,15 @@ impl Library {
         } else {
             None
         };
-        let (snapshot, unchanged) = client.download(baseline, &progress)?;
+        let (snapshot, coverage) = client.download(baseline, &progress)?;
         progress(CatalogProgress::Saving);
-        self.publish(
-            &snapshot,
-            unchanged.as_ref(),
-            // Retry song enumeration next time if the endpoint was unavailable.
-            token
-                .as_deref()
-                .filter(|_| incremental || unchanged.is_none()),
-            None,
-            started,
-        )
+        self.publish(&snapshot, coverage, token.as_deref(), None, started)
     }
 
     pub fn replace(&mut self, catalog: &Snapshot) -> Result<()> {
         self.publish(
             catalog,
-            None,
+            ScanCoverage::AllSongs,
             None,
             Some(&catalog.playlists),
             request_time(),
@@ -144,7 +160,7 @@ impl Library {
     fn publish(
         &mut self,
         catalog: &Snapshot,
-        unchanged: Option<&HashSet<String>>,
+        coverage: ScanCoverage,
         token: Option<&str>,
         playlists: Option<&[crate::Playlist]>,
         started: i64,
@@ -181,7 +197,7 @@ impl Library {
         };
         let retired = crate::search::cache_path(&tx)?;
         let previous = tx.total_changes();
-        if let Some(unchanged) = unchanged {
+        if !matches!(coverage, ScanCoverage::AllSongs) {
             // Restrict deletion to albums that disappeared or whose complete
             // replacement track list was fetched. Preserve standalone songs.
             let mut changed = tx
@@ -192,7 +208,7 @@ impl Library {
                 catalog
                     .albums
                     .iter()
-                    .filter(|a| !unchanged.contains(&a.id))
+                    .filter(|a| coverage.replaces_album(&a.id))
                     .map(|a| a.id.clone()),
             );
             if !changed.is_empty() {
@@ -278,7 +294,7 @@ impl Library {
         tx.execute(
             "INSERT INTO state VALUES ('server_scan',?)
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
-            [serde_json::to_string(&token)?],
+            [serde_json::to_string(&coverage.saved_token(token))?],
         )?;
         let search_changed = changed && retired != crate::search::cache_path(&tx)?;
         tx.commit()?;
@@ -520,7 +536,13 @@ mod tests {
     #[test]
     fn older_scan_keeps_newer_album_including_its_timer_and_updates_the_rest() -> Result<()> {
         use crate::personal::{Resource, Update};
-        for incremental in [false, true] {
+        for coverage in [
+            ScanCoverage::AllSongs,
+            ScanCoverage::AlbumDelta {
+                unchanged: HashSet::new(),
+            },
+            ScanCoverage::AlbumFallback,
+        ] {
             let dir = tempfile::tempdir()?;
             let mut db = Library::open(dir.path(), None)?;
             let mut writer = db.sync_connection()?;
@@ -543,14 +565,7 @@ mod tests {
                 songs: vec![record("old", "a", ""), record("other", "b", "")],
                 ..Default::default()
             };
-            let unchanged = HashSet::new();
-            assert!(writer.publish(
-                &catalog,
-                incremental.then_some(&unchanged),
-                Some("scan"),
-                None,
-                start
-            )?);
+            assert!(writer.publish(&catalog, coverage, Some("scan"), None, start)?);
             assert_eq!(db.album_info("a")?.unwrap().title, "Fresh");
             assert_eq!(db.album_song_ids("a")?, ["fresh-a"]);
             assert_eq!(db.album_song_ids("new-release")?, ["fresh-new-release"]);
@@ -609,7 +624,7 @@ mod tests {
             songs: vec![record("s", "a", "")],
             ..Default::default()
         };
-        writer.publish(&stale, None, None, None, start)?;
+        writer.publish(&stale, ScanCoverage::AllSongs, None, None, start)?;
         assert!(db.tracks(["s"])?.is_empty());
         assert_eq!(db.album_info("a")?.unwrap().count, 0);
         db.apply_personal(&a, detail("a", &["s"])?, 5)?;
@@ -662,7 +677,7 @@ mod tests {
             artists: vec![record("artist", "", "")],
             ..Default::default()
         };
-        writer.publish(&catalog, None, None, None, start)?;
+        writer.publish(&catalog, ScanCoverage::AllSongs, None, None, start)?;
         assert_eq!(db.artist_albums("artist")?.0[0].title, "Discovered");
         assert!(db.fresh(&artist, 1, 101)?);
         let late = reply()?;
@@ -703,15 +718,21 @@ mod tests {
             ],
             ..Default::default()
         };
-        assert!(writer.publish(&catalog, None, Some("A"), None, 1)?);
+        assert!(writer.publish(&catalog, ScanCoverage::AllSongs, Some("A"), None, 1)?);
         let before = writer.db.total_changes();
-        assert!(!writer.publish(&catalog, None, Some("A"), None, 1)?);
+        assert!(!writer.publish(&catalog, ScanCoverage::AllSongs, Some("A"), None, 1)?);
         assert_eq!(writer.db.total_changes(), before);
 
         catalog.albums.pop();
         catalog.songs = vec![record("b", "two", "new"), record("e", "two", "new")];
         let unchanged = HashSet::from(["one".into()]);
-        assert!(writer.publish(&catalog, Some(&unchanged), Some("A"), None, 1)?);
+        assert!(writer.publish(
+            &catalog,
+            ScanCoverage::AlbumDelta { unchanged },
+            Some("A"),
+            None,
+            1
+        )?);
         assert_eq!(db.album_song_ids("one")?, ["a"]);
         assert_eq!(db.album_song_ids("two")?, ["b", "e"]);
         assert!(db.album_info("three")?.is_none());
@@ -721,10 +742,42 @@ mod tests {
         assert_eq!(db.load::<String>("server_scan")?, "A");
 
         // A subsequent full read also prunes ungrouped songs.
-        assert!(writer.publish(&catalog, None, None, None, 3)?);
+        assert!(writer.publish(&catalog, ScanCoverage::AllSongs, None, None, 3)?);
         assert!(db.album_song_ids("")?.is_empty());
         assert!(db.artist("guest")?.is_empty());
         assert_eq!(db.load::<Option<String>>("server_scan")?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn album_fallback_and_an_empty_delta_keep_singles_but_only_the_delta_keeps_the_token()
+    -> Result<()> {
+        for (coverage, expected) in [
+            (ScanCoverage::AlbumFallback, None),
+            (
+                ScanCoverage::AlbumDelta {
+                    unchanged: HashSet::new(),
+                },
+                Some("A"),
+            ),
+        ] {
+            let root = tempfile::tempdir()?;
+            let mut db = Library::open(root.path(), None)?;
+            let mut catalog = Snapshot {
+                albums: vec![record("album", "", "")],
+                songs: vec![record("old", "album", ""), record("single", "", "")],
+                ..Default::default()
+            };
+            db.publish(&catalog, ScanCoverage::AllSongs, Some("A"), None, 1)?;
+            catalog.songs = vec![record("new", "album", "")];
+            db.publish(&catalog, coverage, Some("A"), None, 2)?;
+            assert_eq!(db.album_song_ids("album")?, ["new"]);
+            assert_eq!(db.album_song_ids("")?, ["single"]);
+            assert_eq!(
+                db.load::<Option<String>>("server_scan")?.as_deref(),
+                expected
+            );
+        }
         Ok(())
     }
 
@@ -736,14 +789,26 @@ mod tests {
             songs: vec![record("a", "one", "artist")],
             ..Default::default()
         };
-        db.publish(&first, None, Some("A"), Some(&first.playlists), 1)?;
+        db.publish(
+            &first,
+            ScanCoverage::AllSongs,
+            Some("A"),
+            Some(&first.playlists),
+            1,
+        )?;
         db.db.execute_batch(
             "CREATE TRIGGER stop_sync BEFORE UPDATE ON state
              WHEN OLD.key='server_scan' BEGIN SELECT RAISE(ABORT,'disk error'); END;",
         )?;
         assert!(
-            db.publish(&Snapshot::default(), None, Some("B"), None, 2)
-                .is_err()
+            db.publish(
+                &Snapshot::default(),
+                ScanCoverage::AllSongs,
+                Some("B"),
+                None,
+                2
+            )
+            .is_err()
         );
         assert_eq!(db.album_song_ids("one")?, ["a"]);
         assert_eq!(db.load::<String>("server_scan")?, "A");
@@ -773,7 +838,13 @@ mod tests {
             songs: vec![record("a", "one", "artist")],
             ..Default::default()
         };
-        db.publish(&first, None, Some("A"), Some(&first.playlists), 1)?;
+        db.publish(
+            &first,
+            ScanCoverage::AllSongs,
+            Some("A"),
+            Some(&first.playlists),
+            1,
+        )?;
         db.stage(&Change {
             base: Some(original),
             local: Some(local.clone()),
@@ -782,7 +853,7 @@ mod tests {
         db.replace_playlists(std::slice::from_ref(&other))?;
         // A catalog read started before the refresh cannot overwrite the new playlist.
         let mut writer = db.sync_connection()?;
-        assert!(!writer.publish(&first, None, Some("A"), None, 1)?);
+        assert!(!writer.publish(&first, ScanCoverage::AllSongs, Some("A"), None, 1)?);
         assert_eq!(db.playlists()?, [local, other]);
         assert!(db.pending()?[0].attempted);
         assert_eq!(db.album_song_ids("one")?, ["a"]);

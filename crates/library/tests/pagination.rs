@@ -96,7 +96,8 @@ fn repeated_song_page_preserves_the_last_good_catalog() -> Result<()> {
 
 #[test]
 fn first_song_page_failure_never_prunes_standalone_tracks() -> Result<()> {
-    for status in [503, 404, 200] {
+    for status in [503, 404, 405, 501, 200] {
+        let unsupported = matches!(status, 404 | 405 | 501);
         let server = Server::http("127.0.0.1:0").unwrap();
         let client = Client::new(Credentials::new(
             &format!("http://{}", server.server_addr()),
@@ -143,7 +144,7 @@ fn first_song_page_failure_never_prunes_standalone_tracks() -> Result<()> {
                 reply("getAlbumList2", json!({"albumList2":{}}));
                 if pass == 0 {
                     receive("search3").respond(Response::empty(status)).unwrap();
-                    if status == 404 {
+                    if unsupported {
                         reply(
                             "getAlbum",
                             json!({"album":{"id":"a","songCount":1,"song":[{"id":"s"}]}}),
@@ -160,10 +161,10 @@ fn first_song_page_failure_never_prunes_standalone_tracks() -> Result<()> {
             }
         });
         let result = db.sync_from(&client, |_| {});
-        assert_eq!(result.is_ok(), status == 404);
+        assert_eq!(result.is_ok(), unsupported);
         assert_eq!(
             db.load::<Option<String>>("server_scan")?,
-            (status != 404).then(|| "previous".into())
+            (!unsupported).then(|| "previous".into())
         );
         assert_eq!(db.tracks(["single"])?.len(), 1);
         db.sync_from(&client, |_| {})?;

@@ -1,4 +1,4 @@
-use crate::{CatalogProgress, Kind, Record};
+use crate::{CatalogProgress, Kind, Record, sync::ScanCoverage};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -451,11 +451,10 @@ impl Client {
         Ok(None)
     }
     pub fn sync(&self, progress: impl Fn(String)) -> Result<Snapshot> {
-        let (mut snapshot, unchanged) =
-            self.download(None, &|stage| progress(stage.to_string()))?;
+        let (mut snapshot, coverage) = self.download(None, &|stage| progress(stage.to_string()))?;
         // A bare Snapshot can be passed to replace(), which prunes all missing IDs.
         ensure!(
-            unchanged.is_none(),
+            matches!(coverage, ScanCoverage::AllSongs),
             "This server only supports album-based sync"
         );
         progress("Reading playlists…".into());
@@ -473,13 +472,12 @@ impl Client {
             .then(|| format!("{} {}", last, text(status, "count")))
     }
 
-    /// None means every song was enumerated. Some limits replacement to albums,
-    /// excluding the listed unchanged IDs (empty for an album-only fallback).
+    /// Keep the scope of the read with its rows until the publication transaction.
     pub(crate) fn download(
         &self,
         baseline: Option<HashMap<String, String>>,
         progress: &impl Fn(CatalogProgress),
-    ) -> Result<(Snapshot, Option<HashSet<String>>)> {
+    ) -> Result<(Snapshot, ScanCoverage)> {
         let mut result = Snapshot::default();
         progress(CatalogProgress::Artists);
         let artists = self.json("getArtists", &[])?;
@@ -517,32 +515,33 @@ impl Client {
                 "The server repeated an album page. Try syncing again"
             );
         }
-        let mut unchanged = HashSet::new();
-        // An album-only read cannot tell us whether standalone tracks disappeared.
-        let tracks = if baseline.is_some() {
-            None
-        } else {
-            self.all_tracks(!ids.is_empty(), progress)?
-        };
-        let albums_only = tracks.is_none();
-        let mut tracks = tracks.unwrap_or_default();
-        let mut missing = Vec::new();
-        for album in &result.albums {
-            if let Some(old) = &baseline
-                && old.get(&album.id) == Some(&serde_json::to_string(album)?)
-            {
-                unchanged.insert(album.id.clone());
-            } else if tracks
-                .get(&album.id)
-                .is_none_or(|rows| rows.is_empty() || rows.len() != album.count)
-            {
-                missing.push(album);
+        let (coverage, mut tracks) = if let Some(old) = baseline {
+            let mut unchanged = HashSet::new();
+            for album in &result.albums {
+                if old.get(&album.id) == Some(&serde_json::to_string(album)?) {
+                    unchanged.insert(album.id.clone());
+                }
             }
-        }
+            (ScanCoverage::AlbumDelta { unchanged }, HashMap::new())
+        } else if let Some(tracks) = self.all_tracks(!ids.is_empty(), progress)? {
+            (ScanCoverage::AllSongs, tracks)
+        } else {
+            (ScanCoverage::AlbumFallback, HashMap::new())
+        };
+        let missing: Vec<_> = result
+            .albums
+            .iter()
+            .filter(|album| {
+                coverage.replaces_album(&album.id)
+                    && tracks
+                        .get(&album.id)
+                        .is_none_or(|rows| rows.is_empty() || rows.len() != album.count)
+            })
+            .collect();
         self.fill_missing(&missing, &mut tracks, progress)?;
         // Merge on the caller in listing order, regardless of completion order.
         for album in &mut result.albums {
-            if unchanged.contains(&album.id) {
+            if !coverage.replaces_album(&album.id) {
                 continue;
             }
             let mut rows = tracks.remove(&album.id).context("Album tracks missing")?;
@@ -560,7 +559,7 @@ impl Client {
             tracks.is_empty(),
             "Song list refers to an unlisted album. Try syncing again"
         );
-        Ok((result, albums_only.then_some(unchanged)))
+        Ok((result, coverage))
     }
     fn fill_missing(
         &self,
@@ -817,7 +816,8 @@ fn album_fallback_is_bounded_and_merges_in_listing_order() -> Result<()> {
     for r in pending.into_iter().rev() {
         respond(r);
     }
-    let (snap, _) = sync.join().unwrap()?;
+    let (snap, coverage) = sync.join().unwrap()?;
+    assert!(matches!(coverage, ScanCoverage::AllSongs));
     let details = received.into_iter().filter_map(|stage| match stage {
         CatalogProgress::AlbumTracks { completed, total } => Some((completed, total)),
         _ => None,
