@@ -146,7 +146,6 @@ impl State {
         self.prefs = prefs.clone();
         self.emit(Event::Preferences(prefs));
         self.queue = self.db.load_queue()?;
-        self.shuffled_source = None;
         self.position = self.db.load("position")?;
         (self.volume, self.muted) = self
             .db
@@ -192,7 +191,11 @@ impl State {
         if self.defer_checkpoint() {
             return Ok(());
         }
-        let staged = self.queue.window.as_ref().and_then(|w| w.staged.clone());
+        let staged = self
+            .queue
+            .window
+            .as_ref()
+            .and_then(|w| w.staged_ids().cloned());
         self.db.save_playback(
             &mut self.queue,
             self.position,
@@ -204,7 +207,7 @@ impl State {
         {
             for entry in &mut self.removals {
                 if let undo::Removal::Queue(removal) = entry {
-                    removal.checkpoint(&ids, w.snapshot);
+                    removal.checkpoint(&ids, w.snapshot());
                 }
             }
         }

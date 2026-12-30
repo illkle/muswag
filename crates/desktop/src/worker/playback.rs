@@ -59,7 +59,7 @@ impl State {
     pub(super) fn transport(&mut self) -> Result<()> {
         // Source refreshes and queue extensions also change the lookahead.
         self.prefetch()?;
-        let queue_tail = self.queue_tail()?;
+        let queue_tail = self.queue.tail(&self.db)?;
         let now = self.queue_items(self.queue.current.iter())?.pop();
         let upcoming = self.queue_page(0)?;
         // A failed read must leave the last published order available for retry.
@@ -447,7 +447,6 @@ impl State {
         name: String,
         shuffle: bool,
     ) -> Result<()> {
-        self.shuffled_source = None;
         self.queue.shuffled = false;
         self.queue.start(ids, (!shuffle).then_some(0));
         self.queue.source_name = name;
@@ -592,8 +591,8 @@ impl State {
                 self.remove_queue_rows(keys)?;
                 self.refresh_source(false)?;
             }
-            Move(keys, before) => self.move_queue_rows(keys, before)?,
-            Shuffle(on) => self.shuffle_source(on)?,
+            Move(keys, before) => self.queue.move_queue_rows(&self.db, keys, before)?,
+            Shuffle(on) => self.queue.shuffle_source(&self.db, on)?,
             ClearManual => {
                 let keys: Vec<_> = self.queue.upcoming()[..self.queue.manual_len()]
                     .iter()

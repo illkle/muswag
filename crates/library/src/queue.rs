@@ -1,6 +1,9 @@
+mod source;
+pub use source::{QueueRows, QueueTail, SourceRef, SourceWindow};
+
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Occurrence {
@@ -91,39 +94,6 @@ pub struct Queue {
     pub window: Option<SourceWindow>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum SourceRef {
-    Favorites,
-    Songs(crate::SongOrder),
-    Playlist(String),
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SourceWindow {
-    pub source: SourceRef,
-    /// The saved source order in SQLite. Older queues acquire it on restore.
-    #[serde(default)]
-    pub snapshot: i64,
-    /// A new source selected while a catalog transaction owns the writer.
-    /// Keep the exact IDs until the next queue checkpoint can freeze them.
-    #[serde(skip)]
-    pub staged: Option<std::sync::Arc<[String]>>,
-    pub start: usize,
-    /// Absolute source offset, independent of edits to the live list.
-    #[serde(default)]
-    pub end: usize,
-    #[serde(default)]
-    pub last: Option<String>,
-    #[serde(default)]
-    pub next: Option<String>,
-    pub has_more: bool,
-    pub seed: Option<u64>,
-    /// When shuffle was disabled after edits, keep the same set of unseen
-    /// IDs, but read them in original source order.
-    #[serde(default)]
-    pub ordered_from: Option<usize>,
-    pub first: Option<(String, usize)>,
-}
-
 /// One reversible edit. The unmaterialized suffix only needs its continuation,
 /// even if the source contains hundreds of thousands of tracks.
 pub struct QueueRemoval {
@@ -132,8 +102,19 @@ pub struct QueueRemoval {
     remaining: Vec<u64>,
     shuffled: bool,
     custom_order: bool,
-    continuation: Option<SourceWindow>,
+    continuation: Option<Continuation>,
     count: usize,
+}
+
+// An Undo entry must not keep an old shuffle permutation alive. Only the
+// source identity and the boundary of its unseen tail need restoring.
+struct Continuation {
+    snapshot: i64,
+    staged: Option<std::sync::Arc<[String]>>,
+    seed: Option<u64>,
+    end: usize,
+    last: Option<String>,
+    next: Option<String>,
 }
 
 impl QueueRemoval {
@@ -153,51 +134,6 @@ impl QueueRemoval {
             window.staged = None;
             window.snapshot = snapshot;
         }
-    }
-}
-
-impl SourceWindow {
-    pub fn last_entry(&self, db: &crate::Library) -> anyhow::Result<Option<(usize, String)>> {
-        use rusqlite::OptionalExtension;
-        if let Some(ids) = &self.staged {
-            return Ok(ids.last().map(|id| (ids.len(), id.clone())));
-        }
-        Ok(db.db.query_row(
-            "SELECT position+1,id FROM queue_source WHERE snapshot=? ORDER BY position DESC LIMIT 1",
-            [self.snapshot],
-            |r| Ok((r.get::<_, u32>(0)? as usize, r.get(1)?)),
-        ).optional()?)
-    }
-
-    pub fn read(
-        &self,
-        db: &crate::Library,
-        range: std::ops::Range<usize>,
-    ) -> anyhow::Result<Vec<String>> {
-        if let Some(ids) = &self.staged {
-            return Ok(ids
-                .get(range.start..range.end.min(ids.len()))
-                .unwrap_or_default()
-                .to_vec());
-        }
-        db.queued_source(self.snapshot, range)
-    }
-
-    pub fn offset(
-        &self,
-        db: &crate::Library,
-        id: &str,
-        index: usize,
-    ) -> anyhow::Result<Option<usize>> {
-        if let Some(ids) = &self.staged {
-            return Ok(ids
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| *s == id)
-                .min_by_key(|(i, _)| i.abs_diff(index))
-                .map(|(i, _)| i));
-        }
-        db.queued_offset(self.snapshot, id, index)
     }
 }
 
@@ -616,7 +552,7 @@ impl Queue {
         self.edit(keys, None);
     }
 
-    pub fn take_queued(
+    fn take_queued(
         &mut self,
         keys: &[u64],
         source_end: Option<(usize, String)>,
@@ -629,11 +565,16 @@ impl Queue {
             && w.has_more
             && end > w.end
         {
-            continuation = Some(w.clone());
+            continuation = Some(Continuation {
+                snapshot: w.snapshot,
+                staged: w.staged.clone(),
+                seed: w.seed,
+                end: w.end,
+                last: w.last.replace(last),
+                next: w.next.take(),
+            });
             count = end - w.end;
             w.end = end;
-            w.last = Some(last);
-            w.next = None;
             w.has_more = false;
             self.custom_order = true;
             self.rewrite_items();
@@ -678,7 +619,7 @@ impl Queue {
             w.end = old.end;
             w.last = old.last;
             w.next = old.next;
-            w.has_more = old.has_more;
+            w.has_more = true;
         }
         self.custom_order = undo.custom_order;
         let mut rest = self.items.split_off(self.cursor).into_iter();
@@ -730,9 +671,6 @@ impl Queue {
     pub fn custom_order(&self) -> bool {
         self.custom_order
     }
-    pub fn has_frozen_draws(&self) -> bool {
-        !self.shuffle_prefix.is_empty()
-    }
     pub fn anchor(&self) -> Option<&Occurrence> {
         self.items[..self.cursor].iter().rev().find(|o| !o.added)
     }
@@ -743,18 +681,18 @@ impl Queue {
                 .filter(|o| !o.added)
                 .count()
     }
-    pub fn set_window(&mut self, window: SourceWindow) {
+    fn set_window(&mut self, window: SourceWindow) {
         self.window = Some(window);
         self.rewrite_items();
     }
-    pub fn needs_history(&self) -> bool {
+    fn needs_history(&self) -> bool {
         self.cursor <= 2 && self.window.as_ref().is_some_and(|w| w.start > 0)
     }
     fn reset_shuffle_prefix(&mut self) {
         self.prefix_changed |= !self.shuffle_prefix.is_empty();
         self.shuffle_prefix.clear();
     }
-    pub fn freeze_shuffle(&mut self, order: &[(usize, String)]) {
+    fn freeze_shuffle(&mut self, order: &[(usize, String)]) {
         let Some(window) = self.window.as_ref() else {
             return;
         };
@@ -773,44 +711,7 @@ impl Queue {
         }
     }
 
-    /// Keep the loaded prefix in draw order, including deleted queue items.
-    /// Reserve exact duplicate occurrences before matching legacy entries.
-    pub fn reconcile_shuffle(&self, seed: u64, ids: &mut Vec<(usize, String)>) -> usize {
-        if self.window.as_ref().and_then(|w| w.seed) != Some(seed) || self.shuffle_prefix.is_empty()
-        {
-            return 0;
-        }
-        let positions = source_positions(ids, self.shuffle_prefix.iter().map(Draw::id));
-        let mut used = HashSet::new();
-        let mut unmatched = HashMap::<&str, VecDeque<usize>>::new();
-        let mut prefix = Vec::with_capacity(self.shuffle_prefix.len());
-        for draw in &self.shuffle_prefix {
-            let id = draw.id();
-            let rank = match draw {
-                Draw::Occurrence(_, n) => positions[id].get(*n).copied(),
-                Draw::Legacy(_) => None,
-            };
-            let rank = rank.filter(|&rank| used.insert(rank));
-            if rank.is_none() {
-                unmatched.entry(id).or_default().push_back(prefix.len());
-            }
-            prefix.push((rank.unwrap_or(usize::MAX), id.to_owned()));
-        }
-        ids.retain(|(rank, id)| {
-            if used.contains(rank) {
-                return false;
-            }
-            if let Some(i) = unmatched.get_mut(id.as_str()).and_then(VecDeque::pop_front) {
-                prefix[i].0 = *rank;
-                return false;
-            }
-            true
-        });
-        prefix.append(ids);
-        *ids = prefix;
-        self.shuffle_prefix.len()
-    }
-    pub fn extend(&mut self, ids: Vec<String>) {
+    fn extend(&mut self, ids: Vec<String>) {
         let start = self.items.len();
         // Preserve the absolute draw number even after trimming history, deleting
         // tracks or inserting manual items. A song ID can occur more than once.
@@ -830,7 +731,7 @@ impl Queue {
             self.items[start..].shuffle(&mut rand::rng());
         }
     }
-    pub fn restore_ranks(&mut self, loaded: &[(usize, String)]) {
+    fn restore_ranks(&mut self, loaded: &[(usize, String)]) {
         self.rewrite_items();
         for o in &mut self.items[self.cursor..] {
             if !o.added
@@ -850,7 +751,7 @@ impl Queue {
     }
     /// During ordinary playback the source can supply older history again.
     /// Keep a custom history intact, including inserts and reordered songs.
-    pub fn trim_history(&mut self, keep: usize) {
+    fn trim_history(&mut self, keep: usize) {
         let Some(window) = &mut self.window else {
             return;
         };
@@ -862,7 +763,7 @@ impl Queue {
             self.rewrite_items();
         }
     }
-    pub fn prepend_history(&mut self, ids: Vec<String>) {
+    fn prepend_history(&mut self, ids: Vec<String>) {
         let first = self
             .window
             .as_ref()
@@ -905,7 +806,7 @@ impl Queue {
 
     /// Rebuild an unedited source on shuffle, retaining the playing key
     /// and explicit inserts at their distances from the playhead.
-    pub fn replace_order(&mut self, window: SourceWindow, ids: Vec<String>, gap: usize) {
+    fn replace_order(&mut self, window: SourceWindow, ids: Vec<String>, gap: usize) {
         self.reset_shuffle_prefix();
         let anchor = self.anchor().cloned();
         let added = self
@@ -1143,7 +1044,10 @@ mod tests {
         let mut draws = [(3, "a"), (0, "a"), (1, "c"), (2, "b"), (4, "a")]
             .map(|(i, id)| (i, id.to_owned()))
             .to_vec();
-        assert_eq!(queue.reconcile_shuffle(42, &mut draws), 3);
+        assert_eq!(
+            SourceWindow::reconcile_shuffle(&queue.shuffle_prefix, &mut draws),
+            3
+        );
         assert_eq!(
             draws.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
             [3, 2, 0, 1, 4]
@@ -1160,19 +1064,12 @@ mod tests {
         let key = db.snapshot_ids(&ids)?;
         let mut q = Queue::default();
         q.start(ids[..2].to_vec(), Some(0));
-        q.window = Some(SourceWindow {
-            source: SourceRef::Playlist("mix".into()),
-            snapshot: key,
-            staged: None,
-            start: 0,
-            end: 2,
-            last: Some("b".into()),
-            next: Some("a".into()),
-            has_more: true,
-            seed: None,
-            ordered_from: None,
-            first: None,
-        });
+        let mut window = SourceWindow::saved(SourceRef::Playlist("mix".into()), key);
+        window.end = 2;
+        window.last = Some("b".into());
+        window.next = Some("a".into());
+        window.has_more = true;
+        q.window = Some(window);
         db.save_queue(&mut q, 0., (70, false))?;
         assert_eq!(db.snapshot_ids(&ids)?, key);
         for changed in [

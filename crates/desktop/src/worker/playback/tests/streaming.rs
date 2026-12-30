@@ -386,7 +386,7 @@ fn playback_controls_reach_mpv_before_catalog_publication_finishes() -> Result<(
     )));
     let play = before_start.elapsed();
     assert_eq!(s.queue.current.as_ref().unwrap().id, "new");
-    assert!(s.queue.window.as_ref().unwrap().staged.is_some());
+    assert!(s.queue.window.as_ref().unwrap().staged_ids().is_some());
     until(&mut s, &rx, |s| {
         s.playing && !s.buffering && s.position > 0.1
     })?;
@@ -401,7 +401,7 @@ fn playback_controls_reach_mpv_before_catalog_publication_finishes() -> Result<(
     let saved = writer.load_queue()?;
     assert_eq!(saved.current.unwrap().id, "new");
     assert_eq!(
-        writer.queued_source(saved.window.unwrap().snapshot, 0..10)?,
+        writer.queued_source(saved.window.unwrap().snapshot(), 0..10)?,
         ["new"]
     );
     Ok(())

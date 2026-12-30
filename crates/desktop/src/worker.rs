@@ -403,7 +403,6 @@ struct State {
     images: Sender<covers::Command>,
     client: Option<Client>,
     queue: Queue,
-    shuffled_source: Option<Vec<(usize, String)>>,
     engine: Option<engine::Engine>,
     probe: u64,
     player: Option<Player>,
@@ -456,7 +455,6 @@ impl State {
             images,
             client: None,
             queue: Queue::default(),
-            shuffled_source: None,
             engine: None,
             probe: 0,
             player: None,
@@ -709,7 +707,7 @@ impl State {
                     .copied()
                     .eq(self.queue.upcoming().iter().map(|o| o.key))
                 {
-                    self.extend_queue()?;
+                    self.queue.extend_source(&self.db)?;
                 }
                 self.persist()?;
                 self.transport()?;
@@ -722,7 +720,7 @@ impl State {
                 self.control(Control::Enqueue(ids, before))?;
             }
             Request::InsertQueued(generation, keys, gap) => {
-                let ids = self.queued_ids(keys)?;
+                let ids = self.queue.queued_ids(&self.db, keys)?;
                 self.emit(Event::InsertQueued(generation, gap, ids));
             }
             // The run loop handles shutdown. Other unmatched replies are stale.

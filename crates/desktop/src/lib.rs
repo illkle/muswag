@@ -25,11 +25,13 @@ pub use icons::*;
 pub use image::RgbaImage;
 pub use item::{Item, time};
 pub use layout::*;
-pub use muswag_library::{AlbumOrder, CatalogProgress, QueueGap, SongField, SongOrder};
+pub use muswag_library::{
+    AlbumOrder, CatalogProgress, QueueGap, QueueRows, QueueTail, SongField, SongOrder,
+};
 use pages::PageCache;
 pub use pages::{PageSlot, ReadKey};
 pub use search::{Search, SearchHit};
-pub use selection::{AddTo, QueueRows, QueueTail, SelectedRows, Selection};
+pub use selection::{AddTo, SelectedRows, Selection};
 pub use settings::{CatalogSync, CoverCache, NumericSetting, RefreshPage, Section, SyncState};
 pub use worker::{Event, Page, Transport};
 

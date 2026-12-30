@@ -95,7 +95,7 @@ impl State {
     pub(super) fn select_rows(&mut self, rows: SelectedRows, dest: Destination) -> Result<()> {
         let (kind, ids) = match rows {
             SelectedRows::Queued(rows) => {
-                let songs = self.queued_ids(rows)?;
+                let songs = self.queue.queued_ids(&self.db, rows)?;
                 if songs.is_empty() {
                     match dest {
                         Destination::Create(_) => bail!("Selected queue items have changed"),

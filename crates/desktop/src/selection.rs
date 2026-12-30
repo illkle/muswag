@@ -94,54 +94,6 @@ impl Selection {
     }
 }
 
-/// The number of occurrences still in the source snapshot, outside the UI.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub struct QueueTail {
-    pub snapshot: i64,
-    pub count: usize,
-}
-
-impl QueueTail {
-    pub fn follows(self, before: Self, loaded: usize) -> bool {
-        self.snapshot == before.snapshot && self.count + loaded == before.count
-    }
-}
-
-/// A Ctrl+A action covers the rest of the paged playback source as well.
-/// Keep its loaded prefix so an in-flight page can be included without
-/// applying the action to an unrelated order.
-#[derive(Clone, Default)]
-pub struct QueueRows {
-    pub keys: Vec<u64>,
-    pub remaining: Option<(Arc<[u64]>, QueueTail)>,
-}
-
-impl From<Vec<u64>> for QueueRows {
-    fn from(keys: Vec<u64>) -> Self {
-        Self {
-            keys,
-            remaining: None,
-        }
-    }
-}
-
-impl QueueRows {
-    pub fn all(upcoming: &Arc<[u64]>, tail: QueueTail) -> Self {
-        Self {
-            keys: upcoming.to_vec(),
-            remaining: (tail.count > 0).then(|| (upcoming.clone(), tail)),
-        }
-    }
-
-    pub fn len(&self) -> usize {
-        self.keys.len() + self.remaining.as_ref().map_or(0, |(_, tail)| tail.count)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-}
-
 impl<I> Model<I> {
     // A delayed type-ahead match or album page must not reselect a row
     // after the user has switched to the queue.

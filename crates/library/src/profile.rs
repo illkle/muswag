@@ -548,7 +548,7 @@ mod tests {
             assert!(
                 matches!(w.source,crate::SourceRef::Songs(order) if order==crate::SongOrder::parse("album-desc"))
             );
-            assert_eq!(w.snapshot, 0);
+            assert_eq!(w.snapshot(), 0);
             assert!(db.stars()?.is_empty());
             assert!(db.personal_pending(None)?.is_empty());
         }
@@ -628,8 +628,8 @@ mod tests {
             for _ in 0..2 {
                 let db = Library::open(dir.path(), None)?;
                 let w = db.load_queue()?.window.unwrap();
-                assert_eq!(serde_json::to_value(w.source)?, expected);
-                assert_eq!(db.queued_source(w.snapshot, 0..10)?, ["a", "b"]);
+                assert_eq!(serde_json::to_value(&w.source)?, expected);
+                assert_eq!(db.queued_source(w.snapshot(), 0..10)?, ["a", "b"]);
                 let pending = db.personal_pending(None)?;
                 assert_eq!((pending.edits, pending.listens), (1, 1));
                 assert_eq!(db.artist_extras("artist")?[0].id, "new");
@@ -664,7 +664,7 @@ mod tests {
         db.want_star(crate::personal::Media::Song, "a", false)?;
         let w = db.load_queue()?.window.unwrap();
         assert!(matches!(w.source, crate::SourceRef::Favorites));
-        assert_eq!(db.queued_source(w.snapshot, 0..10)?, ["a", "b"]);
+        assert_eq!(db.queued_source(w.snapshot(), 0..10)?, ["a", "b"]);
         Ok(())
     }
 

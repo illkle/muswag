@@ -293,19 +293,13 @@ fn saved_source_retains_unloaded_tracks_until_the_queue_is_replaced() -> Result<
     db.apply_personal(&Resource::Favorites, data, 1)?;
     let mut queue = crate::Queue::default();
     queue.start(vec!["a".into()], Some(0));
-    queue.window = Some(crate::SourceWindow {
-        source: crate::SourceRef::Favorites,
-        snapshot: db.snapshot_favorites()?,
-        staged: None,
-        start: 0,
-        end: 1,
-        last: Some("a".into()),
-        next: Some("b".into()),
-        has_more: true,
-        seed: None,
-        ordered_from: None,
-        first: None,
-    });
+    let mut window =
+        crate::SourceWindow::saved(crate::SourceRef::Favorites, db.snapshot_favorites()?);
+    window.end = 1;
+    window.last = Some("a".into());
+    window.next = Some("b".into());
+    window.has_more = true;
+    queue.window = Some(window);
     db.save_queue(&mut queue, 0., (80, false))?;
     let removed = db.apply_personal(&Resource::Favorites, Update::default(), 2)?;
     assert!(!removed.fallback_tracks_changed);

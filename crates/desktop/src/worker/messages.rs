@@ -1,5 +1,5 @@
 use super::*;
-use crate::selection::{QueueRows, SelectedRows};
+use crate::{QueueRows, SelectedRows};
 
 #[derive(Default)]
 pub struct Page {
