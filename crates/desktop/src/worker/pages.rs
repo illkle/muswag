@@ -11,6 +11,29 @@ pub(super) struct Cursor {
 }
 
 impl State {
+    /// Keep a position for each occurrence, including repeated and missing IDs.
+    /// The catalog resolves the whole page against one SQLite snapshot.
+    pub(super) fn track_rows<'a>(
+        &self,
+        ids: impl Iterator<Item = &'a String> + Clone,
+    ) -> Result<Vec<Item>> {
+        let mut available = self.db.tracks(ids.clone())?.into_iter().peekable();
+        Ok(ids
+            .map(|id| {
+                if let Some(record) = available.next_if(|song| song.id == *id) {
+                    Item::from(record)
+                } else {
+                    Item {
+                        id: id.clone(),
+                        title: "Unavailable song".into(),
+                        unavailable: true,
+                        ..Default::default()
+                    }
+                }
+            })
+            .collect())
+    }
+
     fn songs_page(&mut self, order: SongOrder, start: usize) -> Result<Page> {
         let count = self.song_count.is_none();
         let mut result = None;
@@ -191,22 +214,7 @@ impl State {
                     });
                 }
                 let ids: Vec<_> = p.songs.iter().skip(start).take(PAGE).cloned().collect();
-                let mut available = self.db.tracks(&ids)?.into_iter().peekable();
-                page.rows = ids
-                    .into_iter()
-                    .map(|id| {
-                        if let Some(row) = available.next_if(|song| song.id == id) {
-                            Item::from(row)
-                        } else {
-                            Item {
-                                id,
-                                title: "Unavailable song".into(),
-                                unavailable: true,
-                                ..Default::default()
-                            }
-                        }
-                    })
-                    .collect();
+                page.rows = self.track_rows(ids.iter())?;
                 return Ok(page);
             }
         };

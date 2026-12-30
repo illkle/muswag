@@ -1,5 +1,4 @@
 use super::*;
-use muswag_library::Kind;
 
 mod playlists;
 pub(super) use playlists::PlaylistMenu;
@@ -68,12 +67,7 @@ impl Target {
             Self::Source(Source::Album(..)) => Some(Media::Album),
             Self::Source(Source::Playlist(_)) => None,
             Self::Source(_) => Some(Media::Song),
-            Self::Hit { item, .. } => match item.search_kind? {
-                Kind::Song => Some(Media::Song),
-                Kind::Artist => Some(Media::Artist),
-                Kind::Album => Some(Media::Album),
-                Kind::Playlist => None,
-            },
+            Self::Hit { item, .. } => item.hit_media(),
         }
     }
 }
@@ -252,11 +246,13 @@ impl Music {
         tx.instant();
     }
 
-    fn send_to(&mut self, list: Option<String>, gap: QueueGap, tx: &mut Tx) {
+    fn send_to(&mut self, target: AddTo, tx: &mut Tx) {
         match self.target.clone() {
-            Target::Hit { item, .. } => self.m.add_result(&item, list, gap),
-            Target::Source(source) if gap == QueueGap::Next => self.queue_drop(&source, gap),
-            Target::Source(source) => self.add_to(&source, list),
+            Target::Hit { item, .. } => self.m.add_result(&item, target),
+            Target::Source(source) if matches!(target, AddTo::Queue(QueueGap::Next)) => {
+                self.queue_drop(&source, QueueGap::Next)
+            }
+            Target::Source(source) => self.add_to(&source, target),
         }
         self.close_menu(tx);
         self.refresh_library();
@@ -264,17 +260,13 @@ impl Music {
 
     fn new_playlist_action(&self) -> A {
         match &self.target {
-            Target::Hit { item, .. } => self
-                .target
-                .media()
-                .map_or(A::Create, |kind| A::CreateWithMedia(kind, item.id.clone())),
-            Target::Source(source) => match source {
-                Source::Queued(k) => A::CreateQueued(self.queue_keys(*k)),
-                Source::Track(id) => A::CreateWithSongs(vec![id.clone()]),
-                Source::Album(id, None) => A::CreateWithMedia(Media::Album, id.clone()),
-                Source::Album(_, Some(_)) | Source::Rows(_) => A::CreateSelected,
-                Source::Playlist(_) => A::Create,
-            },
+            Target::Hit { item, .. } => item.hit_media().map_or(A::Create, |kind| {
+                A::CreateWith(SelectedRows::one(kind, &item.id))
+            }),
+            Target::Source(Source::Playlist(_)) => A::Create,
+            Target::Source(source) => self
+                .source_rows(source)
+                .map_or(A::CreateSelected, A::CreateWith),
         }
     }
 
@@ -367,8 +359,8 @@ impl Music {
             };
         }
         entry.on_press(move |s: &mut Music, tx: &mut Tx| match &command {
-            Command::Next => s.send_to(None, QueueGap::Next, tx),
-            Command::Enqueue => s.send_to(None, QueueGap::Enqueue, tx),
+            Command::Next => s.send_to(AddTo::Queue(QueueGap::Next), tx),
+            Command::Enqueue => s.send_to(AddTo::Queue(QueueGap::Enqueue), tx),
             Command::Playlists { .. } => s.open_playlists(tx),
             Command::Act(action) => s.act(action.clone(), tx),
         })

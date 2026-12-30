@@ -48,6 +48,15 @@ impl Item {
         }
     }
 
+    pub fn hit_media(&self) -> Option<crate::Media> {
+        match self.search_kind? {
+            Kind::Artist => Some(crate::Media::Artist),
+            Kind::Album => Some(crate::Media::Album),
+            Kind::Song => Some(crate::Media::Song),
+            Kind::Playlist => None,
+        }
+    }
+
     pub fn hit_target(&self) -> Option<View> {
         let id = self.id.clone();
         let name = self.title.clone();
@@ -152,22 +161,14 @@ impl Search {
     }
 }
 impl<I> Model<I> {
-    pub fn add_result(&self, item: &Item, playlist: Option<String>, gap: crate::QueueGap) {
-        let kind = match item.search_kind {
-            Some(Kind::Song) => crate::Media::Song,
-            Some(Kind::Album) => crate::Media::Album,
-            Some(Kind::Artist) => crate::Media::Artist,
-            Some(Kind::Playlist) if playlist.is_none() => {
-                self.enqueue_playlist_before(&item.id, gap);
-                return;
-            }
-            _ => return,
-        };
-        self.send(Request::Selection(
-            crate::selection::SelectedRows::Items(kind, vec![item.id.clone()]),
-            playlist,
-            gap,
-        ));
+    pub fn add_result(&self, item: &Item, target: crate::AddTo) {
+        if let Some(kind) = item.hit_media() {
+            self.add_rows(crate::SelectedRows::one(kind, &item.id), target);
+        } else if item.search_kind == Some(Kind::Playlist)
+            && let crate::AddTo::Queue(gap) = target
+        {
+            self.enqueue_playlist_before(&item.id, gap);
+        }
     }
 
     pub(super) fn activate_hit(&mut self, index: usize, play: bool) {

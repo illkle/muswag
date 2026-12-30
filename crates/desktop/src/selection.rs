@@ -2,8 +2,16 @@
 use super::*;
 use std::collections::BTreeSet;
 
+/// Appending to a playlist and choosing a gap in playback are mutually exclusive.
+#[derive(Clone)]
+pub enum AddTo {
+    Queue(QueueGap),
+    Playlist(String),
+}
+
 #[derive(Clone)]
 pub enum SelectedRows {
+    Queued(QueueRows),
     Items(Media, Vec<String>),
     Ranges {
         view: View,
@@ -16,6 +24,12 @@ pub enum SelectedRows {
         entries: Arc<[Playlist]>,
         ranges: Vec<Range<u32>>,
     },
+}
+
+impl SelectedRows {
+    pub fn one(kind: Media, id: &str) -> Self {
+        Self::Items(kind, vec![id.to_owned()])
+    }
 }
 
 /// A selection is keyed by row number in the library and by occurrence in
@@ -203,20 +217,18 @@ impl<I> Model<I> {
             }
         }
     }
-    pub fn enqueue_before(&self, before: QueueGap) {
-        self.add(None, before)
+    pub fn add_rows(&self, rows: SelectedRows, target: AddTo) {
+        self.send(Request::Selection(rows, worker::Destination::Add(target)));
     }
-    pub(super) fn add(&self, playlist: Option<String>, before: QueueGap) {
+
+    pub(super) fn add_selection(&self, target: AddTo) {
         if self.view.is_search() {
             if let Some(item) = self.selected.cursor.and_then(|i| self.item(i)) {
-                self.add_result(item, playlist, before);
+                self.add_result(item, target);
             }
-            return;
+        } else if !self.selected.rows.is_empty() {
+            self.add_rows(self.selected_rows(), target);
         }
-        if self.selected.rows.is_empty() {
-            return;
-        }
-        self.send(Request::Selection(self.selected_rows(), playlist, before));
     }
 
     pub(super) fn selected_rows(&self) -> SelectedRows {

@@ -371,11 +371,10 @@ fn playlist_selection_includes_unloaded_pages_and_edits_invalidate_history() {
     assert!(matches!(requests.try_recv(), Ok(Request::Page(_, _, 400))));
     m.selected.select(0, false, false);
     m.selected.select(499, true, false);
-    m.act(Action::Add);
+    m.act(Action::Add(AddTo::Queue(QueueGap::Enqueue)));
     let Request::Selection(
         selection::SelectedRows::Playlist { id, ranges, .. },
-        None,
-        QueueGap::Enqueue,
+        worker::Destination::Add(AddTo::Queue(QueueGap::Enqueue)),
     ) = requests.try_recv().unwrap()
     else {
         panic!()
@@ -450,8 +449,10 @@ fn playlist_creation_captures_the_selection_when_the_dialog_opens() {
     model.form.fields[0].1 = "Long mix".into();
     model.selected = Selection::default();
     model.act(Action::Submit);
-    let Request::CreateSelected(p, selection::SelectedRows::Ranges { ranges, .. }) =
-        requests.try_recv().unwrap()
+    let Request::Selection(
+        selection::SelectedRows::Ranges { ranges, .. },
+        worker::Destination::Create(p),
+    ) = requests.try_recv().unwrap()
     else {
         panic!()
     };

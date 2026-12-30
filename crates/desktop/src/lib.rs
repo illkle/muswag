@@ -24,7 +24,7 @@ pub use item::{Item, time};
 pub use layout::*;
 pub use muswag_library::{AlbumOrder, CatalogProgress, QueueGap, SongField, SongOrder};
 pub use search::{Search, SearchHit};
-pub use selection::{QueueRows, QueueTail, Selection};
+pub use selection::{AddTo, QueueRows, QueueTail, SelectedRows, Selection};
 pub use settings::{AUDIO_LIMIT, CatalogSync, CoverCache, Section, SyncState, setting_error};
 pub use worker::{Event, Page, Transport};
 

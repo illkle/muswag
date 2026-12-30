@@ -136,7 +136,7 @@ impl Music {
                                         if !matches!(source, Source::Playlist(_)) =>
                                     {
                                         if dropping {
-                                            s.add_to(&source, Some(id.clone()))
+                                            s.add_to(&source, AddTo::Playlist(id.clone()))
                                         } else if let Some(drag) = &mut s.dragging {
                                             drag.playlist = Some(id.clone());
                                         }
@@ -278,52 +278,46 @@ impl Music {
         (rows.len() > 1 && rows.contains(&index)).then_some(rows.len())
     }
     pub(super) fn queue_drop(&mut self, source: &Source, before: QueueGap) {
+        // A drop moves upcoming occurrences. Add to queue always copies them.
+        if let Source::Queued(key) = source {
+            let keys = self.pending_selection(*key);
+            if !keys.is_empty() {
+                self.m.act(A::MoveQueued(keys, before));
+                return;
+            }
+        }
+        self.add_to(source, AddTo::Queue(before));
+    }
+
+    // A row or multi-album selection is captured when the action is invoked.
+    // Standalone items and queue occurrences already have stable identities.
+    pub(super) fn source_rows(&self, source: &Source) -> Option<SelectedRows> {
         match source {
-            Source::Queued(key) => {
-                let keys = self.pending_selection(*key);
-                if keys.is_empty() {
-                    self.m.enqueue_queued_before(self.queue_keys(*key), before);
-                } else {
-                    self.m.act(A::MoveQueued(keys, before));
-                }
-            }
-            Source::Album(_, Some(i)) if self.selected_albums(*i).is_some() => {
-                self.m.enqueue_before(before)
-            }
-            Source::Album(id, _) => self.m.drop_album_before(id.clone(), before),
-            Source::Track(id) => self.m.drop_song_before(id.clone(), before),
-            Source::Playlist(id) => self.m.enqueue_playlist_before(id, before),
-            Source::Rows(i) => {
-                if !self.m.selected.rows.contains(i) {
-                    self.m.selected.select(*i, false, false);
-                }
-                self.m.enqueue_before(before)
-            }
+            Source::Track(id) => Some(SelectedRows::one(Media::Song, id)),
+            Source::Album(_, Some(i)) if self.selected_albums(*i).is_some() => None,
+            Source::Album(id, _) => Some(SelectedRows::one(Media::Album, id)),
+            Source::Queued(key) => Some(SelectedRows::Queued(self.queue_keys(*key))),
+            Source::Rows(_) | Source::Playlist(_) => None,
         }
     }
-    pub(super) fn add_to(&mut self, source: &Source, playlist: Option<String>) {
-        if let Some(target) = playlist {
-            match source {
-                Source::Album(_, Some(i)) if self.selected_albums(*i).is_some() => {
-                    self.m.act(A::Append(target))
-                }
-                Source::Album(id, _) => self.m.drop_album(id.clone(), Some(target)),
-                Source::Track(id) => self.m.drop_song(id.clone(), Some(target)),
-                Source::Queued(k) => self.m.append_queued(self.queue_keys(*k), target),
-                Source::Playlist(_) => (),
-                Source::Rows(i) => {
-                    if !self.m.selected.rows.contains(i) {
-                        self.m.selected.select(*i, false, false);
-                    }
-                    self.m.act(A::Append(target));
-                }
+
+    pub(super) fn add_to(&mut self, source: &Source, target: AddTo) {
+        if let Source::Playlist(id) = source {
+            if let AddTo::Queue(gap) = target {
+                self.m.enqueue_playlist_before(id, gap);
             }
-        } else if let Source::Queued(key) = source {
-            self.m.enqueue_queued(self.queue_keys(*key));
+        } else if let Some(rows) = self.source_rows(source) {
+            self.m.add_rows(rows, target);
         } else {
-            self.queue_drop(source, QueueGap::Enqueue)
+            if let Source::Rows(i) = source
+                && !self.m.selected.rows.contains(i)
+            {
+                self.m.selected.select(*i, false, false);
+            }
+            self.m.act(A::Add(target));
         }
     }
+
     fn insert(&mut self, source: &Source, gap: usize) {
         match source {
             Source::Rows(i) => {

@@ -148,7 +148,10 @@ impl Music {
             "enter" => {
                 if let Some(cursor) = q.selected.cursor {
                     if cmd && shift {
-                        self.m.enqueue_queued(q.capture(order, &self.m));
+                        self.m.add_rows(
+                            SelectedRows::Queued(q.capture(order, &self.m)),
+                            AddTo::Queue(QueueGap::Enqueue),
+                        );
                     } else if cmd {
                         q.select(order, cursor, false, true);
                     } else {

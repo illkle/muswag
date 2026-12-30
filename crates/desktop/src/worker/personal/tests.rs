@@ -172,12 +172,12 @@ fn uncatalogued_selection_waits_for_the_open_album_and_keeps_original_ids() -> R
         let r = Resource::Album("new".into());
         state.personal.running.insert(r.clone());
         state.db.want_star(Media::Album, "new", true)?;
-        state.handle(Request::Selection(
-            crate::selection::SelectedRows::Items(Media::Album, vec!["new".into()]),
-            None,
-            QueueGap::Enqueue,
-        ))?;
-        state.handle(Request::AddAlbum("new".into(), None, QueueGap::Enqueue))?;
+        for _ in 0..2 {
+            state.handle(Request::Selection(
+                crate::SelectedRows::Items(Media::Album, vec!["new".into()]),
+                Destination::Add(AddTo::Queue(QueueGap::Enqueue)),
+            ))?;
+        }
         assert_eq!(state.personal.selections.len(), 2);
         assert!(state.queue.upcoming().is_empty());
         state.db.want_star(Media::Album, "new", false)?;

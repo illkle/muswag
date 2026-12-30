@@ -14,19 +14,13 @@ pub enum Dialog {
     Edit,
     Delete,
 }
-enum Seed {
-    Selected(crate::selection::SelectedRows),
-    Songs(Vec<String>),
-    Queued(crate::QueueRows),
-}
-
 #[derive(Default)]
 pub struct Form {
     pub fields: Vec<(&'static str, String)>,
     pub focus: usize,
     pub public: bool,
     pub original: Option<Playlist>,
-    seed: Option<Seed>,
+    seed: Option<crate::SelectedRows>,
 }
 impl<I> Model<I> {
     pub fn current_playlist(&self) -> Option<&Playlist> {
@@ -64,13 +58,7 @@ impl<I> Model<I> {
                 };
                 self.dialog = Some(Login);
             }
-            A::Create
-            | A::CreateSelected
-            | A::CreateWithSongs(_)
-            | A::CreateWithMedia(..)
-            | A::CreateQueued(_)
-            | A::Edit(_)
-            | A::Delete(_) => {
+            A::Create | A::CreateSelected | A::CreateWith(_) | A::Edit(_) | A::Delete(_) => {
                 let (dialog, id) = match &a {
                     A::Delete(id) => (Delete, Some(id)),
                     A::Edit(id) => (Edit, Some(id)),
@@ -102,12 +90,8 @@ impl<I> Model<I> {
                 }
                 form.original = original;
                 form.seed = match a {
-                    A::CreateSelected => Some(Seed::Selected(self.selected_rows())),
-                    A::CreateWithSongs(ids) => Some(Seed::Songs(ids)),
-                    A::CreateWithMedia(kind, id) => Some(Seed::Selected(
-                        crate::selection::SelectedRows::Items(kind, vec![id]),
-                    )),
-                    A::CreateQueued(keys) => Some(Seed::Queued(keys)),
+                    A::CreateSelected => Some(self.selected_rows()),
+                    A::CreateWith(rows) => Some(rows),
                     _ => None,
                 };
                 self.form = form;
@@ -171,23 +155,16 @@ impl<I> Model<I> {
                         p.comment.clone_from(comment);
                     }
                     p.public = self.form.public;
-                    match self.form.seed.as_ref() {
-                        Some(Seed::Selected(rows)) => {
-                            self.send(Request::CreateSelected(p, rows.clone()));
-                        }
-                        Some(Seed::Queued(keys)) => {
-                            self.send(Request::CreateQueued(p, keys.clone()))
-                        }
-                        songs => {
-                            if let Some(Seed::Songs(ids)) = songs {
-                                p.songs.clone_from(ids);
-                            }
-                            self.change(base, Some(p));
-                            return;
-                        }
+                    if let Some(rows) = self.form.seed.take() {
+                        self.send(Request::Selection(
+                            rows,
+                            crate::worker::Destination::Create(p),
+                        ));
+                        self.dialog = None;
+                        self.form = Form::default();
+                    } else {
+                        self.change(base, Some(p));
                     }
-                    self.dialog = None;
-                    self.form = Form::default();
                 }
                 Some(Delete) => self.change(self.form.original.clone(), None),
                 _ => self.dialog = None,

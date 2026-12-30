@@ -41,40 +41,19 @@ impl Attempt {
 }
 
 impl State {
-    fn rows(&self, slots: Vec<&Occurrence>) -> Result<Vec<Item>> {
-        let mut available = self
-            .db
-            .tracks(slots.iter().map(|s| &s.id))?
-            .into_iter()
-            .peekable();
-        Ok(slots
-            .into_iter()
-            .map(|s| {
-                let mut item = if let Some(song) = available.next_if(|song| song.id == s.id) {
-                    Item::from(song)
-                } else {
-                    Item {
-                        id: s.id.clone(),
-                        title: "Unavailable song".into(),
-                        unavailable: true,
-                        ..Default::default()
-                    }
-                };
-                item.key = s.key;
-                item
-            })
-            .collect())
+    fn queue_items<'a>(
+        &self,
+        slots: impl Iterator<Item = &'a Occurrence> + Clone,
+    ) -> Result<Vec<Item>> {
+        let mut items = self.track_rows(slots.clone().map(|slot| &slot.id))?;
+        for (item, slot) in items.iter_mut().zip(slots) {
+            item.key = slot.key;
+        }
+        Ok(items)
     }
 
     pub(super) fn queue_page(&self, start: usize) -> Result<Vec<Item>> {
-        self.rows(
-            self.queue
-                .upcoming()
-                .iter()
-                .skip(start)
-                .take(PAGE)
-                .collect(),
-        )
+        self.queue_items(self.queue.upcoming().iter().skip(start).take(PAGE))
     }
 
     pub(super) fn transport(&mut self) -> Result<()> {
@@ -93,7 +72,7 @@ impl State {
         let queue_tail = self.queue_tail()?;
         self.emit(Event::Transport(Box::new(Transport {
             playlist_row,
-            now: self.rows(self.queue.current.iter().collect())?.pop(),
+            now: self.queue_items(self.queue.current.iter())?.pop(),
             upcoming: self.queue_page(0)?,
             queue_keys: self.queue_keys.clone(),
             manual_len: self.queue.manual_len(),
@@ -726,6 +705,8 @@ mod tests {
             .collect::<Vec<_>>();
         let mut ids = songs.iter().map(|song| song.id.clone()).collect::<Vec<_>>();
         ids[200] = "missing".into();
+        ids[202] = "missing".into();
+        ids[203] = "201".into();
         s.db.replace(&Snapshot {
             songs,
             ..Default::default()
@@ -742,10 +723,14 @@ mod tests {
             panic!()
         };
         assert!(page[0].unavailable);
+        assert_eq!(page[0].key, keys[200]);
+        assert!(page[2].unavailable && page[2].key == keys[202]);
+        assert_eq!((page[3].key, page[3].id.as_str()), (keys[203], "201"));
+        assert_ne!(page[1].key, page[3].key);
         assert_eq!((page[1].key, page[1].id.as_str()), (keys[201], "201"));
-        s.handle(Request::DuplicateQueued(
-            vec![keys[300], keys[201]].into(),
-            QueueGap::Enqueue,
+        s.handle(Request::Selection(
+            crate::SelectedRows::Queued(vec![keys[300], keys[201]].into()),
+            Destination::Add(AddTo::Queue(QueueGap::Enqueue)),
         ))?;
         let Event::Transport(t) = events.try_recv()? else {
             panic!()

@@ -230,38 +230,10 @@ impl<I> Model<I> {
         }
         None
     }
-    pub fn enqueue_queued(&self, keys: QueueRows) {
-        self.enqueue_queued_before(keys, QueueGap::Enqueue);
-    }
-    pub fn enqueue_queued_before(&self, keys: QueueRows, before: QueueGap) {
-        self.send(Request::DuplicateQueued(keys, before));
-    }
     pub fn insert_queued(&self, keys: QueueRows, gap: usize) {
         self.send(Request::InsertQueued(self.generation, keys, gap));
     }
-    pub fn append_queued(&self, keys: QueueRows, playlist: String) {
-        self.send(Request::AppendQueued(keys, playlist));
-    }
-    pub fn drop_album(&self, album: String, playlist: Option<String>) {
-        self.send(Request::AddAlbum(album, playlist, QueueGap::Enqueue));
-    }
-    pub fn drop_album_before(&self, album: String, before: QueueGap) {
-        self.send(Request::AddAlbum(album, None, before));
-    }
-    pub fn enqueue_playlist(&self, id: &str) {
-        self.enqueue_playlist_before(id, QueueGap::Enqueue);
-    }
     pub fn enqueue_playlist_before(&self, id: &str, before: QueueGap) {
         self.send(Request::EnqueuePlaylist(id.to_owned(), before));
-    }
-    pub fn drop_song(&self, song: String, playlist: Option<String>) {
-        if let Some(id) = playlist {
-            self.send(Request::Append(id, vec![song]))
-        } else {
-            self.drop_song_before(song, QueueGap::Enqueue)
-        }
-    }
-    pub fn drop_song_before(&self, song: String, before: QueueGap) {
-        self.control(Control::Enqueue(vec![song], before))
     }
 }

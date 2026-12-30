@@ -14,6 +14,7 @@ mod sync;
 mod tests;
 mod undo;
 
+use crate::AddTo;
 use crate::covers;
 use crate::{Art, Item, PAGE, Preferences, QueueRows, QueueTail, SongList, View, time};
 use anyhow::{Context, Result, bail, ensure};
@@ -24,7 +25,7 @@ use muswag_library::{
     player::{Player, Remote, Spectrum, Update},
     *,
 };
-use selection::Destination;
+pub(crate) use selection::Destination;
 use std::{
     collections::HashMap,
     ops::Range,
@@ -254,13 +255,7 @@ impl Deferred {
             | Request::Control(Control::Volume { .. } | Control::Seek(..)) => true,
             // Resolve occurrence keys and visible ranges now. The handler
             // checks the resulting edit or enqueue again with stable IDs.
-            Request::AppendQueued(..)
-            | Request::CreateQueued(..)
-            | Request::InsertQueued(..)
-            | Request::DuplicateQueued(..)
-            | Request::CreateSelected(..)
-            | Request::Selection(..)
-            | Request::AddAlbum(..) => true,
+            Request::InsertQueued(..) | Request::Selection(..) => true,
             _ => request.changes_queue() && self.queue_ready(request),
         }
     }
@@ -574,17 +569,7 @@ impl State {
             Request::Retry(id) => self.retry_edit(id)?,
             Request::FlushEdits => self.schedule_edits()?,
 
-            Request::AddAlbum(album, playlist, before) => self.select_groups(
-                Media::Album,
-                vec![album],
-                Destination::Add(playlist, before),
-            )?,
-            Request::Selection(rows, playlist, before) => {
-                self.select_rows(rows, Destination::Add(playlist, before))?
-            }
-            Request::CreateSelected(playlist, rows) => {
-                self.select_rows(rows, Destination::Create(playlist))?
-            }
+            Request::Selection(rows, target) => self.select_rows(rows, target)?,
 
             Request::ClearCovers(session) => {
                 if self
@@ -702,31 +687,9 @@ impl State {
             Request::QueuePage(keys, start) if Arc::ptr_eq(&keys, &self.queue_keys) => {
                 self.emit(Event::QueuePage(keys, start, self.queue_page(start)?));
             }
-            Request::AppendQueued(keys, playlist) => {
-                let ids = self.queued_ids(keys)?;
-                if !ids.is_empty() {
-                    self.handle(Request::Append(playlist, ids))?;
-                }
-            }
-            Request::CreateQueued(mut playlist, keys) => {
-                playlist.songs = self.queued_ids(keys)?;
-                ensure!(
-                    !playlist.songs.is_empty(),
-                    "Selected queue items have changed"
-                );
-                self.handle(Request::Change(Change {
-                    base: None,
-                    local: Some(playlist),
-                    attempted: false,
-                }))?;
-            }
             Request::EnqueuePlaylist(id, before) => {
                 let ids = self.playlist_ids(&id, std::iter::once(0..u32::MAX).collect())?;
                 self.control(Control::Enqueue(ids, before))?;
-            }
-            Request::DuplicateQueued(keys, before) => {
-                let ids = self.queued_ids(keys)?;
-                self.handle(Request::Control(Control::Enqueue(ids, before)))?;
             }
             Request::InsertQueued(generation, keys, gap) => {
                 let ids = self.queued_ids(keys)?;

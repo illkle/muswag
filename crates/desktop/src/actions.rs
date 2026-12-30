@@ -58,13 +58,10 @@ pub enum Action {
 
     Create,
     CreateSelected,
-    CreateWithSongs(Vec<String>),
-    CreateWithMedia(Media, String),
-    CreateQueued(QueueRows),
+    CreateWith(SelectedRows),
     CopyPlaylist(String),
     Edit(String),
     Delete(String),
-    Append(String),
     RemoveSongs,
     MoveSongs(usize),
     InsertSongs(usize, Vec<String>),
@@ -73,7 +70,7 @@ pub enum Action {
     ClearQueue,
     Select(usize, bool, bool),
     Activate(usize),
-    Add,
+    Add(AddTo),
     Toggle,
     Next,
     Previous,
@@ -228,8 +225,7 @@ impl<I> Model<I> {
             Action::SortByDateAdded => self.sort_by_date_added(),
             Action::Select(i, shift, toggle) => self.select_row(i, shift, toggle),
             Action::Activate(i) => self.activate(i),
-            Action::Add => self.add(None, QueueGap::Enqueue),
-            Action::Append(id) => self.add(Some(id), QueueGap::Enqueue),
+            Action::Add(target) => self.add_selection(target),
             Action::Toggle => self.control(Control::Toggle),
             Action::Next => self.control(Control::Next),
             Action::Previous => self.control(Control::Previous),
@@ -268,7 +264,7 @@ impl<I> Model<I> {
                 if self.search.current()
                     && let Some(hit) = self.search.cursor.and_then(|i| self.search.hits.get(i))
                 {
-                    self.add_result(&hit.item, None, QueueGap::Enqueue);
+                    self.add_result(&hit.item, AddTo::Queue(QueueGap::Enqueue));
                 }
                 return true;
             }
@@ -282,7 +278,7 @@ impl<I> Model<I> {
                 "p" if shift => self.act(Action::ReloadPlaylists),
                 "r" => self.act(Action::SyncLibrary),
                 "n" => self.act(Action::Create),
-                "enter" if shift => self.act(Action::Add),
+                "enter" if shift => self.act(Action::Add(AddTo::Queue(QueueGap::Enqueue))),
                 "enter" if self.view.is_search() => return false,
                 "enter" => {
                     if let Some(i) = self.selected.cursor {

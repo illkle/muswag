@@ -4,8 +4,8 @@ use super::*;
 use crate::selection::SelectedRows;
 use std::collections::{HashSet, VecDeque};
 
-pub(super) enum Destination {
-    Add(Option<String>, QueueGap),
+pub(crate) enum Destination {
+    Add(AddTo),
     Create(Playlist),
     Play { name: String, shuffle: bool },
 }
@@ -94,6 +94,17 @@ impl State {
 
     pub(super) fn select_rows(&mut self, rows: SelectedRows, dest: Destination) -> Result<()> {
         let (kind, ids) = match rows {
+            SelectedRows::Queued(rows) => {
+                let songs = self.queued_ids(rows)?;
+                if songs.is_empty() {
+                    match dest {
+                        Destination::Create(_) => bail!("Selected queue items have changed"),
+                        Destination::Add(AddTo::Playlist(_)) => return Ok(()),
+                        _ => (),
+                    }
+                }
+                return self.deliver(songs, dest);
+            }
             SelectedRows::Items(kind, ids) => (kind, ids),
             SelectedRows::Playlist {
                 id,
@@ -163,9 +174,13 @@ impl State {
         }
         let songs = selection.songs;
         ensure!(!songs.is_empty(), "Selected songs have changed");
-        match selection.target {
-            Destination::Add(Some(id), _) => self.handle(Request::Append(id, songs)),
-            Destination::Add(None, gap) => {
+        self.deliver(songs, selection.target)
+    }
+
+    fn deliver(&mut self, songs: Vec<String>, target: Destination) -> Result<()> {
+        match target {
+            Destination::Add(AddTo::Playlist(id)) => self.handle(Request::Append(id, songs)),
+            Destination::Add(AddTo::Queue(gap)) => {
                 self.handle(Request::Control(Control::Enqueue(songs, gap)))
             }
             Destination::Create(mut playlist) => {

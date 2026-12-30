@@ -57,10 +57,19 @@ fn copying_queue_to_playlists_during_sync_captures_tracks_before_removal() -> Re
         .map(|o| o.key)
         .collect::<Vec<_>>()
         .into();
-    s.during_publication(Request::AppendQueued(keys.clone(), "existing".into()));
-    s.during_publication(Request::CreateQueued(playlist("new"), keys.clone()));
+    s.during_publication(Request::Selection(
+        crate::SelectedRows::Queued(keys.clone()),
+        Destination::Add(AddTo::Playlist("existing".into())),
+    ));
+    s.during_publication(Request::Selection(
+        crate::SelectedRows::Queued(keys.clone()),
+        Destination::Create(playlist("new")),
+    ));
     s.during_publication(Request::InsertQueued(7, keys.clone(), 42));
-    s.during_publication(Request::DuplicateQueued(keys.clone(), QueueGap::Enqueue));
+    s.during_publication(Request::Selection(
+        crate::SelectedRows::Queued(keys.clone()),
+        Destination::Add(AddTo::Queue(QueueGap::Enqueue)),
+    ));
     assert_eq!(s.queue.manual_len(), 8);
     s.during_publication(Request::Control(Control::Remove(keys)));
     assert_eq!(s.queue.manual_len(), 4);
@@ -127,10 +136,12 @@ fn offscreen_selections_use_the_visible_order_during_publication() -> Result<()>
     let guard = gate.lock().unwrap();
     s.during_publication(Request::Selection(
         selection.clone(),
-        Some("p".into()),
-        QueueGap::Enqueue,
+        Destination::Add(AddTo::Playlist("p".into())),
     ));
-    s.during_publication(Request::Selection(selection, None, QueueGap::Enqueue));
+    s.during_publication(Request::Selection(
+        selection,
+        Destination::Add(AddTo::Queue(QueueGap::Enqueue)),
+    ));
     assert!(s.queue.upcoming().iter().map(|o| &o.id).eq(expected.iter()));
     assert!(s.db.pending()?.is_empty());
     assert!(s.db.load_queue()?.upcoming().is_empty());
@@ -144,7 +155,10 @@ fn offscreen_selections_use_the_visible_order_during_publication() -> Result<()>
         ranges: std::iter::once(end..end + 2).collect(),
         revision: s.row_revision(&View::songs())?,
     };
-    s.during_publication(Request::Selection(tail, None, QueueGap::Enqueue));
+    s.during_publication(Request::Selection(
+        tail,
+        Destination::Add(AddTo::Queue(QueueGap::Enqueue)),
+    ));
     assert_eq!(s.queue.manual_len(), 3);
     drop(guard);
     snapshot.songs[0].title = "Z".into();
@@ -382,7 +396,7 @@ fn artist_profile_lists_albums_but_shuffles_tracks() -> Result<()> {
     state.select_groups(
         Media::Album,
         vec![page.rows[1].id.clone()],
-        Destination::Add(None, QueueGap::Enqueue),
+        Destination::Add(AddTo::Queue(QueueGap::Enqueue)),
     )?;
     assert_eq!(
         state
@@ -676,8 +690,8 @@ fn visible_favorites_are_captured_before_the_worker_or_dialog_can_reorder_them()
     model.set_page(0, state.page(&model.view, 0)?);
     let clicked = model.item(0).unwrap().id.clone();
     model.act(Action::Select(0, false, false));
-    model.act(Action::Add);
-    model.act(Action::Append("mix".into()));
+    model.act(Action::Add(AddTo::Queue(QueueGap::Enqueue)));
+    model.act(Action::Add(AddTo::Playlist("mix".into())));
     model.act(Action::CreateSelected);
     let writer = state.db.sync_connection()?;
     writer.want_star(Media::Song, &clicked, false)?;
@@ -726,7 +740,7 @@ fn unloaded_ranges_reject_a_changed_list_without_partial_additions() -> Result<(
         model.set_page(0, state.page(&model.view, 0)?);
         model.act(Action::Select(0, false, false));
         model.act(Action::Select(PAGE, true, false));
-        model.act(Action::Add);
+        model.act(Action::Add(AddTo::Queue(QueueGap::Enqueue)));
         if v.favorites() {
             writer.want_star(Media::Song, "new", true)?;
         } else {

@@ -59,7 +59,7 @@ impl Music {
         if key == "enter" {
             if let Some(j) = at.or_else(|| (!menu.filter.text.trim().is_empty()).then_some(0)) {
                 let id = self.m.entries[indices[j]].id.clone();
-                self.send_to(Some(id), QueueGap::Enqueue, tx);
+                self.send_to(AddTo::Playlist(id), tx);
             }
         } else {
             let j = match key {
@@ -97,9 +97,7 @@ impl Music {
                     .help_when_truncated(&p.name)
                     .shrink(),
             )
-            .on_press(move |s: &mut Self, tx: &mut Tx| {
-                s.send_to(Some(id.clone()), QueueGap::Enqueue, tx)
-            });
+            .on_press(move |s: &mut Self, tx: &mut Tx| s.send_to(AddTo::Playlist(id.clone()), tx));
         if active {
             entry.fill(rgb(SELECT))
         } else {
