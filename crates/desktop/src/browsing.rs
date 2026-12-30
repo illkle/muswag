@@ -378,7 +378,7 @@ impl<I> Model<I> {
         self.pending.get_mut().clear();
         self.pages.clear();
         self.selected = Selection::default();
-        self.pending_placement = None;
+        self.playlist_edit += 1;
         self.total = 0;
         self.scroll = Some(0);
         self.loading = true;
@@ -420,6 +420,7 @@ impl<I> Model<I> {
         playlists: Arc<[Playlist]>,
         edits: Vec<Change>,
         catalog_changed: bool,
+        moved: Option<Range<usize>>,
     ) {
         if catalog_changed {
             self.recent.clear();
@@ -449,13 +450,7 @@ impl<I> Model<I> {
             reload |= previous != current;
             if let Some(p) = current {
                 name.clone_from(&p.name);
-                if reload
-                    && !catalog_changed
-                    && let Some((expected, range)) = self.pending_placement.take()
-                    && p.songs == expected
-                {
-                    placement = Some((p.songs.len(), range));
-                }
+                placement = moved.map(|range| (p.songs.len(), range));
             } else {
                 view = View::songs();
                 reload = true;

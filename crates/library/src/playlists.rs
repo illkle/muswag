@@ -26,6 +26,87 @@ pub enum Operation {
     Remove(Vec<usize>),
 }
 
+/// The displayed order and its placement are derived from the same journal entry.
+pub struct AppliedEdit {
+    pub change: Change,
+    pub placement: Option<std::ops::Range<usize>>,
+}
+
+impl Operation {
+    /// Skip empty edits and dropping an intact block back onto itself.
+    /// Equal song IDs can also hide a move. Only apply_local can detect that.
+    pub fn is_trivial(&self) -> bool {
+        match self {
+            Self::Insert(_, ids) => ids.is_empty(),
+            Self::Remove(rows) => rows.is_empty(),
+            Self::Move(rows, gap) => rows.first().is_none_or(|&first| {
+                gap.checked_sub(first)
+                    .is_some_and(|offset| offset <= rows.len())
+                    && rows.windows(2).all(|p| p[0].checked_add(1) == Some(p[1]))
+            }),
+        }
+    }
+
+    /// Indices and the drop gap refer to the unmodified order. Only server
+    /// reconciliation needs to map occurrences between two different orders.
+    pub fn apply_local(&self, base: &Playlist) -> Result<Option<AppliedEdit>> {
+        ensure!(!base.readonly, "This playlist is read-only");
+        let len = base.songs.len();
+        match self {
+            Self::Insert(gap, _) => ensure!(*gap <= len, "Invalid playlist insertion"),
+            Self::Move(rows, _) | Self::Remove(rows) => {
+                ensure!(
+                    rows.last().is_none_or(|&i| i < len)
+                        && rows.windows(2).all(|pair| pair[0] < pair[1]),
+                    "Invalid playlist selection"
+                );
+                if let Self::Move(_, gap) = self {
+                    ensure!(*gap <= len, "Invalid playlist move");
+                }
+            }
+        }
+        if self.is_trivial() {
+            return Ok(None);
+        }
+        let mut local = base.clone();
+        let placement = match self {
+            Self::Insert(gap, ids) => {
+                local.songs.splice(*gap..*gap, ids.iter().cloned());
+                Some(*gap..*gap + ids.len())
+            }
+            Self::Move(rows, _) | Self::Remove(rows) => {
+                let mut selected = rows.iter().copied().peekable();
+                let mut index = 0;
+                let removed = local.songs.extract_if(.., |_| {
+                    let take = selected.next_if_eq(&index).is_some();
+                    index += 1;
+                    take
+                });
+                if let Self::Move(_, gap) = self {
+                    let at = gap - rows.partition_point(|i| i < gap);
+                    let moved = removed.collect::<Vec<_>>();
+                    local.songs.splice(at..at, moved);
+                    Some(at..at + rows.len())
+                } else {
+                    removed.for_each(drop);
+                    None
+                }
+            }
+        };
+        if local.songs == base.songs {
+            return Ok(None);
+        }
+        Ok(Some(AppliedEdit {
+            change: Change {
+                base: Some(base.clone()),
+                local: Some(local),
+                attempted: false,
+            },
+            placement,
+        }))
+    }
+}
+
 /// Positions refer to occurrences in the order before the removal. Keep one
 /// exact order for validation, without retaining any other playlist metadata.
 pub struct RemovedTracks {
@@ -699,6 +780,61 @@ mod tests {
         };
         assert_eq!(write, edit(Some(after), Some(before)));
         Ok(())
+    }
+
+    #[test]
+    fn local_edits_match_journal_replay_for_all_gaps_and_duplicate_positions() -> Result<()> {
+        for ids in ["", "a", "aaaa", "abbcde", "abababa"] {
+            let p = playlist(ids);
+            let len = p.songs.len();
+            let check = |op: Operation, placement| -> Result<()> {
+                let expected = replay(&p.songs, &p.songs, std::slice::from_ref(&op))?;
+                let result = op.apply_local(&p)?;
+                if expected == p.songs {
+                    assert!(result.is_none());
+                } else {
+                    let edit = result.unwrap();
+                    assert_eq!(edit.change.base.as_ref(), Some(&p));
+                    assert_eq!(edit.change.local.unwrap().songs, expected);
+                    assert_eq!(edit.placement, placement);
+                }
+                Ok(())
+            };
+            for gap in 0..=len {
+                check(
+                    Operation::Insert(gap, vec!["a".into(), "x".into()]),
+                    Some(gap..gap + 2),
+                )?;
+            }
+            for mask in 0..1 << len {
+                let rows: Vec<_> = (0..len).filter(|i| (mask >> i) & 1 == 1).collect();
+                check(Operation::Remove(rows.clone()), None)?;
+                for gap in 0..=len {
+                    let at = (0..gap).filter(|i| !rows.contains(i)).count();
+                    check(
+                        Operation::Move(rows.clone(), gap),
+                        Some(at..at + rows.len()),
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn local_edits_require_valid_sorted_positions_and_a_writable_playlist() {
+        let mut p = playlist("abc");
+        for bad in [
+            Operation::Insert(4, vec!["a".into()]),
+            Operation::Move(vec![0], 4),
+            Operation::Move(vec![2, 1], 0),
+            Operation::Remove(vec![1, 1]),
+            Operation::Remove(vec![3]),
+        ] {
+            assert!(bad.apply_local(&p).is_err());
+        }
+        p.readonly = true;
+        assert!(Operation::Remove(vec![0]).apply_local(&p).is_err());
     }
 
     #[test]

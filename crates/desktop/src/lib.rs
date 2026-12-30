@@ -177,7 +177,8 @@ pub struct Model<I> {
     recent: Vec<(View, Page)>,
     pending: RefCell<HashSet<usize>>,
     pub selected: Selection,
-    pending_placement: Option<(Vec<String>, Range<usize>)>,
+    // A view change or a new edit retires any earlier placement request.
+    playlist_edit: u64,
     pub now: Option<Item>,
     playlist_row: Option<(String, usize)>,
     playing_row: Option<usize>,
@@ -328,7 +329,7 @@ impl<I> Model<I> {
             recent: Vec::new(),
             pending: RefCell::default(),
             selected: Selection::default(),
-            pending_placement: None,
+            playlist_edit: 0,
             now: None,
             playlist_row: None,
             playing_row: None,

@@ -44,6 +44,12 @@ impl State {
         Ok(())
     }
     pub(super) fn playlists(&mut self) -> Result<()> {
+        self.publish_playlists(None)
+    }
+    pub(super) fn publish_playlists(
+        &mut self,
+        placement: Option<(u64, Range<usize>)>,
+    ) -> Result<()> {
         let (playlists, edits) = self.db.playlist_view()?;
         // A playlist-only refresh cannot change track availability or duration.
         // Preserve the computed layout and frozen draw order for metadata edits.
@@ -82,7 +88,7 @@ impl State {
             self.persist()?;
             self.transport()?;
         }
-        self.emit(Event::Playlists(self.playlists.clone(), edits));
+        self.emit(Event::Playlists(self.playlists.clone(), edits, placement));
         Ok(())
     }
     pub(super) fn sync_due(&self) -> Result<bool> {

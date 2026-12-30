@@ -383,7 +383,7 @@ fn playlist_selection_includes_unloaded_pages_and_edits_invalidate_history() {
     assert_eq!(ranges, std::iter::once(0..500).collect::<Vec<_>>());
     m.act(Action::Open(View::songs()));
     assert_eq!(m.recent.len(), 1);
-    m.update(Event::Playlists(vec![p].into(), vec![]), |_| ());
+    m.update(Event::Playlists(vec![p].into(), vec![], None), |_| ());
     assert!(m.recent.is_empty());
 }
 #[test]
@@ -402,20 +402,63 @@ fn playlist_drop_stages_one_edit_and_preserves_selection_on_acknowledgement() {
     assert!(requests.is_empty());
     m.act(Action::Select(120, false, true));
     m.act(Action::MoveSongs(250));
-    let Request::Order(change, _) = requests.try_recv().unwrap() else {
+    let Request::Order {
+        entries,
+        id,
+        operation,
+        edit,
+    } = requests.try_recv().unwrap()
+    else {
         panic!()
     };
-    assert_eq!(change.base.as_ref(), Some(&p));
+    assert!(Arc::ptr_eq(&entries, &m.entries));
+    assert_eq!(id, p.id);
+    let applied = operation.apply_local(&entries[0]).unwrap().unwrap();
+    let change = applied.change;
     let local = change.local.clone().unwrap();
     assert_eq!(&local.songs[248..], ["2", "120"]);
     assert!(requests.is_empty());
-    m.update(Event::Playlists(vec![local].into(), vec![change]), |_| ());
+    // A failure in a different task cannot cancel this edit's placement.
+    m.update(Event::Error("unrelated".into()), drop);
+    m.update(
+        Event::Playlists(
+            vec![local].into(),
+            vec![change],
+            Some((edit, applied.placement.unwrap())),
+        ),
+        drop,
+    );
     assert_eq!(m.selected.rows, [248, 249].into());
     assert_eq!(m.scroll, None);
-    m.update(Event::Playlists(vec![p].into(), vec![]), |_| ());
+    m.update(Event::Playlists(vec![p].into(), vec![], None), |_| ());
     assert!(m.selected.rows.is_empty());
     assert_eq!(m.scroll, Some(0));
 }
+#[test]
+fn late_placement_does_not_select_rows_after_reopening_the_same_playlist() {
+    let (mut m, requests) = model();
+    let mut p = playlist();
+    p.songs = vec!["a".into(), "b".into()];
+    m.view = View::Playlist {
+        id: p.id.clone(),
+        name: p.name.clone(),
+    };
+    m.entries = vec![p.clone()].into();
+    m.total = p.songs.len();
+    m.act(Action::InsertSongs(1, vec!["c".into()]));
+    let Request::Order { edit, .. } = requests.try_recv().unwrap() else {
+        panic!()
+    };
+    m.show(m.view.clone());
+    p.songs.insert(1, "c".into());
+    m.update(
+        Event::Playlists(vec![p].into(), vec![], Some((edit, 1..2))),
+        drop,
+    );
+    assert!(m.selected.rows.is_empty());
+    assert_eq!(m.scroll, Some(0));
+}
+
 #[test]
 fn playlist_drop_rejects_missing_rows_and_invalid_gaps() {
     let (mut m, requests) = model();
@@ -434,10 +477,14 @@ fn playlist_drop_rejects_missing_rows_and_invalid_gaps() {
     m.act(Action::MoveSongs(3));
     assert!(requests.is_empty());
     m.act(Action::InsertSongs(1, vec!["b".into(), "c".into()]));
-    let Request::Order(change, _) = requests.try_recv().unwrap() else {
+    let Request::Order {
+        entries, operation, ..
+    } = requests.try_recv().unwrap()
+    else {
         panic!()
     };
-    assert_eq!(change.local.unwrap().songs, ["a", "b", "c", "b"]);
+    let applied = operation.apply_local(&entries[0]).unwrap().unwrap();
+    assert_eq!(applied.change.local.unwrap().songs, ["a", "b", "c", "b"]);
 }
 #[test]
 fn playlist_creation_captures_the_selection_when_the_dialog_opens() {
@@ -541,7 +588,10 @@ fn unrelated_playlist_update_keeps_the_current_page() {
     m.total = 500;
     m.scroll = Some(240);
     m.selected.select(240, false, false);
-    m.update(Event::Playlists(vec![playlist()].into(), vec![]), |_| ());
+    m.update(
+        Event::Playlists(vec![playlist()].into(), vec![], None),
+        |_| (),
+    );
     assert_eq!(m.total, 500);
     assert_eq!(m.scroll, Some(240));
     assert!(m.selected.rows.contains(&240));

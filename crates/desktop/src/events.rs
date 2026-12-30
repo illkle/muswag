@@ -165,14 +165,19 @@ impl<I> Model<I> {
                 if !self.favorite_artists.is_empty() {
                     self.send(Request::FavoriteArtists(self.session));
                 }
-                self.update_playlists(playlists, edits, true);
+                self.update_playlists(playlists, edits, true, None);
                 // Let Rune finish creating the window before the background
                 // reader competes with it for CPU and disk bandwidth.
                 if self.synced_at > 0 && !self.url.is_empty() {
                     self.send(Request::PrepareSearch);
                 }
             }
-            Event::Playlists(playlists, edits) => self.update_playlists(playlists, edits, false),
+            Event::Playlists(playlists, edits, placement) => {
+                let range = placement
+                    .filter(|(edit, _)| *edit == self.playlist_edit)
+                    .map(|(_, r)| r);
+                self.update_playlists(playlists, edits, false, range);
+            }
             Event::InsertQueued(generation, gap, songs) if generation == self.generation => {
                 self.act(Action::InsertSongs(gap, songs))
             }
@@ -284,7 +289,6 @@ impl<I> Model<I> {
                 }
             }
             Event::Error(e) => {
-                self.pending_placement = None;
                 self.loading = false;
                 self.error = e;
                 if !self.sync.active() {

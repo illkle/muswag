@@ -37,56 +37,58 @@ impl State {
         Ok(())
     }
 
-    pub(super) fn edit(&mut self, change: Change) -> Result<()> {
-        self.order(change, None)
-    }
-
-    pub(super) fn order(&mut self, change: Change, operation: Option<Operation>) -> Result<()> {
+    fn check_edit(&self, id: &str, expected: Option<&Playlist>) -> Result<()> {
         ensure!(
             self.client.is_some() && !self.writes.logout,
             "Sign in before editing playlists"
         );
         ensure!(
-            self.playlists.iter().find(|p| p.id == change.id()) == change.base.as_ref(),
+            self.playlists.iter().find(|p| p.id == id) == expected,
             "Playlist changed while editing. Try again"
         );
-        let removal = match (&operation, &change.base) {
-            (Some(Operation::Remove(rows)), Some(p)) if !rows.is_empty() => {
-                Some(undo::Removal::Playlist {
-                    id: p.id.clone(),
-                    tracks: playlists::RemovedTracks::new(p, rows),
-                })
-            }
+        Ok(())
+    }
+
+    pub(super) fn edit(&mut self, change: Change) -> Result<()> {
+        self.check_edit(change.id(), change.base.as_ref())?;
+        self.db.enqueue_edit(change, None)?;
+        self.playlists()
+    }
+
+    pub(super) fn edit_rows(
+        &mut self,
+        base: &Playlist,
+        operation: Operation,
+        edit: Option<u64>,
+    ) -> Result<()> {
+        self.check_edit(&base.id, Some(base))?;
+        let Some(applied) = operation.apply_local(base)? else {
+            return Ok(());
+        };
+        let removal = match &operation {
+            Operation::Remove(rows) => Some(undo::Removal::Playlist {
+                id: base.id.clone(),
+                tracks: playlists::RemovedTracks::new(base, rows),
+            }),
             _ => None,
         };
-        self.db.enqueue_edit(change, operation)?;
+        self.db.enqueue_edit(applied.change, Some(operation))?;
         if let Some(removal) = removal {
             self.remember_removal(removal);
         }
-        self.playlists()
+        self.publish_playlists(edit.zip(applied.placement))
     }
 
     pub(super) fn append(&mut self, id: String, ids: Vec<String>) -> Result<()> {
         if ids.is_empty() {
             return Ok(());
         }
-        let p = self
-            .playlists
+        let playlists = self.playlists.clone();
+        let p = playlists
             .iter()
             .find(|p| p.id == id)
-            .cloned()
             .context("Playlist missing")?;
-        let mut local = p.clone();
-        let gap = p.songs.len();
-        local.songs.extend_from_slice(&ids);
-        self.order(
-            Change {
-                base: Some(p),
-                local: Some(local),
-                attempted: false,
-            },
-            Some(Operation::Insert(gap, ids)),
-        )?;
+        self.edit_rows(p, Operation::Insert(p.songs.len(), ids), None)?;
         self.emit(Event::PlaylistAppended(id));
         Ok(())
     }
@@ -328,6 +330,47 @@ impl State {
         self.writes.queued = true;
         Ok(())
     }
+}
+
+#[test]
+fn order_acknowledges_only_the_snapshot_that_was_edited() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut s, events) = tests::state(dir.path())?;
+    s.client = Some(Client::new(Credentials::new(
+        "http://127.0.0.1:1",
+        "fixture",
+        "fixture",
+    )?)?);
+    s.db.replace_playlists(&[Playlist {
+        id: "p".into(),
+        name: "Mix".into(),
+        songs: ["a", "b", "a", "c"].map(String::from).to_vec(),
+        ..Default::default()
+    }])?;
+    s.library()?;
+    let original = s.playlists.clone();
+    let request = |edit| Request::Order {
+        id: "p".into(),
+        entries: original.clone(),
+        operation: Operation::Move(vec![2], 1),
+        edit,
+    };
+    s.handle(request(1))?;
+    assert!(s.handle(request(2)).is_err());
+    let saved = s.db.pending()?;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].local.as_ref().unwrap().songs, ["a", "a", "b", "c"]);
+    let mut replies = std::iter::from_fn(|| events.try_recv().ok()).filter_map(|event| {
+        if let Event::Playlists(entries, _, Some(placement)) = event {
+            assert!(Arc::ptr_eq(&entries, &s.playlists));
+            Some(placement)
+        } else {
+            None
+        }
+    });
+    assert_eq!(replies.next(), Some((1, 1..2)));
+    assert_eq!(replies.next(), None);
+    Ok(())
 }
 
 #[test]

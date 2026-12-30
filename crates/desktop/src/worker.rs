@@ -273,11 +273,13 @@ impl Deferred {
             // The undo stack covers both lists. A later queue removal must
             // never overtake a deferred deletion or its matching undo.
             Request::UndoRemoval => false,
-            Request::Order(_, playlists::Operation::Remove(_))
-                if matches!(
-                    request,
-                    Request::Control(Control::Remove(_) | Control::ClearManual)
-                ) =>
+            Request::Order {
+                operation: playlists::Operation::Remove(_),
+                ..
+            } if matches!(
+                request,
+                Request::Control(Control::Remove(_) | Control::ClearManual)
+            ) =>
             {
                 false
             }
@@ -285,10 +287,8 @@ impl Deferred {
                 request,
                 Request::Control(Control::Start(View::Songs(list), _)) if list.favorites()
             ),
-            Request::Change(c) | Request::Order(c, _) | Request::Resolve(c, _) => {
-                playlist != Some(c.id())
-            }
-            Request::Append(id, _) => playlist != Some(id.as_str()),
+            Request::Change(c) | Request::Resolve(c, _) => playlist != Some(c.id()),
+            Request::Order { id, .. } | Request::Append(id, _) => playlist != Some(id.as_str()),
             _ => !earlier.changes_queue(),
         })
     }
@@ -496,7 +496,7 @@ impl State {
                     r,
                     Request::SetStar(..)
                         | Request::Change(_)
-                        | Request::Order(..)
+                        | Request::Order { .. }
                         | Request::Append(..)
                 );
             pending.notified |= notify;
@@ -561,7 +561,18 @@ impl State {
 
             Request::Change(edit) => self.edit(edit)?,
             Request::Append(id, ids) => self.append(id, ids)?,
-            Request::Order(edit, op) => self.order(edit, Some(op))?,
+            Request::Order {
+                id,
+                entries,
+                operation,
+                edit,
+            } => {
+                let base = entries
+                    .iter()
+                    .find(|p| p.id == id)
+                    .context("Playlist missing")?;
+                self.edit_rows(base, operation, Some(edit))?;
+            }
             Request::UndoRemoval => self.undo_removal()?,
             Request::Inspected(id, result) => self.inspected(id, result)?,
             Request::Saved(id, result) => self.saved(id, result)?,
