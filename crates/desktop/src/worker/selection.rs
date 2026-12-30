@@ -66,10 +66,15 @@ impl State {
         // actual ID and picks the nearest occurrence when a track repeats.
         Ok(layout.positions.partition_point(|&i| i < index))
     }
+
+    pub(super) fn all_playlist_ids(&mut self, id: &str) -> Result<Vec<String>> {
+        self.playlist_ids(id, std::iter::once(0..usize::MAX))
+    }
+
     pub(super) fn playlist_ids(
         &mut self,
         id: &str,
-        ranges: Vec<Range<usize>>,
+        ranges: impl IntoIterator<Item = Range<usize>>,
     ) -> Result<Vec<String>> {
         let (p, layout) = self.playlist_layout(id)?.context("Playlist missing")?;
         let mut ids = Vec::new();

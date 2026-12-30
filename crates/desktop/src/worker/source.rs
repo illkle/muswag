@@ -9,29 +9,28 @@ impl State {
             SourceRef::Songs(order) => self.db.snapshot_songs(*order),
             SourceRef::Favorites => self.db.snapshot_favorites(),
             SourceRef::Playlist(id) => {
-                let ids = self.playlist_ids(id, std::iter::once(0..usize::MAX).collect())?;
+                let ids = self.all_playlist_ids(id)?;
                 self.db.snapshot_ids(&ids)
             }
         }
     }
 
     pub(super) fn start_source(&mut self, view: View, from: PlayFrom) -> Result<()> {
-        let (index, expected, shuffle) = match &from {
-            PlayFrom::First => (Some(0), None, false),
-            PlayFrom::Shuffle => (None, None, true),
-            PlayFrom::Row { index, id } => (Some(*index), Some(id.as_str()), self.queue.shuffled),
+        let (mut selected, shuffle) = match &from {
+            PlayFrom::First => (None, false),
+            PlayFrom::Shuffle => (None, true),
+            PlayFrom::Row { index, id } => (Some((*index, id.as_str())), self.queue.shuffled),
         };
-        let (source, index) = match &view {
-            View::Songs(SongList::All(sort)) => (SourceRef::Songs(*sort), index),
-            View::Songs(_) => (SourceRef::Favorites, index),
+        let source = match &view {
+            View::Songs(SongList::All(sort)) => SourceRef::Songs(*sort),
+            View::Songs(_) => SourceRef::Favorites,
             View::Playlist { id, .. } => {
-                // The header starts at the first playable entry in the snapshot.
-                // A row activation, including row 0, must honor the clicked ID.
-                let at = match from {
-                    PlayFrom::Row { index, .. } => Some(self.playlist_start(id, index)?),
-                    _ => index,
-                };
-                (SourceRef::Playlist(id.clone()), at)
+                // A header starts at the first playable entry. Only a clicked
+                // row (including row 0) has an occurrence to resolve.
+                if let Some((index, _)) = &mut selected {
+                    *index = self.playlist_start(id, *index)?;
+                }
+                SourceRef::Playlist(id.clone())
             }
             _ => {
                 let ids = match &view {
@@ -41,18 +40,15 @@ impl State {
                     }
                     _ => bail!("No playback source for this view"),
                 };
-                let index = match expected {
-                    Some(id) => Some(
+                let index = match selected {
+                    Some((_, id)) => Some(
                         ids.iter()
                             .position(|k| k == id)
                             .context("This track is no longer available")?,
                     ),
-                    None => index,
+                    None => (!shuffle).then_some(0),
                 };
-                ensure!(
-                    !ids.is_empty() && index.is_none_or(|i| i < ids.len()),
-                    "No songs in this view"
-                );
+                ensure!(!ids.is_empty(), "No songs in this view");
                 self.queue.shuffled = shuffle;
                 self.queue.start(ids, index);
                 self.queue.source_name = view.name().to_owned();
@@ -60,42 +56,36 @@ impl State {
             }
         };
         // A catalog publish can hold SQLite's single writer for seconds.
-        // Read the selected order from the last committed version and play
-        // immediately. Only the durable checkpoint needs to wait.
-        let (snapshot, staged) = match &source {
+        // Stage the last committed order in memory until a checkpoint can save it.
+        let window = match &source {
             SourceRef::Favorites => {
                 let (_, order) = view
                     .favorite_order(self.prefs.album_order)
                     .context("Missing favorite order")?;
-                let index = self.personal.filtered(&self.db, order)?;
+                let ids = self.personal.filtered(&self.db, order)?.ids();
                 if self.deferred.is_some() {
-                    (0, Some(Arc::from(index.ids())))
+                    SourceWindow::staged(source, ids.into())
                 } else {
-                    (self.db.snapshot_ids(index.ids())?, None)
+                    SourceWindow::saved(source, self.db.snapshot_ids(ids)?)
                 }
             }
             SourceRef::Songs(order) if self.deferred.is_some() => {
                 let ids = self
                     .db
                     .song_ids(*order, std::iter::once(0..u32::MAX).collect())?;
-                (0, Some(ids.into()))
+                SourceWindow::staged(source, ids.into())
             }
             SourceRef::Playlist(id) if self.deferred.is_some() => {
-                let ids = self.playlist_ids(id, std::iter::once(0..usize::MAX).collect())?;
-                (0, Some(ids.into()))
+                let ids = self.all_playlist_ids(id)?;
+                SourceWindow::staged(source, ids.into())
             }
-            _ => (self.snapshot(&source)?, None),
+            _ => {
+                let snapshot = self.snapshot(&source)?;
+                SourceWindow::saved(source, snapshot)
+            }
         };
-        let window = match staged {
-            Some(ids) => SourceWindow::staged(source, ids),
-            None => SourceWindow::saved(source, snapshot),
-        };
-        self.queue.start_source(
-            &self.db,
-            window,
-            index.zip(expected),
-            shuffle.then(rand::random),
-        )?;
+        self.queue
+            .start_source(&self.db, window, selected, shuffle.then(rand::random))?;
         self.queue.source_name = view.name().to_owned();
         Ok(())
     }

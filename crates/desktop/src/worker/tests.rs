@@ -466,10 +466,7 @@ fn playlist_pages_keep_full_order_artwork_duration_and_pending_edits() -> Result
         s.playlist_ids("mix", vec![100..102, 206..210])?,
         ["99", "99", "204"]
     );
-    assert_eq!(
-        s.playlist_ids("mix", std::iter::once(0..usize::MAX).collect())?,
-        ids
-    );
+    assert_eq!(s.all_playlist_ids("mix")?, ids);
     let mut local = playlist.clone();
     local.songs.reverse();
     s.db.enqueue_edit(
