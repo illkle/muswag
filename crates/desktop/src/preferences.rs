@@ -52,6 +52,32 @@ fn segment(node: El, on: bool, compact: bool) -> El {
 }
 
 impl Music {
+    fn numeric_input(&self, setting: NumericSetting) -> El {
+        self.single_line_field(setting.index(), "0")
+            .h(36.)
+            .py(8.)
+            .on_input_change(move |s: &mut Self, tx: &mut Tx| {
+                tx.instant();
+                if !setting.presets().is_empty() {
+                    // Keep the editor mounted even as the user types a preset value.
+                    s.custom_intervals.insert(setting);
+                }
+                // A valid prefix (e.g. 2 in 2000 MB) can evict cached tracks.
+                // Keep the draft until submission or focus leaves the editor.
+                s.pending_setting = Some(setting);
+            })
+            .on_focus_change(move |s: &mut Self, focused, _| {
+                if !focused && s.pending_setting == Some(setting) {
+                    s.flush_setting();
+                }
+            })
+            .on_submit(move |s: &mut Self, _| {
+                // Enter can also retry a blocked cleanup without editing the value.
+                s.pending_setting = Some(setting);
+                s.flush_setting();
+            })
+    }
+
     pub(super) fn flush_setting(&mut self) {
         if let Some(field) = self.pending_setting.take() {
             self.m
@@ -347,10 +373,7 @@ impl Music {
                 .unwrap_or("Set the limit to 0 to clear and disable caching."),
             line()
                 .gap(9.)
-                .child(
-                    self.form_input(NumericSetting::AudioCacheMb.index(), "0", false)
-                        .w(116.),
-                )
+                .child(self.numeric_input(NumericSetting::AudioCacheMb).w(116.))
                 .child(label("MB", 13., theme::DESCRIPTION).w(34.)),
         );
         self.engine_panel(

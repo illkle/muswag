@@ -89,7 +89,7 @@ impl Music {
             line()
                 .gap(6.)
                 .child(
-                    self.form_input(field.index(), "0", false)
+                    self.numeric_input(field)
                         .w(if field == NumericSetting::AutoSync {
                             79.
                         } else {

@@ -95,69 +95,56 @@ impl Music {
             _ => self.m.act(a),
         }
     }
-    pub(super) fn form_input(&self, i: usize, hint: &str, multi: bool) -> El {
-        let edit = &self.fields[i];
-        let field = rune::text_input(edit, TextStyle::new(14., 400.))
+    fn text_field(&self, i: usize, hint: &str) -> El {
+        rune::text_input(&self.fields[i], TextStyle::new(14., 400.))
             .key(format!("field-{i}"))
             .label(self.m.form.fields[i].0)
             .placeholder(hint, rgb(QUIET))
             .color(rgb(INK))
             .w_full()
-            .on_edit_opt(move |s: &mut Self| s.fields.get_mut(i));
-        let border = rgb(if edit.focused { QUIET } else { TRACK });
-        if multi {
-            return col()
-                .key("description-scroll")
-                .h(84.)
-                .w_full()
-                .clip_rounded(9.)
-                .fill(rgb(theme::FIELD))
-                .border(1., border)
-                .scroll(ScrollSpec::default())
-                .child(
-                    field
-                        .min_h(84.)
-                        .px(11.)
-                        .py(8.)
-                        .wrap_anywhere()
-                        .return_inserts_newline(true)
-                        .on_submit(|s: &mut Self, tx| s.act(A::Submit, tx)),
-                )
-                .scroll_bar_styled(bar_style());
-        }
-        let field = field
+            .on_edit_opt(move |s: &mut Self| s.fields.get_mut(i))
+    }
+
+    fn field_border(&self, i: usize) -> Color {
+        rgb(if self.fields[i].focused { QUIET } else { TRACK })
+    }
+
+    pub(super) fn single_line_field(&self, i: usize, hint: &str) -> El {
+        self.text_field(i, hint)
             .single_line()
-            .h(if self.m.settings.is_some() { 36. } else { 42. })
             .px(11.)
-            .py(if self.m.settings.is_some() { 8. } else { 11. })
             .radius(9.)
             .fill(rgb(theme::FIELD))
-            .border(1., border);
-        if self.m.settings.is_some() {
-            let setting = NumericSetting::ALL[i];
-            return field
-                .on_input_change(move |s: &mut Self, tx: &mut Tx| {
-                    tx.instant();
-                    if !setting.presets().is_empty() {
-                        // Keep the editor mounted even as the user types a preset value.
-                        s.custom_intervals.insert(setting);
-                    }
-                    // A valid prefix (e.g. 2 in 2000 MB) can evict cached tracks.
-                    // Keep the draft until submission or focus leaves the editor.
-                    s.pending_setting = Some(setting);
-                })
-                .on_focus_change(move |s: &mut Self, focused, _| {
-                    if !focused && s.pending_setting == Some(setting) {
-                        s.flush_setting();
-                    }
-                })
-                .on_submit(move |s: &mut Self, _| {
-                    // Enter can also retry a blocked cleanup without editing the value.
-                    s.pending_setting = Some(setting);
-                    s.flush_setting();
-                });
+            .border(1., self.field_border(i))
+    }
+
+    fn dialog_input(&self, i: usize, hint: &str, multi: bool) -> El {
+        let submit = |s: &mut Self, tx: &mut Tx| s.act(A::Submit, tx);
+        if !multi {
+            return self
+                .single_line_field(i, hint)
+                .h(42.)
+                .py(11.)
+                .on_submit(submit);
         }
-        field.on_submit(|s: &mut Self, tx| s.act(A::Submit, tx))
+        col()
+            .key("description-scroll")
+            .h(84.)
+            .w_full()
+            .clip_rounded(9.)
+            .fill(rgb(theme::FIELD))
+            .border(1., self.field_border(i))
+            .scroll(ScrollSpec::default())
+            .child(
+                self.text_field(i, hint)
+                    .min_h(84.)
+                    .px(11.)
+                    .py(8.)
+                    .wrap_anywhere()
+                    .return_inserts_newline(true)
+                    .on_submit(submit),
+            )
+            .scroll_bar_styled(bar_style())
     }
 
     fn fields(&self, d: Dialog) -> El {
@@ -174,7 +161,7 @@ impl Music {
                 col()
                     .gap(7.)
                     .child(weight(*name, 14., theme::ROW_TEXT, 510.))
-                    .child(self.form_input(i, placeholder, *name == "Description")),
+                    .child(self.dialog_input(i, placeholder, *name == "Description")),
             );
         }
         if matches!(d, Dialog::Create | Dialog::Edit) {
