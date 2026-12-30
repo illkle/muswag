@@ -176,6 +176,21 @@ fn login(app: &mut App, url: &str, username: &str, password: &str) -> Result<()>
     Ok(())
 }
 
+fn wait_for_elapsed(
+    app: &mut App,
+    label: &str,
+    seconds: impl std::ops::RangeBounds<u32>,
+) -> Result<()> {
+    until(label, || {
+        // All fixture tracks are shorter than a minute.
+        let elapsed = app.find("id:elapsed")?.and_then(|clock| {
+            let text = clock["text"].as_str()?;
+            text.strip_prefix("0:")?.parse::<u32>().ok()
+        });
+        Ok(elapsed.is_some_and(|t| seconds.contains(&t)))
+    })
+}
+
 fn playback(app: &mut App, faults: &Faults) -> Result<()> {
     faults.fail_stream.store(true, SeqCst);
     app.click("play-album")?;
@@ -190,10 +205,7 @@ fn playback(app: &mut App, faults: &Faults) -> Result<()> {
     app.click("seek")?;
     // Seek while paused. Waiting for the playhead to reach the midpoint
     // while playing would also pass if the slider ignored the click.
-    until("paused seek to midpoint", || {
-        let clock = app.find("id:elapsed")?;
-        Ok(clock.is_some_and(|c| matches!(c["text"].as_str(), Some("0:06" | "0:07"))))
-    })?;
+    wait_for_elapsed(app, "paused seek to midpoint", 6..=7)?;
     app.click("control-2")?;
     app.wait("id:play-status-0 label:Playing")?;
     app.click("control-3")?;
@@ -317,16 +329,16 @@ fn playlists(mut app: App, profile: &Path, faults: &Faults, client: &Client) -> 
     ensure!(cached, "missing cached audio");
     app.click("control-3")?;
     app.wait("id:now-playing label:'Song 1 by Local Artist'")?;
-    app.wait("id:play-status-0 label:Paused")?;
+    app.wait("id:play-status-0 label:Paused")
+        .context("selecting Song 1 while paused offline")?;
     app.click("control-2")?;
     app.wait("id:play-status-0 label:Playing")?;
-    until("offline audio progress", || {
-        Ok(app.find("id:elapsed")?.is_some_and(|c| c["text"] == "0:01"))
-    })?;
-    // Keep the queue on Song 1 while the offline edit retries. If playback
-    // advances to Song 4, its play button becomes a pause button.
+    // A slow inspector can skip 0:01 and next see that timestamp on Song 3.
+    wait_for_elapsed(&mut app, "offline audio progress", 1..)?;
+    // Keep Song 1 paused while the offline edit retries so we can start Song 4 explicitly.
     app.click("control-2")?;
-    app.wait("id:play-status-0 label:Paused")?;
+    app.wait("id:play-status-0 label:Paused")
+        .context("pausing Song 1 after offline playback")?;
     faults.offline.store(false, SeqCst);
     until("offline edit reconciled", || {
         Ok(db.pending()?.is_empty() && order(&[3, 2])?)
