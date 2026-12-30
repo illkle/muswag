@@ -827,6 +827,35 @@ fn select_all_captures_virtual_ranges_without_loading_their_rows() {
 }
 
 #[test]
+fn popup_arrows_start_at_the_edges_and_wrap() {
+    assert_eq!(popup_row("up", None, 0), None);
+    assert_eq!(popup_row("down", None, 4), Some(0));
+    assert_eq!(popup_row("up", None, 4), Some(3));
+    assert_eq!(popup_row("down", Some(3), 4), Some(0));
+    assert_eq!(popup_row("up", Some(0), 4), Some(3));
+    assert_eq!(popup_row("up", Some(2), 4), Some(1));
+}
+
+#[test]
+fn list_keys_start_in_the_viewport_and_keep_the_range_anchor() {
+    let (mut m, _) = model();
+    m.total = 54;
+    assert!(m.key_in_view("pageup", false, false, 40, 10));
+    assert_eq!(m.selected.cursor, Some(40));
+    assert!(m.key_in_view("pagedown", true, false, 40, 10));
+    assert_eq!(m.selected.len(), 11);
+    assert!(m.key_in_view("end", false, true, 40, 10));
+    assert_eq!(m.selected.cursor, Some(53));
+    assert!(!m.selected.contains(53));
+    assert!(m.key_in_view("down", true, false, 40, 10));
+    assert!(m.selected.iter().eq(40..54));
+    assert_eq!(list_row("up", None, 0, 0, 10), None);
+    assert_eq!(list_row("up", None, 3, 8, 10), Some(2));
+    assert_eq!(list_row("home", None, 3, 2, 10), Some(0));
+    assert_eq!(list_row("end", None, 3, 0, 10), Some(2));
+}
+
+#[test]
 fn disjoint_selection_resolves_in_library_order() {
     let mut s = Selection::default();
     s.select(500, false, false);

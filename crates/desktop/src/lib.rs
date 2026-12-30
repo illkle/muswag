@@ -17,7 +17,7 @@ mod tests;
 mod transport;
 mod worker;
 
-pub use actions::Action;
+pub use actions::{Action, list_row, popup_row};
 pub use artwork::ArtworkState;
 pub use browsing::{SongList, View};
 pub use dialogs::{Dialog, Form};

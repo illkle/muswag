@@ -284,12 +284,7 @@ impl<I> Model<I> {
         match key {
             "escape" => *search = Search::default(),
             "up" | "down" if search.current() && !search.hits.is_empty() => {
-                let n = search.hits.len();
-                search.cursor = Some(match (key, search.cursor) {
-                    ("down", Some(i)) => (i + 1) % n,
-                    ("down", None) => 0,
-                    (_, i) => (i.unwrap_or(0) + n - 1) % n,
-                })
+                search.cursor = crate::popup_row(key, search.cursor, search.hits.len());
             }
             "enter" => {
                 if let Some(index) = search.cursor {

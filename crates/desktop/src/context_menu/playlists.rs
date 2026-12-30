@@ -61,11 +61,7 @@ impl Music {
                 let id = self.m.entries[indices[j]].id.clone();
                 self.send_to(AddTo::Playlist(id), tx);
             }
-        } else {
-            let j = match key {
-                "down" => at.map_or(0, |j| (j + 1) % n),
-                _ => (at.unwrap_or(0) + n - 1) % n,
-            };
+        } else if let Some(j) = popup_row(key, at, n) {
             menu.cursor = Some(j);
             tx.scroll_center_unless_visible_in("add-list", format!("append-{}", indices[j]));
         }

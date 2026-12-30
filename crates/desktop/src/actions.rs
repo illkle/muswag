@@ -1,5 +1,41 @@
 //! Route pointer and keyboard actions through the same model operations.
 use super::*;
+use rune_kit_core::list_nav::NavStep::{Down, End, Home, PageDown, PageUp, Up};
+
+/// The first arrow in a popup highlights an edge. Once highlighted,
+/// the cursor wraps between the last and first matching items.
+pub fn popup_row(key: &str, at: Option<usize>, len: usize) -> Option<usize> {
+    match (key, at) {
+        ("down", None) => Home,
+        ("down", _) => Down,
+        ("up", _) => Up,
+        _ => return None,
+    }
+    .target(at, len, true)
+}
+
+/// Start at the first visible row unless the key names an absolute position.
+pub fn list_row(
+    key: &str,
+    at: Option<usize>,
+    len: usize,
+    first: usize,
+    page: usize,
+) -> Option<usize> {
+    let step = match key {
+        "home" => Home,
+        "end" => End,
+        "up" => Up,
+        "down" => Down,
+        "pageup" => PageUp(page),
+        "pagedown" => PageDown(page),
+        _ => return None,
+    };
+    if at.is_none() && !matches!(step, Home | End) {
+        return Some(first.min(len.checked_sub(1)?));
+    }
+    step.target(at, len, false)
+}
 
 #[derive(Clone)]
 pub enum Action {
@@ -278,7 +314,20 @@ impl<I> Model<I> {
             }
             return self.search_key(key);
         }
-        if cmd && !matches!(key, "up" | "down" | "home" | "end" | "pageup" | "pagedown") {
+        if !self.view.tile_grid()
+            && let Some(i) = list_row(key, self.selected.cursor, self.total, first, page)
+        {
+            self.find_id += 1;
+            if cmd {
+                self.selected.cursor = Some(i);
+            } else {
+                self.selected
+                    .select(i, shift && !self.view.is_search(), false);
+            }
+            self.scroll = Some(i);
+            return true;
+        }
+        if cmd {
             match key {
                 "f" => self.act(Action::FocusSearch),
                 "," => self.act(Action::Settings(Section::General)),
@@ -324,31 +373,6 @@ impl<I> Model<I> {
                 self.act(Action::RemoveSongs)
             }
             " " if !typing => self.act(Action::Toggle),
-            "up" | "down" | "home" | "end" | "pageup" | "pagedown"
-                if self.total > 0 && !self.view.tile_grid() =>
-            {
-                let at = self.selected.cursor.unwrap_or(0);
-                let i = match key {
-                    "up" | "down" | "pageup" | "pagedown" if self.selected.cursor.is_none() => {
-                        first
-                    }
-                    "up" => at.saturating_sub(1),
-                    "down" => at + 1,
-                    "home" => 0,
-                    "end" => self.total - 1,
-                    "pageup" => at.saturating_sub(page),
-                    _ => at + page,
-                }
-                .min(self.total - 1);
-                self.find_id += 1;
-                if cmd {
-                    self.selected.cursor = Some(i);
-                } else {
-                    self.selected
-                        .select(i, shift && !self.view.is_search(), false);
-                }
-                self.scroll = Some(i);
-            }
             _ if key.chars().count() == 1 || key == "backspace" => match &self.view {
                 View::Songs(list) if key != "backspace" => {
                     if !typing {

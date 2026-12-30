@@ -182,18 +182,9 @@ impl Music {
             }
             "left" | "right" => (),
             "up" | "down" | "home" | "end" | "pageup" | "pagedown" => {
-                if order.is_empty() {
+                let Some(i) = list_row(key, at, order.len(), 0, 10) else {
                     return true;
-                }
-                let i = match (key, at) {
-                    ("end", _) => order.len() - 1,
-                    ("home", _) | (_, None) => 0,
-                    ("up", Some(at)) => at.saturating_sub(1),
-                    ("pageup", Some(at)) => at.saturating_sub(10),
-                    ("pagedown", Some(at)) => at + 10,
-                    (_, Some(at)) => at + 1,
-                }
-                .min(order.len() - 1);
+                };
                 if cmd {
                     q.cursor = Some(order[i]);
                 } else {
