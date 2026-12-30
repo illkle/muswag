@@ -172,6 +172,32 @@ fn a_failed_queue_extension_can_retry_without_duplicating_a_page_request() {
 }
 
 #[test]
+fn an_exhausted_source_can_later_grow_without_changing_visible_keys() {
+    let (mut m, requests) = model();
+    let keys: Arc<[u64]> = (0..=PAGE as u64).collect();
+    let transport = |snapshot, count| {
+        Event::Transport(Box::new(Transport {
+            queue_keys: keys.clone(),
+            queue_tail: QueueTail { snapshot, count },
+            ..Default::default()
+        }))
+    };
+    m.update(transport(1, 1), drop);
+    m.queue_item(PAGE);
+    assert!(matches!(requests.try_recv(), Ok(Request::ExtendQueue(_))));
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::QueuePage(_, PAGE))
+    ));
+    // The playlist lost its last unseen track before the worker could append it.
+    m.update(transport(2, 0), drop);
+    m.update(transport(3, 5), drop);
+    m.queue_item(PAGE);
+    assert!(matches!(requests.try_recv(), Ok(Request::ExtendQueue(_))));
+    assert!(requests.is_empty()); // The original row read is still pending.
+}
+
+#[test]
 fn approaching_queue_end_requests_only_one_page_per_order() {
     let (mut m, requests) = model();
     let transport = |len, has_more: bool| {

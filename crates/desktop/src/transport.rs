@@ -170,7 +170,7 @@ impl<I> Model<I> {
             }
             self.queue_keys = t.queue_keys;
         } else {
-            self.queue_pages.refreshed();
+            self.queue_pages.refreshed(t.queue_tail);
         }
         self.upcoming = t.upcoming;
         self.manual_len = t.manual_len;

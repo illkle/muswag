@@ -98,10 +98,12 @@ impl<const LIMIT: usize> PageCache<LIMIT> {
 
     /// The worker successfully read the queue again. Permit fresh attempts
     /// immediately but don't duplicate reads that are still in flight.
-    pub fn refreshed(&mut self) {
-        self.reads
-            .get_mut()
-            .retain(|_, state| matches!(state, Read::Pending));
+    pub fn refreshed(&mut self, tail: QueueTail) {
+        // An empty extension can finish without changing a single visible
+        // key. A later playlist edit may then add an entirely new tail.
+        self.reads.get_mut().retain(|slot, state| {
+            matches!(state, Read::Pending) && (*slot != PageSlot::Extend || tail.count > 0)
+        });
     }
 }
 

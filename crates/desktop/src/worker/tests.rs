@@ -969,6 +969,47 @@ fn refresh_failures_identify_the_job_and_allow_retry() -> Result<()> {
 }
 
 #[test]
+fn failed_transport_after_extension_retries_the_same_page_only_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut s, events) = state(dir.path())?;
+    let catalog = |duration| Snapshot {
+        songs: (0..170)
+            .map(|i| Record {
+                id: format!("{i:03}"),
+                title: format!("Track {i:03}"),
+                duration: if i == 75 { duration } else { 120.0 },
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    s.db.replace(&catalog(f64::NAN))?;
+    s.start_source(View::songs(), PlayFrom::First)?;
+    s.transport()?;
+    let Event::Transport(first) = events.try_recv()? else {
+        panic!()
+    };
+    let keys = first.queue_keys;
+    assert_eq!(keys.len(), SourceWindow::PAGE);
+    // The order was extended, but its new page cannot yet be decoded.
+    s.during_publication(Request::ExtendQueue(keys.clone()));
+    assert!(
+        matches!(events.try_recv()?, Event::ReadFailed(ReadKey::Queue(failed, PageSlot::Extend), _) if Arc::ptr_eq(&failed, &keys))
+    );
+    assert_eq!(s.queue.upcoming().len(), keys.len() + SourceWindow::PAGE);
+    s.db.replace(&catalog(120.0))?;
+    s.during_publication(Request::ExtendQueue(keys.clone()));
+    let Event::Transport(next) = events.try_recv()? else {
+        panic!()
+    };
+    assert_eq!(next.queue_keys.len(), keys.len() + SourceWindow::PAGE);
+    assert!(next.queue_keys.starts_with(&keys));
+    s.during_publication(Request::ExtendQueue(keys));
+    assert!(events.is_empty());
+    Ok(())
+}
+
+#[test]
 fn queue_page_can_be_read_again_after_a_failed_row_decode() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut s, events) = state(dir.path())?;
