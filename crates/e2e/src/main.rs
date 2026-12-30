@@ -222,12 +222,18 @@ fn playlists(mut app: App, profile: &Path, faults: &Faults, client: &Client) -> 
                 .eq(numbers.iter().map(|n| &songs[n - 1].id)))
     };
 
-    // Put Song 1 ahead of the album's natural successor (Song 3).
-    app.input(json!([{"type":"secondary-click","key":"row-0"}]))?;
-    app.click("add-queue")?;
+    // Put a quick hit ahead of the album's natural successor (Song 3).
+    // After the offline restart the next button must still play Song 1.
+    app.click("search-icon")?;
+    app.type_text("Song 1")?;
+    app.wait("id:hit-0")?;
+    app.input(json!([{"type":"secondary-click","key":"hit-0"}]))?;
+    app.click("play-next")?;
+    app.input(json!([{"type":"key","name":"Escape"}]))?;
     app.click("row-0")?;
     app.input(json!([{"hold":"shift"},{"type":"tap","key":"row-2"},{"hold":"","t":0.1}]))?;
     app.input(json!([{"type":"secondary-click","key":"row-0"}]))?;
+    app.click("add-to-playlist")?;
     app.click("new-from-selection")?;
     app.wait("label:Name")?;
     app.type_text("Mix")?;
@@ -256,6 +262,18 @@ fn playlists(mut app: App, profile: &Path, faults: &Faults, client: &Client) -> 
     until("dragged order on server", || order(&[3, 1, 2]))?;
     println!("Passed playlist creation and drag reorder");
     until("server acknowledgement", || Ok(db.pending()?.is_empty()))?;
+    // Undo must also work after the deletion has reached the server.
+    app.wait("id:row-1 label:'Song 1 by Local Artist'")?;
+    app.input(json!([{"type":"secondary-click","key":"row-1"}]))?;
+    app.click("remove-tracks")?;
+    until("synced removal", || {
+        Ok(db.pending()?.is_empty() && order(&[3, 2])?)
+    })?;
+    app.click("undo-removal")?;
+    until("synced undo", || {
+        Ok(db.pending()?.is_empty() && order(&[3, 1, 2])?)
+    })?;
+    println!("Passed undo after playlist removal reached the server");
     // The server can acknowledge the edit before the refreshed page is presented.
     app.wait("id:row-1 label:'Song 1 by Local Artist'")?;
     let before = faults.rejected.load(SeqCst);
@@ -494,7 +512,10 @@ fn album(app: &mut App) -> Result<()> {
     );
     app.click("clear")?;
     app.type_text("Fixture")?;
-    app.click("hit-0")?;
+    app.input(json!([{"type":"key","name":"Enter"}]))?;
+    app.click("filter-albums")?;
+    app.wait("id:result-count")?;
+    app.click("row-0")?;
     app.wait("id:play-album")?;
     app.wait("id:row-3")?;
     Ok(())

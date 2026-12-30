@@ -59,11 +59,13 @@ struct Music {
     filter_offset: rune::Live<[f32; 2]>,
     filter_width: rune::Live<f32>,
     filter_kind: Cell<Option<Media>>,
-    target: Source,
+    target: context_menu::Target,
+    playlist_menu: Option<context_menu::PlaylistMenu>,
     fields: Vec<TextEdit>,
-    pending_setting: Option<(usize, f64)>,
+    pending_setting: Option<usize>,
     pending_badge: sidebar::PendingBadge,
     playlist_feedback: HashMap<String, f64>,
+    removal_feedback: Option<(String, bool, f64)>,
     settings_menu: Option<preferences::Menu>,
     credit_menu: Option<Credits>,
     custom_intervals: [bool; AUDIO_LIMIT],
@@ -111,11 +113,13 @@ impl Music {
             filter_offset: rune::Live::new([0., 0.]),
             filter_width: rune::Live::new(0.),
             filter_kind: Cell::new(None),
-            target: Source::Rows(0),
+            target: Source::Rows(0).into(),
+            playlist_menu: None,
             fields: vec![],
             pending_setting: None,
             pending_badge: Default::default(),
             playlist_feedback: HashMap::new(),
+            removal_feedback: None,
             settings_menu: None,
             credit_menu: None,
             custom_intervals: [false; AUDIO_LIMIT],
@@ -140,9 +144,6 @@ impl Music {
 fn desktop_app() -> App<Music> {
     let app = App::new(AppSpec {
         poll: Some(|s: &mut Music, now, tx| {
-            if s.pending_setting.is_some_and(|(_, due)| now >= due) {
-                s.flush_setting();
-            }
             let count = s.playlist_feedback.len();
             s.playlist_feedback.retain(|_, until| now < *until);
             let fading = count != s.playlist_feedback.len();
@@ -150,7 +151,11 @@ fn desktop_app() -> App<Music> {
                 motion::animate(tx);
             }
             let badge_changed = s.pending_badge.poll(now);
-            s.poll(now, tx) || badge_changed || fading
+            let expired = s
+                .removal_feedback
+                .take_if(|(_, _, until)| now >= *until)
+                .is_some();
+            s.poll(now, tx) || badge_changed || fading || expired
         }),
         min_size: Some((900., 600.)),
         ..AppSpec::new("muswag", (WIDTH, HEIGHT), || unreachable!(), Music::view)

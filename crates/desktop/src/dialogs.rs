@@ -17,7 +17,7 @@ pub enum Dialog {
 enum Seed {
     Selected(crate::selection::SelectedRows),
     Songs(Vec<String>),
-    Queued(Vec<u64>),
+    Queued(crate::QueueRows),
 }
 
 #[derive(Default)]
@@ -67,6 +67,7 @@ impl<I> Model<I> {
             A::Create
             | A::CreateSelected
             | A::CreateWithSongs(_)
+            | A::CreateWithMedia(..)
             | A::CreateQueued(_)
             | A::Edit(_)
             | A::Delete(_) => {
@@ -103,6 +104,9 @@ impl<I> Model<I> {
                 form.seed = match a {
                     A::CreateSelected => Some(Seed::Selected(self.selected_rows())),
                     A::CreateWithSongs(ids) => Some(Seed::Songs(ids)),
+                    A::CreateWithMedia(kind, id) => Some(Seed::Selected(
+                        crate::selection::SelectedRows::Items(kind, vec![id]),
+                    )),
                     A::CreateQueued(keys) => Some(Seed::Queued(keys)),
                     _ => None,
                 };

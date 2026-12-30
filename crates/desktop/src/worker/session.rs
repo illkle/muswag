@@ -48,6 +48,7 @@ impl State {
 
     fn restore_local(&mut self) -> Result<()> {
         self.writes = Default::default();
+        self.removals.clear();
         self.player = None;
         self.source = None;
         self.preloads.clear();
@@ -115,12 +116,23 @@ impl State {
         if self.defer_checkpoint() {
             return Ok(());
         }
+        let staged = self.queue.window.as_ref().and_then(|w| w.staged.clone());
         self.db.save_playback(
             &mut self.queue,
             self.position,
             (self.volume, self.muted),
             Some(&self.personal.clock),
-        )
+        )?;
+        if let Some(ids) = staged
+            && let Some(w) = &self.queue.window
+        {
+            for entry in &mut self.removals {
+                if let undo::Removal::Queue(removal) = entry {
+                    removal.checkpoint(&ids, w.snapshot);
+                }
+            }
+        }
+        Ok(())
     }
     pub(super) fn save_preferences(&mut self, mut p: Preferences) -> Result<()> {
         // A theme or layout change may have crossed a probe in flight.

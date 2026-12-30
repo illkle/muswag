@@ -258,6 +258,100 @@ impl State {
             .map(|i| (id, i)))
     }
 
+    pub(super) fn queue_tail(&mut self) -> Result<QueueTail> {
+        let Some(w) = self.queue.window.as_ref() else {
+            return Ok(QueueTail::default());
+        };
+        let snapshot = w.snapshot;
+        let start = w.end;
+        // A shuffle normally has the same length as the snapshot. Don't
+        // rebuild its permutation on launch just to display a count. Only a
+        // reconciled playlist can also contain draws absent from the snapshot.
+        let count = if !w.has_more {
+            0
+        } else if let Some(seed) = w.seed
+            && self.queue.has_frozen_draws()
+        {
+            self.shuffled_ids(&w.clone(), seed)?
+                .len()
+                .saturating_sub(start)
+        } else {
+            w.last_entry(&self.db)?
+                .map_or(0, |(len, _)| len.saturating_sub(start))
+        };
+        Ok(QueueTail { snapshot, count })
+    }
+
+    // A scroll may have loaded more of the selected source while an action
+    // was in flight. Resolve only that continuation, never a new order.
+    fn queue_rows(&mut self, rows: QueueRows) -> Result<(Vec<u64>, Option<SourceWindow>)> {
+        let QueueRows {
+            mut keys,
+            remaining,
+        } = rows;
+        let Some((prefix, before)) = remaining else {
+            return Ok((keys, None));
+        };
+        let tail = self.queue_tail()?;
+        let loaded = self.queue.upcoming();
+        ensure!(
+            loaded.len() >= prefix.len()
+                && tail.follows(before, loaded.len() - prefix.len())
+                && loaded
+                    .iter()
+                    .take(prefix.len())
+                    .map(|o| o.key)
+                    .eq(prefix.iter().copied()),
+            "The queue changed. Select the songs again."
+        );
+        keys.extend(loaded[prefix.len()..].iter().map(|o| o.key));
+        Ok((keys, self.queue.window.clone().filter(|w| w.has_more)))
+    }
+
+    pub(super) fn queued_ids(&mut self, rows: QueueRows) -> Result<Vec<String>> {
+        let (keys, tail) = self.queue_rows(rows)?;
+        let mut ids = self.queue.selected_ids(&keys);
+        if let Some(w) = tail {
+            ids.extend(self.read_range(&w, w.end..u32::MAX as usize)?);
+        }
+        Ok(ids)
+    }
+
+    pub(super) fn remove_queue_rows(&mut self, rows: QueueRows) -> Result<()> {
+        let (keys, tail) = self.queue_rows(rows)?;
+        let end = if let Some(w) = tail {
+            if let Some(seed) = w.seed {
+                let order = self.shuffled_ids(&w, seed)?;
+                order.last().map(|(_, id)| (order.len(), id.clone()))
+            } else {
+                w.last_entry(&self.db)?
+            }
+        } else {
+            None
+        };
+        if let Some(removed) = self.queue.take_queued(&keys, end) {
+            self.remember_removal(undo::Removal::Queue(removed));
+        }
+        Ok(())
+    }
+
+    pub(super) fn move_queue_rows(&mut self, rows: QueueRows, gap: QueueGap) -> Result<()> {
+        let (mut keys, tail) = self.queue_rows(rows)?;
+        if let Some(mut w) = tail {
+            let old = self.queue.upcoming().len();
+            let ids = self.read_range(&w, w.end..u32::MAX as usize)?;
+            w.end += ids.len();
+            w.last = ids.last().cloned();
+            w.next = None;
+            w.has_more = false;
+            self.queue.set_window(w);
+            self.queue.extend(ids);
+            keys.extend(self.queue.upcoming()[old..].iter().map(|o| o.key));
+        }
+        self.queue.move_queued(&keys, gap);
+        Ok(())
+    }
+
     pub(super) fn extend_queue(&mut self) -> Result<()> {
         let Some(mut w) = self.queue.window.clone().filter(|w| w.has_more) else {
             return Ok(());
@@ -429,6 +523,116 @@ mod tests {
     use super::*;
 
     #[test]
+    fn undo_tracks_a_staged_queue_through_its_first_checkpoint() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = playlist_state(dir.path(), 125)?;
+        s.deferred = Some(Deferred::default());
+        s.start_source(View::songs(), PlayFrom::First)?;
+        s.transport()?;
+        let all = QueueRows::all(&s.queue_keys.clone(), s.queue_tail()?);
+        assert_eq!(all.len(), 134);
+        assert!(s.queue.window.as_ref().unwrap().staged.is_some());
+        let before = s.queued_ids(all.clone())?;
+        s.during_publication(Request::Control(Control::Remove(all)));
+        assert!(s.queue.upcoming().is_empty());
+        s.during_publication(Request::UndoRemoval);
+        let (tx, rx) = unbounded();
+        tx.try_send(Request::Shutdown).unwrap();
+        s.process(rx)?;
+        let (mut s, _) = state(dir.path())?;
+        s.restore()?;
+        let all = QueueRows::all(&s.queue_keys.clone(), s.queue_tail()?);
+        assert_eq!(s.queued_ids(all)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn select_all_cannot_remove_a_different_unseen_playlist_suffix() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut s = playlist_state(dir.path(), 125)?;
+        s.transport()?;
+        let all = QueueRows::all(&s.queue_keys.clone(), s.queue_tail()?);
+        let mut edited = s.playlists[0].clone();
+        edited.songs.swap(100, 105);
+        s.db.replace_playlists(&[edited])?;
+        s.playlists()?;
+        // The entire visible page and the number of matches are unchanged.
+        assert_eq!(&*s.queue_keys, all.keys.as_slice());
+        assert_eq!(all.len(), s.queue_tail()?.count + s.queue_keys.len());
+        assert!(s.remove_queue_rows(all).is_err());
+        assert_eq!(s.queue.upcoming().len(), AHEAD);
+        assert!(s.removals.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn select_all_spans_in_flight_pages_and_preserves_a_shuffled_playlist() -> Result<()> {
+        for shuffle in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let (mut s, _events) = state(dir.path())?;
+            let songs = (0..35)
+                .map(|i| Record {
+                    id: i.to_string(),
+                    title: format!("Track {i}"),
+                    ..Default::default()
+                })
+                .collect();
+            let playlist = Playlist {
+                id: "p".into(),
+                name: "Repeat".into(),
+                songs: (0..207).map(|i| (i % 35).to_string()).collect(),
+                ..Default::default()
+            };
+            let view = View::Playlist {
+                id: playlist.id.clone(),
+                name: playlist.name.clone(),
+            };
+            s.db.replace(&Snapshot {
+                songs,
+                playlists: vec![playlist],
+                ..Default::default()
+            })?;
+            s.library()?;
+            s.start_source(
+                view,
+                if shuffle {
+                    PlayFrom::Shuffle
+                } else {
+                    PlayFrom::First
+                },
+            )?;
+            s.transport()?;
+            let window = s.queue.window.clone().unwrap();
+            let expected = s.read_range(&window, 1..207)?;
+            let first = s.queue_keys.clone();
+            assert_eq!(first.len(), AHEAD);
+            let all = QueueRows::all(&first, s.queue_tail()?);
+            assert_eq!(all.len(), 206);
+            s.handle(Request::ExtendQueue(first.clone()))?;
+            assert_eq!(s.queue.upcoming().len(), AHEAD * 2);
+            assert_eq!(s.queued_ids(all.clone())?, expected);
+            // Toggling one row out keeps exactly that occurrence, even with repeated IDs.
+            let mut except_one = all.clone();
+            except_one.keys.remove(7);
+            s.control(Control::Remove(except_one))?;
+            assert_eq!(s.queue.upcoming().len(), 1);
+            assert_eq!(s.queue.upcoming()[0].key, first[7]);
+            assert!(!s.queue.window.as_ref().unwrap().has_more);
+            s.handle(Request::UndoRemoval)?;
+            assert_eq!(s.queued_ids(all.clone())?, expected);
+            s.control(Control::Remove(all))?;
+            assert!(s.queue.upcoming().is_empty());
+            drop(s);
+            let (mut s, _events) = state(dir.path())?;
+            s.restore()?;
+            assert!(s.queue.upcoming().is_empty());
+            assert!(!s.queue.window.as_ref().unwrap().has_more);
+            assert!(!s.queue.advance());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn scroll_append_edits_and_restore_share_one_cursor() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (mut s, _events) = state(dir.path())?;
@@ -452,12 +656,15 @@ mod tests {
         s.handle(Request::ExtendQueue(page.clone()))?;
         assert_eq!(s.queue.upcoming().len(), 2 * AHEAD);
         let loaded = s.queue.upcoming()[AHEAD].key;
-        s.control(Control::Move(vec![loaded], QueueGap::Before(page[0])))?;
+        s.control(Control::Move(
+            vec![loaded].into(),
+            QueueGap::Before(page[0]),
+        ))?;
         s.control(Control::Enqueue(
             vec!["insert".into()],
             QueueGap::After(boundary),
         ))?;
-        s.control(Control::Remove(vec![boundary, page[2]]))?;
+        s.control(Control::Remove(vec![boundary, page[2]].into()))?;
         s.refresh_source(true)?;
         let order = s.queue.upcoming().to_vec();
         assert_eq!(order[0].id, "051");

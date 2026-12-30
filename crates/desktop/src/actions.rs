@@ -10,6 +10,9 @@ pub enum Action {
     Open(View),
     OpenHit(usize),
     PlayHit(usize),
+    SearchFilter(Option<muswag_library::Kind>),
+    PlayResult(usize),
+    PlayMedia(View, Option<String>),
     FocusSearch,
     ClearSearch,
     Sort(SongField),
@@ -56,7 +59,8 @@ pub enum Action {
     Create,
     CreateSelected,
     CreateWithSongs(Vec<String>),
-    CreateQueued(Vec<u64>),
+    CreateWithMedia(Media, String),
+    CreateQueued(QueueRows),
     CopyPlaylist(String),
     Edit(String),
     Delete(String),
@@ -74,8 +78,9 @@ pub enum Action {
     Next,
     Previous,
     Queue(u64),
-    MoveQueued(Vec<u64>, QueueGap),
-    RemoveQueued(Vec<u64>),
+    MoveQueued(QueueRows, QueueGap),
+    RemoveQueued(QueueRows),
+    UndoRemoval,
     Seek(f64),
 }
 
@@ -105,6 +110,21 @@ impl<I> Model<I> {
             Action::RetryLibrary => (),
             Action::OpenHit(i) => self.activate_hit(i, false),
             Action::PlayHit(i) => self.activate_hit(i, true),
+            Action::PlayResult(i) => self.activate_result(i, true),
+            Action::PlayMedia(view, song) => self.play_media(view, song),
+            Action::SearchFilter(kind) => {
+                if let View::Search {
+                    query,
+                    kind: previous,
+                } = &self.view
+                    && kind != *previous
+                {
+                    self.show(View::Search {
+                        query: query.clone(),
+                        kind,
+                    });
+                }
+            }
             Action::FocusSearch | Action::ClearSearch => self.search.focused = true,
             Action::SetStar(kind, id, wanted) => {
                 // Capture the rendered intent. Two clicks can arrive before the first
@@ -217,6 +237,7 @@ impl<I> Model<I> {
             Action::MoveQueued(keys, before) => self.control(Control::Move(keys, before)),
             Action::RemoveQueued(keys) => self.control(Control::Remove(keys)),
             Action::ClearQueue => self.control(Control::ClearManual),
+            Action::UndoRemoval => self.send(Request::UndoRemoval),
             Action::Seek(f) => self.seek(f),
             other => self.dialog_action(other),
         }
@@ -243,6 +264,14 @@ impl<I> Model<I> {
             return false;
         }
         if self.search.focused {
+            if cmd && shift && key == "enter" {
+                if self.search.current()
+                    && let Some(hit) = self.search.cursor.and_then(|i| self.search.hits.get(i))
+                {
+                    self.add_result(&hit.item, None, QueueGap::Enqueue);
+                }
+                return true;
+            }
             return self.search_key(key);
         }
         if cmd && !matches!(key, "up" | "down" | "home" | "end" | "pageup" | "pagedown") {
@@ -254,16 +283,18 @@ impl<I> Model<I> {
                 "r" => self.act(Action::SyncLibrary),
                 "n" => self.act(Action::Create),
                 "enter" if shift => self.act(Action::Add),
+                "enter" if self.view.is_search() => return false,
                 "enter" => {
                     if let Some(i) = self.selected.cursor {
                         self.selected.select(i, false, true);
                     }
                 }
-                "a" if self.total > 0 => self.selected.select(0, false, false),
+                "a" if self.total > 0 && !self.view.is_search() => {
+                    self.selected.select_all(0..self.total);
+                    self.selected.cursor = Some(self.total - 1);
+                }
+                "z" if !shift => self.act(Action::UndoRemoval),
                 _ => return false,
-            }
-            if key == "a" {
-                self.selected.select(self.total - 1, true, false)
             }
             return true;
         }
@@ -271,7 +302,9 @@ impl<I> Model<I> {
         match key {
             "escape" if !self.selected.rows.is_empty() => self.selected = Selection::default(),
             "escape" => match self.view {
-                View::Album { .. } | View::Artist { .. } => self.act(Action::Back),
+                View::Album { .. } | View::Artist { .. } | View::Search { .. } => {
+                    self.act(Action::Back)
+                }
                 _ => {
                     self.selected = Selection::default();
                     self.prefix.clear();
@@ -308,7 +341,8 @@ impl<I> Model<I> {
                 if cmd {
                     self.selected.cursor = Some(i);
                 } else {
-                    self.selected.select(i, shift, false);
+                    self.selected
+                        .select(i, shift && !self.view.is_search(), false);
                 }
                 self.scroll = Some(i);
             }

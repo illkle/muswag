@@ -1,19 +1,29 @@
 use super::*;
+mod results;
+pub(super) const RESULT_HEIGHT: f32 = 68.;
 
 impl Music {
+    pub(super) fn edit_search(&mut self) {
+        if self.m.search.text.is_empty()
+            && let View::Search { query, .. } = &self.m.view
+        {
+            self.search = TextEdit::new(query);
+            self.m.search_changed(query.clone());
+        }
+        self.search.set_selection(0, self.search.text.len());
+    }
+
     fn search_field(&self, width: f32) -> El {
         let search = &self.m.search;
+        let placeholder = match &self.m.view {
+            View::Search { query, .. } if !search.focused => query.as_str(),
+            _ if width >= 240. => "Search library",
+            _ => "Search",
+        };
         let input = rune::text_input(&self.search, TextStyle::new(14., 400.))
             .key("search")
             .label("Search")
-            .placeholder(
-                if width >= 240. {
-                    "Search library"
-                } else {
-                    "Search"
-                },
-                rgb(DIM),
-            )
+            .placeholder(placeholder, rgb(DIM))
             .color(rgb(INK))
             .single_line()
             .h(24.)
@@ -27,12 +37,21 @@ impl Music {
             })
             .on_focus_change(|s: &mut Self, focused, tx| {
                 tx.instant();
-                s.m.search.focused = focused;
+                if focused && !s.m.search.focused && s.m.view.is_search() {
+                    s.edit_search();
+                }
+                s.m.search.focused = focused
+                    || (matches!(s.m.dialog, Some(Dialog::TrackMenu(..))) && s.target.quick());
             });
         let mut field = line()
             // Route presses on the icon, hint and padding to the inner editor.
             .key("search-field")
             .role("textbox")
+            .help(if cfg!(target_os = "macos") {
+                "Find music · ⌘F"
+            } else {
+                "Find music · Ctrl+F"
+            })
             .size(width, 38.)
             .gap(9.)
             .pl(12.)
@@ -261,7 +280,13 @@ impl Music {
         let trailing = line().w(space).justify_end();
         let trailing = match m.view {
             View::Albums { .. } => trailing.child(self.album_order(space < 166.)),
-            View::Songs(_) => trailing.child(self.shuffle_button(space < 122.)),
+            View::Songs(_) => {
+                let mut shuffle = self.shuffle_button(space < 122.);
+                if space < SHUFFLE_PLAY_WIDTH + 8. {
+                    shuffle = shuffle.w((space - 8.).max(36.));
+                }
+                trailing.child(shuffle)
+            }
             _ => trailing,
         };
         line()
@@ -291,80 +316,5 @@ impl Music {
             .child(leading)
             .child(self.search_field(l.search))
             .child(trailing)
-    }
-
-    pub(super) fn results(&self, l: Layout) -> El {
-        let search = &self.m.search;
-        let width = l.search.max(460.).min(l.main - 2. * l.gutter);
-        let mut list = col().key("matches").grow(1.).scroll(ScrollSpec::default());
-        for (i, result) in search.hits.iter().enumerate() {
-            let item = &result.item;
-            let selected = search.cursor == Some(i);
-            let mut hit = click(format!("hit-{i}"), A::OpenHit(i))
-                .preserve_focus_on_press(true)
-                .disabled(!search.current())
-                .label(format!("{}, {}", item.title, item.artist))
-                .a11y_selected(selected)
-                .h(result.height())
-                .px(9.)
-                .gap(11.)
-                .child(self.art(item, 38.))
-                .child(
-                    col()
-                        .min_w(0.)
-                        .grow(1.)
-                        .shrink()
-                        .child(row_title(&item.title, false))
-                        .child(
-                            label(&item.artist, 13., DIM).max_lines(if result.is_song() {
-                                2
-                            } else {
-                                1
-                            }),
-                        ),
-                );
-            if result.is_song() {
-                hit = hit.help(format!("{} — {}", item.title, item.artist)).child(
-                    click(format!("play-hit-{i}"), A::PlayHit(i))
-                        .preserve_focus_on_press(true)
-                        .disabled(!search.current())
-                        .label(format!("Play {}", item.title))
-                        .help("Play song")
-                        .size(32., 32.)
-                        .center()
-                        .hover_fill(rgb(TRACK))
-                        .child(self.icon(PlayFill, INK)),
-                );
-            }
-            list = list.child(if selected { hit.fill(rgb(SELECT)) } else { hit });
-        }
-        if search.hits.is_empty() {
-            use muswag_library::SearchLimit;
-            let message = match search.limit {
-                Some(SearchLimit::Bytes(n)) => format!("Search is limited to {n} bytes"),
-                Some(SearchLimit::Words(n)) => format!("Search is limited to {n} words"),
-                None => "No results".into(),
-            };
-            list = line()
-                .h(ROW)
-                .px(12.)
-                .gap(10.)
-                .child(self.icon(MagnifyingGlass, DIM))
-                .child(panel::prose(message, 14., DIM).shrink().key("no-results"));
-        }
-        surface(col())
-            .key("results")
-            // Consume presses on empty space before they reach a tile or row underneath.
-            .preserve_focus_on_press(true)
-            .on_press(|_: &mut Self| {})
-            .role("group")
-            .absolute(
-                (l.search_x + (l.search - width) / 2.)
-                    .clamp(l.gutter, (l.main - l.gutter - width).max(l.gutter)),
-                ((TOP + 38.) / 2. + 6.).max(l.caption_height),
-            )
-            .size(width, search.height())
-            .padding(5.)
-            .child(list)
     }
 }

@@ -5,6 +5,7 @@ impl Music {
         use muswag_library::player::Update;
         tx.instant();
         let old = self.m.dialog;
+        let generation = self.m.generation;
         let had_message = self.showing_message();
         let oldest_edit = self.oldest_edit();
         let previous_shuffle = self.m.shuffle;
@@ -29,7 +30,10 @@ impl Music {
         }
         for event in batch {
             if matches!(event, Event::Session(..)) {
+                self.playlist_menu = None;
+                self.target = Source::Rows(0).into();
                 self.playlist_feedback.clear();
+                self.removal_feedback = None;
                 self.queue_selection.clear();
                 self.history = Default::default();
                 self.home_offsets = Default::default();
@@ -43,6 +47,19 @@ impl Music {
                 matches!(&event, Event::Results(query, _) if query == &self.m.search.text);
             if let Event::Image(key, Some(_)) = &event {
                 self.palettes.get_mut().invalidate(key);
+            }
+            if let Event::Transport(t) = &event
+                && (!std::sync::Arc::ptr_eq(&self.m.queue_keys, &t.queue_keys)
+                    || self.m.queue_tail != t.queue_tail
+                    || self.m.now.as_ref().map(|i| i.key) != t.now.as_ref().map(|i| i.key))
+            {
+                self.queue_selection.reconcile(&self.m, t);
+            }
+            if let Event::RemovalFeedback(message, undo) = event {
+                let until = tx.clock() + if undo { 7. } else { 2. };
+                self.removal_feedback = Some((message, undo, until));
+                tx.wake_at(until);
+                continue;
             }
             if let Event::PlaylistAppended(id) = event {
                 // Hold each confirmation briefly, then let its exit transition fade it.
@@ -59,6 +76,15 @@ impl Music {
                     tx.scroll_to_instant("matches", 0., 0.);
                 }
             }
+        }
+        if generation != self.m.generation
+            && matches!(self.m.dialog, Some(Dialog::TrackMenu(..)))
+            && matches!(
+                self.target,
+                context_menu::Target::Source(Source::Rows(_) | Source::Album(_, Some(_)))
+            )
+        {
+            self.close_menu(tx);
         }
         if transport {
             self.credit_menu = self.credit_menu.filter(|source| source.current(&self.m));
@@ -114,12 +140,18 @@ impl Music {
             tx.blur();
         }
         match a {
+            A::UndoRemoval => self.removal_feedback = None,
+            A::FocusSearch => {
+                self.queue_selection.clear();
+                self.edit_search();
+            }
             A::Open(..)
             | A::OpenHit(_)
+            | A::SearchFilter(_)
+            | A::PlayResult(_)
             | A::Back
             | A::Forward
             | A::ShowQueue
-            | A::FocusSearch
             | A::Select(..)
             | A::Activate(_)
             | A::Sort(_)
@@ -134,6 +166,7 @@ impl Music {
         let old = self.m.dialog;
         if matches!(old, Some(Dialog::TrackMenu(..) | Dialog::SidebarMenu(..))) {
             self.m.dialog = None;
+            self.playlist_menu = None;
         }
         let was_settings = self.m.settings.is_some();
         let generation = self.m.generation;
@@ -150,7 +183,8 @@ impl Music {
                 self.pending_setting = None;
                 self.fields.clear();
                 tx.blur();
-            } else {
+            } else if matches!(a, A::Cancel | A::Settings(_) | A::ResetSettings) {
+                // The old editor may unmount before Rune delivers its blur.
                 self.flush_setting();
             }
         }
@@ -237,39 +271,8 @@ impl Music {
             }
             return false;
         }
-        if e.key == Key::Function(10)
-            && e.mods.shift
-            && self.m.dialog.is_none()
-            && !self.m.search.focused
-        {
-            let at = self.m.selected.cursor.unwrap_or(0);
-            let source = if self.queue_selection.focused {
-                let Some(key) = self.queue_selection.cursor.filter(|&k| {
-                    self.m.now.as_ref().is_some_and(|it| it.key == k)
-                        || self.m.queue_keys.contains(&k)
-                }) else {
-                    return true;
-                };
-                Source::Queued(key)
-            } else if self.m.view.tile_grid() {
-                let Some(item) = self.m.item(at) else {
-                    return false;
-                };
-                Source::Album(item.id.clone(), Some(at))
-            } else if self.m.total > at {
-                Source::Rows(at)
-            } else {
-                return false;
-            };
-            self.open_menu(
-                source,
-                rune::PointerPress {
-                    x: self.layout.get().nav + 60.,
-                    y: 180.,
-                },
-                tx,
-            );
-            return true;
+        if e.key == Key::Function(10) && e.mods.shift && self.m.dialog.is_none() {
+            return self.open_selected_menu(tx);
         }
         let mut buf = [0; 4];
         let key: &str = match &e.key {
@@ -300,7 +303,32 @@ impl Music {
             );
             return true;
         }
+        if self.m.dialog.is_none() && !self.m.search.focused && cmd && !e.mods.shift && key == "z" {
+            self.act(A::UndoRemoval, tx);
+            return true;
+        }
         if self.m.dialog.is_some() {
+            if matches!(
+                self.m.dialog,
+                Some(Dialog::TrackMenu(..) | Dialog::SidebarMenu(..))
+            ) {
+                if self.playlist_menu_key(key, tx) {
+                    return true;
+                }
+                if self.playlist_menu.is_none() && matches!(key, "up" | "down") {
+                    if key == "down" {
+                        tx.focus_next_in("context-menu", true);
+                    } else {
+                        tx.focus_previous_in("context-menu", true);
+                    }
+                    return true;
+                }
+                if key == "escape" {
+                    self.close_menu(tx);
+                    return true;
+                }
+                return false;
+            }
             if key == "escape" {
                 self.act(A::Cancel, tx);
                 return true;
@@ -351,14 +379,19 @@ impl Music {
         }
         let was_searching = self.m.search.focused;
         let pos = self.offset.get();
-        let (offset, height) = (pos.offset[1], pos.viewport[1] - TOP);
+        let offset = pos.offset[1];
+        let (height, row) = if self.m.view.is_search() {
+            (pos.viewport[1], top_bar::RESULT_HEIGHT)
+        } else {
+            (pos.viewport[1] - TOP, ROW)
+        };
         let handled = self.album_key(key, e.mods.shift, cmd)
             || self.m.key_in_view(
                 key,
                 e.mods.shift,
                 cmd,
                 self.first_track(offset),
-                (((height - PLAYER) / ROW) as usize).max(1),
+                (((height - PLAYER) / row) as usize).max(1),
             );
         // Type-ahead has no visible editor. The eventual Jump selects and
         // scrolls the row. Leaving the queue still needs a redraw now.

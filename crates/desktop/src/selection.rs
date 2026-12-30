@@ -18,11 +18,100 @@ pub enum SelectedRows {
     },
 }
 
+/// A selection is keyed by row number in the library and by occurrence in
+/// playback. The latter must survive reordering and repeated song IDs.
 #[derive(Default)]
-pub struct Selection {
-    pub rows: BTreeSet<usize>,
-    pub cursor: Option<usize>,
-    anchor: Option<usize>,
+pub struct Selection<K = usize> {
+    pub rows: BTreeSet<K>,
+    pub cursor: Option<K>,
+    anchor: Option<K>,
+}
+
+impl<K: Ord + Copy> Selection<K> {
+    pub fn select_all(&mut self, keys: impl IntoIterator<Item = K>) {
+        let mut keys = keys.into_iter();
+        self.anchor = keys.next();
+        self.cursor = self.anchor;
+        self.rows = self.anchor.into_iter().chain(keys).collect();
+    }
+
+    fn select_with(&mut self, key: K, shift: bool, toggle: bool, range: impl FnOnce(&mut Self, K)) {
+        if shift {
+            let a = *self.anchor.get_or_insert(key);
+            range(self, a);
+        } else {
+            self.anchor = Some(key);
+            if !toggle {
+                self.rows.clear();
+            }
+            if !self.rows.insert(key) {
+                self.rows.remove(&key);
+            }
+        }
+        self.cursor = Some(key);
+    }
+}
+
+impl Selection<u64> {
+    pub fn select_ordered(&mut self, order: &[u64], key: u64, shift: bool, toggle: bool) {
+        self.select_with(key, shift, toggle, |s, anchor| {
+            if let Some(a) = order.iter().position(|k| *k == anchor)
+                && let Some(b) = order.iter().position(|k| *k == key)
+            {
+                s.rows = order[a.min(b)..=a.max(b)].iter().copied().collect();
+            } else {
+                s.select_all([key]);
+            }
+        });
+    }
+}
+
+/// The number of occurrences still in the source snapshot, outside the UI.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct QueueTail {
+    pub snapshot: i64,
+    pub count: usize,
+}
+
+impl QueueTail {
+    pub fn follows(self, before: Self, loaded: usize) -> bool {
+        self.snapshot == before.snapshot && self.count + loaded == before.count
+    }
+}
+
+/// A Ctrl+A action covers the rest of the paged playback source as well.
+/// Keep its loaded prefix so an in-flight page can be included without
+/// applying the action to an unrelated order.
+#[derive(Clone, Default)]
+pub struct QueueRows {
+    pub keys: Vec<u64>,
+    pub remaining: Option<(Arc<[u64]>, QueueTail)>,
+}
+
+impl From<Vec<u64>> for QueueRows {
+    fn from(keys: Vec<u64>) -> Self {
+        Self {
+            keys,
+            remaining: None,
+        }
+    }
+}
+
+impl QueueRows {
+    pub fn all(upcoming: &Arc<[u64]>, tail: QueueTail) -> Self {
+        Self {
+            keys: upcoming.to_vec(),
+            remaining: (tail.count > 0).then(|| (upcoming.clone(), tail)),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.keys.len() + self.remaining.as_ref().map_or(0, |(_, tail)| tail.count)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 impl Selection {
     fn contiguous(&self) -> Option<(usize, usize)> {
@@ -32,37 +121,27 @@ impl Selection {
     }
 
     pub fn select(&mut self, i: usize, shift: bool, toggle: bool) {
-        if shift {
-            let a = *self.anchor.get_or_insert(i);
+        self.select_with(i, shift, toggle, |s, a| {
             let (start, end) = (a.min(i), a.max(i));
             // Shift + arrows and page keys usually change only one edge.
             // Rebuild for a long jump or after toggling disjoint rows.
-            if let Some((first, last)) = self.contiguous()
+            if let Some((first, last)) = s.contiguous()
                 && (first..=last).contains(&a)
                 && first.abs_diff(start) <= PAGE
                 && last.abs_diff(end) <= PAGE
             {
                 for _ in first..start {
-                    self.rows.pop_first();
+                    s.rows.pop_first();
                 }
                 for _ in end..last {
-                    self.rows.pop_last();
+                    s.rows.pop_last();
                 }
-                self.rows.extend(start..first);
-                self.rows.extend((last..end).map(|i| i + 1));
+                s.rows.extend(start..first);
+                s.rows.extend((last..end).map(|i| i + 1));
             } else {
-                self.rows = (start..=end).collect();
+                s.rows = (start..=end).collect();
             }
-        } else {
-            self.anchor = Some(i);
-            if !toggle {
-                self.rows.clear();
-            }
-            if !self.rows.insert(i) {
-                self.rows.remove(&i);
-            }
-        }
-        self.cursor = Some(i);
+        });
     }
     pub(super) fn ranges(&self) -> Vec<Range<u32>> {
         if let Some((first, last)) = self.contiguous() {
@@ -100,6 +179,9 @@ impl<I> Model<I> {
         }
     }
     pub(super) fn activate(&mut self, i: usize) {
+        if self.view.is_search() {
+            return self.activate_result(i, false);
+        }
         if let Some(row) = self.item(i) {
             if row.unavailable {
                 self.error = "This song is unavailable".into();
@@ -125,6 +207,12 @@ impl<I> Model<I> {
         self.add(None, before)
     }
     pub(super) fn add(&self, playlist: Option<String>, before: QueueGap) {
+        if self.view.is_search() {
+            if let Some(item) = self.selected.cursor.and_then(|i| self.item(i)) {
+                self.add_result(item, playlist, before);
+            }
+            return;
+        }
         if self.selected.rows.is_empty() {
             return;
         }

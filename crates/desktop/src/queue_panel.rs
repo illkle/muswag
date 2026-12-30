@@ -1,6 +1,5 @@
 use super::*;
 use rune::{Curve, Easing};
-use std::collections::HashSet;
 
 const SHUFFLE_GAP: f32 = 7.;
 const SHUFFLE_MOTION: Curve = Curve::tween(0.25, Easing::EASE_OUT);
@@ -11,45 +10,69 @@ const SHUFFLE_MOTION: Curve = Curve::tween(0.25, Easing::EASE_OUT);
 pub(super) struct QueueSelection {
     // The pane still owns list shortcuts after its last row disappears.
     pub(super) focused: bool,
-    keys: HashSet<u64>,
-    pub(super) cursor: Option<u64>,
-    anchor: Option<u64>,
+    pub(super) selected: Selection<u64>,
+    include_tail: bool,
 }
 impl QueueSelection {
     pub fn clear(&mut self) {
         *self = Self::default();
     }
     pub fn deselect(&mut self) {
-        self.keys.clear();
-        self.cursor = None;
-        self.anchor = None;
+        self.selected = Selection::default();
+        self.include_tail = false;
     }
     pub fn select(&mut self, order: &[u64], key: u64, shift: bool, toggle: bool) {
-        if shift
-            && let Some(a) = order.iter().position(|k| Some(*k) == self.anchor)
-            && let Some(b) = order.iter().position(|k| *k == key)
-        {
-            self.keys = order[a.min(b)..=a.max(b)].iter().copied().collect();
-        } else {
-            self.anchor = Some(key);
-            if !toggle {
-                self.keys.clear();
-            }
-            if !self.keys.insert(key) {
-                self.keys.remove(&key);
-            }
-        }
-        self.cursor = Some(key);
+        self.include_tail &= toggle && !shift;
+        self.selected.select_ordered(order, key, shift, toggle);
     }
     pub fn contains(&self, key: u64) -> bool {
-        self.keys.contains(&key)
+        self.selected.rows.contains(&key)
     }
     fn ordered(&self, order: &[u64]) -> Vec<u64> {
         order
             .iter()
-            .filter(|k| self.keys.contains(k))
             .copied()
+            .filter(|k| self.contains(*k))
             .collect()
+    }
+    fn capture(&self, order: &[u64], m: &Model<Pixels>) -> QueueRows {
+        QueueRows {
+            keys: self.ordered(order),
+            remaining: self
+                .include_tail
+                .then(|| (m.queue_keys.clone(), m.queue_tail)),
+        }
+    }
+
+    pub(super) fn count(&self, tail: QueueTail) -> usize {
+        self.selected.rows.len() + if self.include_tail { tail.count } else { 0 }
+    }
+
+    pub(super) fn reconcile(&mut self, m: &Model<Pixels>, next: &Transport) {
+        if !self.focused {
+            return;
+        }
+        let current = next.now.as_ref().map(|it| it.key);
+        if current == m.now.as_ref().map(|it| it.key)
+            && let Some(page) = next.queue_keys.strip_prefix(&*m.queue_keys)
+            && next.queue_tail.follows(m.queue_tail, page.len())
+        {
+            if self.include_tail {
+                self.selected.rows.extend(page);
+                self.include_tail = next.queue_tail.count > 0;
+            }
+            return;
+        }
+        // A new order can keep selected occurrences, never unseen additions.
+        self.include_tail = false;
+        let present: std::collections::HashSet<_> = current
+            .into_iter()
+            .chain(next.queue_keys.iter().copied())
+            .collect();
+        self.selected.rows.retain(|k| present.contains(k));
+        if self.selected.cursor.is_some_and(|k| !present.contains(&k)) {
+            self.selected.cursor = self.selected.rows.first().copied();
+        }
     }
 }
 
@@ -72,20 +95,20 @@ impl Music {
             .chain(self.m.queue_keys.iter().copied())
             .collect()
     }
-    pub(super) fn pending_selection(&self, key: u64) -> Vec<u64> {
+    pub(super) fn pending_selection(&self, key: u64) -> QueueRows {
         if self.queue_selection.contains(key) {
-            self.queue_selection.ordered(&self.m.queue_keys)
+            self.queue_selection.capture(&self.m.queue_keys, &self.m)
         } else if self.m.queue_keys.contains(&key) {
-            vec![key]
+            vec![key].into()
         } else {
-            vec![]
+            QueueRows::default()
         }
     }
-    pub(super) fn queue_keys(&self, key: u64) -> Vec<u64> {
+    pub(super) fn queue_keys(&self, key: u64) -> QueueRows {
         if self.queue_selection.contains(key) {
-            self.queue_selection.ordered(&self.queue_order())
+            self.queue_selection.capture(&self.queue_order(), &self.m)
         } else {
-            vec![key]
+            vec![key].into()
         }
     }
     pub(super) fn queue_key(&mut self, key: &str, shift: bool, cmd: bool, tx: &mut Tx) -> bool {
@@ -94,18 +117,21 @@ impl Music {
         }
         let order = &self.queue_order();
         let q = &mut self.queue_selection;
-        let at = q.cursor.and_then(|k| order.iter().position(|&id| id == k));
-        if q.cursor.is_some() && at.is_none() {
+        let at = q
+            .selected
+            .cursor
+            .and_then(|k| order.iter().position(|&id| id == k));
+        if q.selected.cursor.is_some() && at.is_none() {
             q.deselect();
         }
         match key {
             "a" if cmd => {
-                q.keys.extend(order.iter().copied());
-                q.cursor = q.cursor.or_else(|| order.first().copied());
+                q.selected.select_all(order.iter().copied());
+                q.include_tail = self.m.queue_tail.count > 0;
             }
             "escape" => q.clear(),
             "delete" | "backspace" => {
-                let keys = q.ordered(&self.m.queue_keys);
+                let keys = q.capture(&self.m.queue_keys, &self.m);
                 if !keys.is_empty() {
                     self.m.act(A::RemoveQueued(keys));
                     // Keep a cursor nearby, but do not select a new deletion target.
@@ -113,16 +139,16 @@ impl Music {
                     let next = order[at..]
                         .iter()
                         .chain(order[..at].iter().rev())
-                        .find(|k| !q.keys.contains(k))
+                        .find(|k| !q.selected.rows.contains(k))
                         .copied();
                     q.deselect();
-                    q.cursor = next;
+                    q.selected.cursor = next;
                 }
             }
             "enter" => {
-                if let Some(cursor) = q.cursor {
+                if let Some(cursor) = q.selected.cursor {
                     if cmd && shift {
-                        self.m.enqueue_queued(q.ordered(order));
+                        self.m.enqueue_queued(q.capture(order, &self.m));
                     } else if cmd {
                         q.select(order, cursor, false, true);
                     } else {
@@ -145,7 +171,7 @@ impl Music {
                 }
                 .min(order.len() - 1);
                 if cmd {
-                    q.cursor = Some(order[i]);
+                    q.selected.cursor = Some(order[i]);
                 } else {
                     q.select(order, order[i], shift, false);
                 }
@@ -301,7 +327,9 @@ impl Music {
                 continue;
             }
             if at == 0 {
+                let selected = self.queue_selection.count(self.m.queue_tail);
                 let name = match section {
+                    _ if index == 0 && selected > 1 => format!("{selected} selected"),
                     0 => "Now playing".into(),
                     1 => "Next in queue".into(),
                     _ if self.m.source_name.is_empty() => "Next up".into(),
@@ -313,6 +341,11 @@ impl Music {
                     .grow(1.)
                     .shrink()
                     .min_w(0.);
+                if index == 0 && selected > 1 {
+                    title = title
+                        .key("queue-selected")
+                        .help("Delete removes only upcoming tracks");
+                }
                 if section == 2 {
                     let icon = self
                         .icon(Icon::Shuffle, INK)
@@ -389,17 +422,24 @@ impl Music {
                     .grow(1.)
                     .shrink(),
                 );
-            if !selected && self.queue_selection.cursor == Some(it.key) {
+            if !selected && self.queue_selection.selected.cursor == Some(it.key) {
                 item = item.border(1., rgb(QUIET));
             }
             if section != 0 {
                 item = item.hover_group().data(DropTarget::Queued(it.key)).child(
                     line()
-                        .size(if it.time.len() > 5 { TIME_WIDTH } else { 38. }, 32.)
+                        .size(TIME_WIDTH, 32.)
                         .justify_end()
                         .child(figure(&it.time, DIM).group_opacity(1., 0.))
                         .child(
-                            click(format!("remove-{j}"), A::RemoveQueued(vec![it.key]))
+                            self.more_button(
+                                format!("more-queue-{}", it.key),
+                                Source::Queued(it.key),
+                            )
+                            .absolute(0., 0.),
+                        )
+                        .child(
+                            click(format!("remove-{j}"), A::RemoveQueued(vec![it.key].into()))
                                 .pin(None, Some(0.), Some(0.), None)
                                 .size(32., 32.)
                                 .center()
@@ -408,7 +448,20 @@ impl Music {
                         ),
                 );
             } else {
-                item = item.child(figure(&it.time, DIM))
+                let width = if it.time.len() > 5 { TIME_WIDTH } else { 40. };
+                item = item.hover_group().child(
+                    line()
+                        .size(width, 32.)
+                        .justify_end()
+                        .child(figure(&it.time, DIM).group_opacity(1., 0.))
+                        .child(
+                            self.more_button(
+                                format!("more-queue-{}", it.key),
+                                Source::Queued(it.key),
+                            )
+                            .absolute(width - 32., 0.),
+                        ),
+                )
             }
             let item = self.draggable(item.key(format!("q-{}", it.key)), Source::Queued(it.key));
             if section == 2 {

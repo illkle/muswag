@@ -1,5 +1,5 @@
 use super::*;
-use crate::selection::SelectedRows;
+use crate::selection::{QueueRows, SelectedRows};
 
 #[derive(Default)]
 pub struct Page {
@@ -19,7 +19,7 @@ pub struct Transport {
     pub queue_keys: Arc<[u64]>,
     pub manual_len: usize,
     pub source_name: String,
-    pub has_more: bool,
+    pub queue_tail: QueueTail,
     pub buffering: bool,
     pub download: Option<audio::DownloadProgress>,
     pub recovering: bool,
@@ -58,6 +58,7 @@ pub enum Event {
     PlaylistIssues(HashMap<String, String>, Option<std::time::SystemTime>),
     PlaylistRenamed(String, String),
     PlaylistAppended(String),
+    RemovalFeedback(String, bool),
     LoggingOut(bool),
     Results(String, Vec<Hit>),
     CatalogStarted {
@@ -98,8 +99,8 @@ pub enum Control {
     Previous,
     Shuffle(bool),
     Select(u64),
-    Remove(Vec<u64>),
-    Move(Vec<u64>, QueueGap),
+    Remove(QueueRows),
+    Move(QueueRows, QueueGap),
     Seek(u64, f64),
     Volume {
         percent: u8,
@@ -119,9 +120,9 @@ pub enum Request {
     EnqueuePlaylist(String, QueueGap),
     QueuePage(Arc<[u64]>, usize),
     ExtendQueue(Arc<[u64]>),
-    AppendQueued(Vec<u64>, String),
-    DuplicateQueued(Vec<u64>, QueueGap),
-    InsertQueued(u64, Vec<u64>, usize),
+    AppendQueued(QueueRows, String),
+    DuplicateQueued(QueueRows, QueueGap),
+    InsertQueued(u64, QueueRows, usize),
     Preferences(Preferences),
     AutoSync,
     CheckServer(u64),
@@ -129,7 +130,7 @@ pub enum Request {
     Features(String, ServerFeatures),
     Page(u64, View, usize),
     PrepareSearch,
-    Searched(u64, String, Arc<[Playlist]>, Result<Vec<Hit>>),
+    Searched(u64, Arc<[Playlist]>, Result<Event>),
     Search(String),
     Find(u64, SongList, String),
     LocateSong(u64, SongOrder, String),
@@ -139,7 +140,8 @@ pub enum Request {
     Logout,
     Sync { force: bool },
     Change(Change),
-    CreateQueued(Playlist, Vec<u64>),
+    CreateQueued(Playlist, QueueRows),
+    UndoRemoval,
     CreateSelected(Playlist, SelectedRows),
     Order(Change, playlists::Operation),
     SyncLogout,

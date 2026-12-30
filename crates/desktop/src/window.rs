@@ -56,6 +56,10 @@ impl Music {
     }
 
     pub(super) fn viewport(&self, inset: f32) -> El {
+        self.scrollable(inset).child(el().h(TOP))
+    }
+
+    pub(super) fn scrollable(&self, inset: f32) -> El {
         col()
             .key("viewport")
             .on_focus_within_change(|s: &mut Self, within, _| {
@@ -72,12 +76,12 @@ impl Music {
                 move |p| offset.set(p)
             })
             .px(inset)
-            .child(el().h(TOP))
     }
 
     fn library_content(&self, l: Layout, height: f32, use_shader: bool) -> El {
         let m = &self.m;
         match m.view {
+            View::Search { ref query, kind } => return self.search_page(l, query, kind),
             View::Home => return self.home(l, height),
             View::Discography { .. } => return self.discography(l, use_shader),
             View::Artist { .. } => return self.artist_page(l, height),
@@ -236,6 +240,22 @@ impl Music {
                         .shrink(),
                 )
                 .child(close);
+            library =
+                library.child(motion::Surface::Message.apply(message, cx.is_reduced_motion()));
+        } else if let Some((text, undo, _)) = &self.removal_feedback {
+            let mut message = surface(line())
+                .key("removal-message")
+                .pin(Some(l.gutter), None, None, Some(PLAYER + 8.))
+                .max_w(l.main - 2. * l.gutter)
+                .px(12.)
+                .py(7.)
+                .gap(12.)
+                .on_press(|_: &mut Self| {})
+                .child(label(text, 14., INK).shrink().help_when_truncated(text));
+            if *undo {
+                message = message
+                    .child(panel::button("undo-removal", "Undo", A::UndoRemoval, false).h(30.));
+            }
             library =
                 library.child(motion::Surface::Message.apply(message, cx.is_reduced_motion()));
         }

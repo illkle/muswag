@@ -52,7 +52,7 @@ For an isolated development profile, set `MUSWAG_HOME` to a new directory. This 
 
 ## Audio cache and visualizer
 
-Open **Settings → Playback → Audio cache**. The default limit is 1 GB (1,000 MB). Enter 0 to clear the automatic cache and disable disk caching. Changes apply immediately. Signing out clears all local audio.
+Open **Settings → Playback → Audio cache**. The default limit is 1 GB (1,000 MB). Press Enter or leave the field to apply the new limit. Committing 0 clears the automatic cache and disables disk caching. Signing out clears all local audio.
 
 Muswag starts downloading the current recording while mpv starts up. A private loopback server gives mpv access to the growing file as soon as the first bytes arrive. Closing a player request or seeking leaves the download running. A seek into a missing section requests that section first if the server supports byte ranges. Otherwise playback waits for the original stream to reach it. Completed tracks can replay and seek offline. With disk caching disabled, insufficient space or unavailable storage, the loopback server can relay the stream directly.
 
@@ -85,16 +85,18 @@ See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-li
 - In **Favorite songs**, click **Date added** (**Added** in narrow windows) for the most recently starred songs first. Click again for the oldest first. Songs without a known date come last in both directions. **All** keeps the regular song order.
 - Hover over an album cover or focus its heart with Tab to add or remove a favorite. In a narrow window the heart beside **All** stands for **Favorites**.
 - In Artists, **Play** beside a release plays that album. Starting from a track continues through the discography.
-- In search results, click a song to reveal it in its album or in Songs. Back and Forward restore each query with up-to-date results. Use the play button to listen without leaving the results.
+- In quick search, press Enter with no result highlighted or click **View all results**. Filter the full list by Songs, Albums, Artists or Playlists. Command or Ctrl with F selects the query for editing. With a result highlighted, Enter opens it. Click a song to reveal it in its album or in Songs, or use its play button to listen without leaving the results. Back and Forward restore the query and filter.
 - Click Title, Artist or Album to sort. Type in Songs to jump to a prefix. Double-click a track, click its play icon or press Enter to play. Click the current track’s indicator to pause or resume. Enter and Space activate a button with keyboard focus. Otherwise Space pauses or resumes.
 - Use Shift and Command or Ctrl for selection. Command or Ctrl with the arrow keys moves the cursor without changing the selection. Command or Ctrl with Enter toggles the current row. Add Shift to that shortcut to enqueue the selection.
-- Right-click a selected album or press Shift+F10 to queue the selected albums in grid order. You can also drag them together to the queue or a playlist.
-- Right-click a track or use Shift+F10 to add the selection to an existing playlist, a new playlist or the queue. Right-click a sidebar playlist to edit or delete it.
+- Hover over a track or album and click **•••**, right-click it or press Shift+F10 on a selection. The same actions are available in quick search and full results. Hover over **Add to playlist** to search editable playlists or create one. Use the arrow keys and Enter to choose a destination. Escape returns to the main menu. Selected albums are added in grid order, with tracks in album order. Right-click a sidebar playlist to edit or delete it.
 - Clicking or tabbing into the queue clears the library selection and vice versa. Delete and Backspace leave both lists unchanged while a button has keyboard focus. After removal, the queue keeps keyboard focus even when empty. Press Escape or select a library row to return.
-- **Add to queue** puts tracks in **Next in queue**, ahead of the playback source. **Clear** removes only the tracks in that section. The current song keeps playing.
+- **Play next** puts the selection immediately after the current song, ahead of any manual additions. **Add to queue** puts tracks at the end of **Next in queue**, ahead of the playback source. **Clear** removes only the tracks in that section. **Clear upcoming** in the current queue row's menu removes everything after the current song.
+- Command or Ctrl with A selects the whole list, including pages still to load. The queue shows the selection count. Delete and Backspace keep the playing song and remove selected upcoming tracks.
+- Click **Undo** after removing tracks from a playlist or queue, or press Command or Ctrl with Z outside text fields. Up to ten removals are kept during the session. A playlist edit can be undone after sync. If the order has changed incompatibly, Muswag leaves it intact.
+- The play and shuffle icons together start the displayed collection in random order. The single shuffle icon in the player changes the order of the current queue.
 - Drag songs, albums, playlists or the current track into either section. The insertion line shows where they will land. Move one or more tracks together, hover to remove a track or press Delete to remove the selection. These changes apply only to playback. Songs, favorite songs and playlists load 50 more tracks as you scroll or play near the end, including while dragging.
 - Drag selected songs within a playlist to reorder them. Drop onto a writable sidebar playlist to append songs. Escape cancels a drag.
-- In a narrow window, click the speaker to show the volume slider and mute button.
+- In narrow windows, play counts, album names and dates disappear as space gets tight. Use **Added** to sort favorite songs even when the dates are hidden. Hover over the cover to play a song. Click the speaker to show the volume slider and mute button.
 - Use Command or Ctrl with F for search, N for a playlist, R for sync and comma for settings. Zoom with Command or Ctrl and +, − or 0. Settings shows the current zoom and, if limited by the window, the preferred zoom. Tab cycles through controls and Escape closes a dialog.
 - In Albums, open the sort menu to switch between year, artist and recently added or change cover size. Click a credit to open that artist, or click the current title or cover to open the album. Back restores your place in the list or grid.
 - Open **Settings → Playback → Options** to check mpv or choose a binary. The audio cache limit is in **Playback**. The app checks for mpv 0.38 or newer. When available, **Copy and open terminal** puts the install command on the clipboard and opens a terminal for you to review and run it. `MUSWAG_MPV_PATH` (or `MUSWAG_MPV`) and `MUSWAG_AUDIO_DEVICE` override saved choices.
@@ -107,7 +109,7 @@ Click the server name in the sidebar or press Command or Ctrl with comma. Scroll
 
 Both light and dark themes use different shades from the album artwork for the Play and Shuffle buttons. The current track and playback progress bar also use colours from the cover. Green tones are skipped when choosing accents. The artwork itself keeps its original colours.
 
-Changes save automatically. Text fields apply after a short pause or when you leave the field. Invalid input leaves the last valid value in place. Choose **Reset to defaults** in the sidebar and confirm with **Reset settings**. All settings will be reset except for your account, queue, and album display preferences. Use Escape or **Back to library** to return.
+Changes save automatically. Numeric fields for the audio cache and refresh intervals apply when you press Enter or leave the field. Pausing while typing has no effect. Invalid input leaves the last valid value in place. Choose **Reset to defaults** in the sidebar and confirm with **Reset settings**. All settings will be reset except for your account, queue, and album display preferences. Use Escape or **Back to library** to return.
 
 ## Sync and offline edits
 
@@ -150,11 +152,11 @@ Pending playlist edits survive restart and catalog refresh. After an interrupted
 
 ### Search
 
-Search combines titles, artists, albums and years. Exact titles come first. A match at the start of a word ranks above a match inside a word, so `radi` finds Radiohead ahead of Paradise. Albums lead matches of similar quality. Tracks matched only through an album already in the results are hidden.
+Search combines titles, artists, albums and years. Exact titles come first. A match at the start of a word ranks above a match inside a word, so `radi` finds Radiohead ahead of Paradise. Albums lead matches of similar quality. Quick search shows up to 20 results and hides tracks matched only through an album already shown. Full results include those tracks.
 
 Search ignores case, accents and punctuation such as the slash in `AC/DC`. It allows one typo in words of four or more characters and leaves numbers such as release years unchanged. Russian transliteration and keyboard layout correction work per word, so both `kino live` and `rbyj live` can find live recordings by Кино. Initials such as `RHCP` also find Red Hot Chili Peppers alongside titles containing the abbreviation.
 
-The search thread reopens a local Tantivy index until the indexed fields or catalog membership change. A cover-only update reuses the index. A short-lived helper builds a missing index and releases its memory when it exits. If the helper is unavailable, the search thread builds the index itself. A small in-memory index keeps playlist names current without rebuilding the catalog. Tantivy ranks both indexes together before applying the 20-result limit.
+The search thread reopens a local Tantivy index until the indexed fields or catalog membership change. A cover-only update reuses the index. A short-lived helper builds a missing index and releases its memory when it exits. If the helper is unavailable, the search thread builds the index itself. A small in-memory index keeps playlist names current without rebuilding the catalog. Tantivy ranks both indexes together. Full results reuse the ranked IDs for each type filter and load records in pages of 100.
 
 ## Verification and preview limits
 
@@ -188,16 +190,18 @@ done
 
 ### Native end-to-end checks
 
-Use a debug build on macOS or Linux with Docker, ffmpeg and mpv on PATH. The runner starts its own loopback server and desktop process, uses a temporary profile and plays to null audio. It ignores account and profile overrides. The runner uses Rune’s JSON-RPC inspector over stdin. The inspector is disabled in release builds.
+Use a debug build on macOS, Windows or Linux with Docker, ffmpeg and mpv on PATH. The runner starts its own loopback server and desktop process, uses a temporary profile and plays to null audio. It ignores account and profile overrides. The runner uses Rune’s JSON-RPC inspector over stdin. The inspector is disabled in release builds.
 
 ```sh
 cargo build --locked -p muswag -p muswag-e2e
 target/debug/muswag-e2e navidrome
 ```
 
-Replace `navidrome` with `gonic` or `lms` to run the same journey against another implementation. On Linux use `xvfb-run -a target/debug/muswag-e2e navidrome` with Mesa Vulkan installed. The runner captures frames through Rune’s inspector on both platforms. Rebuild both binaries after editing the app or the runner.
+Replace `navidrome` with `gonic` or `lms` to run the same journey against another implementation. On Linux use `xvfb-run -a target/debug/muswag-e2e navidrome` with Mesa Vulkan installed. The runner captures frames through Rune’s inspector. Rebuild both binaries after editing the app or the runner.
 
-The journey checks all three Favorites filters, sidebar shortcuts, edits from a second client and the number of page requests. It verifies that opening Home, artist and album pages leaves the catalog scan count unchanged. It then searches the synced catalog, plays through a transient stream failure, seeks while paused, advances and queues a song. It checks playlist order directly on the server, edits offline, restarts, verifies cached artwork and checks that the server eventually receives the edit. The runner retries a stale album after reconnecting, plays a 32-second track, verifies its play count directly on the server and checks both Home lists. A second profile imports the signed login, resyncs and stays signed out after logout and restart. A separate profile loses the responses to playlist creation, a playlist append and a scrobble after the server processes them. The runner restarts the app and checks the server for duplicate playlists, tracks and plays.
+The journey checks all three Favorites filters, sidebar shortcuts, edits from a second client and the number of page requests. It verifies that opening Home, artist and album pages leaves the catalog scan count unchanged. It filters full search results by album, plays through a transient stream failure, seeks while paused, advances and uses **Play next** in quick search. It checks playlist order directly on the server after a drag, removal and undo. It then edits offline, restarts, verifies cached artwork and checks that the server eventually receives the edit.
+
+The runner retries a stale album after reconnecting, plays a 32-second track, verifies its play count directly on the server and checks both Home lists. A second profile imports the signed login, resyncs and stays signed out after logout and restart. A separate profile loses the responses to playlist creation, a playlist append and a scrobble after the server processes them. The runner restarts the app and checks the server for duplicate playlists, tracks and plays.
 
 Keep new assertions focused on user outcomes. Locate controls by accessible label or stable ID, wait for observable changes and derive drag positions from row bounds. The album screenshots check for the fixture artwork and the selected theme at different window sizes. They tolerate changes in typography and spacing. No images are retained after the run.
 

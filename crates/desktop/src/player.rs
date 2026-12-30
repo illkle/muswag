@@ -259,9 +259,13 @@ impl Music {
             15.
         };
         let show_heart = width >= 188.;
+        let show_menu = width >= 254.;
         let mut details_width = width - size - gap;
         if show_heart {
             details_width -= library::HEART_SIZE + gap;
+        }
+        if show_menu {
+            details_width -= 32. + gap;
         }
         let details = col()
             .min_w(0.)
@@ -279,6 +283,11 @@ impl Music {
             .child(self.draggable(details, Source::Track(it.id.clone())));
         if show_heart {
             current = current.child(self.heart("now-star", Media::Song, it));
+        }
+        if show_menu {
+            current = current
+                .hover_group()
+                .child(self.more_button("more-now".into(), Source::Track(it.id.clone())));
         }
         current
     }

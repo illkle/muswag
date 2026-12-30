@@ -26,6 +26,26 @@ pub enum Operation {
     Remove(Vec<usize>),
 }
 
+/// Positions refer to occurrences in the order before the removal. Keep one
+/// exact order for validation, without retaining any other playlist metadata.
+pub struct RemovedTracks {
+    before: Vec<String>,
+    rows: Vec<usize>,
+}
+
+impl RemovedTracks {
+    pub fn new(playlist: &Playlist, rows: &[usize]) -> Self {
+        Self {
+            before: playlist.songs.clone(),
+            rows: rows.to_vec(),
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        self.rows.len()
+    }
+}
+
 // The wire protocol has no entry IDs. Match duplicate IDs in encounter order.
 // Replay on two timelines: local edits use indices in the previous local view,
 // while server additions and removals must not shift those indices.
@@ -425,6 +445,70 @@ impl Library {
     /// Since one worker owns this connection, a single replacement durably
     /// saves both the operation journal and the resulting local view.
     pub fn enqueue_edit(&self, change: Change, op: Option<Operation>) -> Result<()> {
+        self.enqueue_operations(change, op)
+    }
+
+    pub fn restore_tracks(&self, current: &Playlist, removed: RemovedTracks) -> Result<()> {
+        ensure!(!current.readonly, "This playlist is read-only");
+        let RemovedTracks { before, rows } = removed;
+        let mut positions = rows.iter().copied().peekable();
+        let kept = before
+            .iter()
+            .enumerate()
+            .filter_map(|(i, id)| positions.next_if_eq(&i).is_none().then_some(id));
+        ensure!(
+            kept.eq(&current.songs) && positions.next().is_none(),
+            "The playlist changed. Cannot undo this removal."
+        );
+        let mut local = current.clone();
+        local.songs = before;
+        // If a write hasn't begun, cancel just the last operation. Older
+        // edits, including a pending creation, must stay in the outbox.
+        if let Some(mut pending) = self.outbox(&current.id)?
+            && pending.change.local.as_ref() == Some(current)
+            && matches!(pending.ops.last(), Some(Operation::Remove(last)) if last == &rows)
+        {
+            pending.ops.pop();
+            if pending.change.base.as_ref() == Some(&local)
+                && !pending.change.attempted
+                && pending.attempt.is_none()
+                && pending.issue.is_none()
+                && pending.ops.is_empty()
+            {
+                self.db
+                    .execute("DELETE FROM edits WHERE id=?", [&current.id])?;
+                return Ok(());
+            }
+            pending.change.local = Some(local);
+            return self.save_outbox(&current.id, &pending);
+        }
+        // The server may already have the removal. Journal contiguous runs
+        // in ascending order, so each gap is in the partially restored list.
+        let mut inserts = Vec::new();
+        for &i in &rows {
+            if let Some(Operation::Insert(at, ids)) = inserts.last_mut()
+                && *at + ids.len() == i
+            {
+                ids.push(local.songs[i].clone());
+            } else {
+                inserts.push(Operation::Insert(i, vec![local.songs[i].clone()]));
+            }
+        }
+        self.enqueue_operations(
+            Change {
+                base: Some(current.clone()),
+                local: Some(local),
+                attempted: false,
+            },
+            inserts,
+        )
+    }
+
+    fn enqueue_operations(
+        &self,
+        change: Change,
+        ops: impl IntoIterator<Item = Operation>,
+    ) -> Result<()> {
         ensure!(
             change.base.is_some() || change.local.is_some(),
             "Empty playlist edit"
@@ -461,9 +545,7 @@ impl Library {
         } else {
             Outbox::new(change)
         };
-        if let Some(op) = op {
-            pending.ops.push(op);
-        }
+        pending.ops.extend(ops);
         self.save_outbox(&id, &pending)
     }
     pub fn save_outbox(&self, id: &str, pending: &Outbox) -> Result<()> {
@@ -558,6 +640,65 @@ mod tests {
             known_ids: matches.iter().map(|p| p.id.clone()).collect(),
             matches: matches.to_vec(),
         }
+    }
+
+    #[test]
+    fn undo_cancels_only_unsent_removal_and_preserves_a_pending_creation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Library::open(dir.path(), None)?;
+        let before = playlist("ababc");
+        let after = playlist("bb");
+        let rows = vec![0, 2, 4];
+        for create in [false, true] {
+            if create {
+                db.enqueue_edit(edit(None, Some(before.clone())), None)?;
+            }
+            db.enqueue_edit(
+                edit(Some(before.clone()), Some(after.clone())),
+                Some(Operation::Remove(rows.clone())),
+            )?;
+            db.restore_tracks(&after, RemovedTracks::new(&before, &rows))?;
+            let pending = db.outbox("p")?;
+            assert_eq!(pending.is_some(), create);
+            if let Some(p) = pending {
+                assert!(p.ops.is_empty());
+                assert_eq!(p.change, edit(None, Some(before.clone())));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn undo_after_write_restores_exact_occurrences_and_protects_other_edits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Library::open(dir.path(), None)?;
+        let before = playlist("abbacb");
+        let after = playlist("bac");
+        let removed = || RemovedTracks::new(&before, &[0, 1, 5]);
+        let mut locked = after.clone();
+        locked.readonly = true;
+        assert!(db.restore_tracks(&locked, removed()).is_err());
+        assert!(db.restore_tracks(&playlist("cab"), removed()).is_err());
+        assert!(db.outbox("p")?.is_none());
+        let mut pending = Outbox::new(edit(Some(before.clone()), Some(after.clone())));
+        assert!(matches!(
+            pending.plan(listing(std::slice::from_ref(&before)))?,
+            Plan::Write(_)
+        ));
+        pending.confirmed(None)?;
+        db.save_outbox("p", &pending)?;
+        db.restore_tracks(&after, removed())?;
+        let mut pending = db.outbox("p")?.unwrap();
+        assert_eq!(pending.ops.len(), 2);
+        assert_eq!(
+            replay(&after.songs, &after.songs, &pending.ops)?,
+            before.songs
+        );
+        let Plan::Write(write) = pending.plan(listing(std::slice::from_ref(&after)))? else {
+            panic!("undo must send an inverse edit")
+        };
+        assert_eq!(write, edit(Some(after), Some(before)));
+        Ok(())
     }
 
     #[test]

@@ -13,7 +13,9 @@ use std::{
 #[cfg(unix)]
 type Pipe = std::os::unix::net::UnixStream;
 #[cfg(windows)]
-type Pipe = std::fs::File;
+mod pipe;
+#[cfg(windows)]
+use pipe::Pipe;
 
 pub const BAND_COUNT: usize = 12;
 /// Normalized RMS levels from low to high, measured on the analysis branch.
@@ -163,7 +165,7 @@ fn spawn(cmd: &mut Command) -> Result<(Process, Pipe)> {
 }
 #[cfg(windows)]
 fn spawn(cmd: &mut Command) -> Result<(Process, Pipe)> {
-    use std::{fs::OpenOptions, os::windows::process::CommandExt, time::Duration};
+    use std::{os::windows::process::CommandExt, time::Duration};
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
     let pipe = format!(r"\\.\pipe\muswag-{:032x}", rand::random::<u128>());
     let job = job::create()?;
@@ -174,7 +176,7 @@ fn spawn(cmd: &mut Command) -> Result<(Process, Pipe)> {
     let mut process = Process { child, job };
     job::assign(&process.job, &process.child)?;
     for _ in 0..100 {
-        if let Ok(file) = OpenOptions::new().read(true).write(true).open(&pipe) {
+        if let Ok(file) = Pipe::connect(&pipe) {
             return Ok((process, file));
         }
         if process.child.try_wait()?.is_some() {

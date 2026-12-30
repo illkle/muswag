@@ -46,6 +46,12 @@ const SCENES: &[&str] = &[
     "Download",
     "Update ready",
     "Syncing",
+    "Search results + queue",
+    "Search actions",
+    "Undo removal",
+    "Song actions + queue",
+    "Album actions",
+    "Queue selection",
 ];
 const CASES: &[(&str, usize)] = &[
     ("Demo data", 12),
@@ -185,7 +191,7 @@ fn artwork(m: &mut Model<Pixels>, rows: &[Item]) {
 }
 
 fn fixture(scene: &str, count: usize, worst: bool) -> Model<Pixels> {
-    let with_queue = scene == "Queue" || scene.ends_with(" + queue");
+    let with_queue = matches!(scene, "Queue" | "Queue selection") || scene.ends_with(" + queue");
     let scene = scene.trim_end_matches(" + queue");
     let mut songs: Vec<_> = (0..count).map(|i| song(i, worst)).collect();
     let mut m = Model::scene_fixture(vec![]);
@@ -323,12 +329,26 @@ fn fixture(scene: &str, count: usize, worst: bool) -> Model<Pixels> {
     let album = albums.first().cloned().unwrap_or_default();
     let artist = m.artists.first().cloned().unwrap_or_default();
     m.view = match scene {
+        "Search results" => {
+            for (i, row) in songs.iter_mut().enumerate() {
+                if i == 0 {
+                    *row = albums[i].clone();
+                    row.search_kind = Some(Kind::Album);
+                } else {
+                    row.search_kind = Some(Kind::Song);
+                }
+            }
+            View::Search {
+                query: if worst { LONG } else { "Evening" }.into(),
+                kind: None,
+            }
+        }
         "Home" => View::Home,
         "Favorites" => View::Songs(SongList::ByDateAdded { descending: true }),
         "Favorite albums" => View::Albums { favorites: true },
         "Favorite artists" if count == 0 => View::Artists { favorites: true },
         "Favorite artists" => artist.discography(true),
-        "Albums" | "Album menu" => View::Albums { favorites: false },
+        "Albums" | "Album menu" | "Album actions" => View::Albums { favorites: false },
         "Artists" if count == 0 => View::Artists { favorites: false },
         "Artists" => artist.discography(false),
         "Artist" => View::Artist {
@@ -399,7 +419,7 @@ fn fixture(scene: &str, count: usize, worst: bool) -> Model<Pixels> {
     // Keep detail views contiguous. The catalog looks up each 100-row page separately.
     let page_size = if matches!(
         m.view,
-        View::Songs(_) | View::Albums { .. } | View::Playlist { .. }
+        View::Songs(_) | View::Albums { .. } | View::Playlist { .. } | View::Search { .. }
     ) {
         100
     } else {
@@ -449,15 +469,38 @@ fn open(s: &mut Music, tx: &mut Tx, scene: &str, worst: bool) {
     }
     match scene {
         "Album menu" => s.act(A::AlbumMenu, tx),
+        "Album actions" if n > 0 => {
+            let id = m.item(0).unwrap().id.clone();
+            s.open_menu(
+                Source::Album(id, Some(0)),
+                rune::PointerPress { x: 353., y: 120. },
+                tx,
+            );
+            s.playlist_menu = Some(Default::default());
+        }
+        "Queue selection" if n > 0 => {
+            s.focus_queue();
+            s.queue_key("a", false, true, tx);
+        }
         "Add to playlist" if n > 0 => {
             m.selected.select(0, false, false);
+            s.target = Source::Rows(0).into();
+            s.playlist_menu = Some(Default::default());
             m.dialog = Some(Dialog::TrackMenu(345, 124));
         }
         "Playlist menu" => {
-            s.target = Source::Playlist("list-0".into());
+            s.target = Source::Playlist("list-0".into()).into();
             m.dialog = Some(Dialog::SidebarMenu(155, 350));
         }
-        "Search" => {
+        "Undo removal" => {
+            let name = m.entries.first().map_or("queue", |p| &p.name);
+            s.removal_feedback = Some((
+                format!("Removed 2 songs from {name}"),
+                true,
+                tx.clock() + 7.,
+            ));
+        }
+        "Search" | "Search actions" => {
             let query = if worst {
                 "Chamber Orchestra"
             } else {
@@ -488,6 +531,7 @@ fn open(s: &mut Music, tx: &mut Tx, scene: &str, worst: bool) {
                         id: t.id.clone(),
                         title: t.title.clone(),
                         artist: t.artist.clone(),
+                        artist_id: t.artist_id.clone(),
                         album: t.album.clone(),
                         album_id: t.album_id.clone(),
                         ..Default::default()
@@ -495,6 +539,15 @@ fn open(s: &mut Music, tx: &mut Tx, scene: &str, worst: bool) {
                 });
             }
             m.search.set(query.into(), hits);
+            if scene == "Search actions"
+                && let Some((index, hit)) =
+                    m.search.hits.iter().enumerate().find(|(_, h)| h.is_song())
+            {
+                s.target = context_menu::Target::hit(&hit.item, index, true);
+                m.search.cursor = Some(index);
+                m.dialog = Some(Dialog::TrackMenu(600, 168));
+                s.playlist_menu = Some(Default::default());
+            }
         }
         "Create" => {
             s.act(A::Create, tx);
@@ -657,6 +710,12 @@ fn render(scene: &'static str, case: usize, size: usize, path: &Path) {
         rt.pointer_move(x, y);
         draw(&mut rt);
         assert!(rt.presented("credit-menu").is_some());
+    }
+    if scene == "Song actions + queue" && n > 0 {
+        let (x, y) = rt.find("more-row-0").unwrap();
+        rt.pointer_move(x, y);
+        draw(&mut rt);
+        assert!(rt.presented("more-row-0").unwrap().1 > 0.);
     }
     if scene == "Drag" && n > 0 {
         let (x, y) = rt.find("row-0").unwrap();
@@ -831,16 +890,71 @@ fn long_playlist_lists_mount_only_the_visible_rows() {
     draw(&mut rt);
     assert!(rt.presented("playlist-1283").is_some());
     secondary(&mut rt, "row-1");
+    assert!(rt.presented("add-list").is_none());
+    let (x, y) = rt.find("add-to-playlist").unwrap();
+    rt.pointer_move(x, y);
+    draw(&mut rt);
     assert!(rt.presented("append-0").is_some());
     assert!(rt.presented("append-4").is_none());
     assert!(rt.presented("append-1283").is_none());
     rt.update(|_, tx| tx.scroll_to_instant("add-list", 0., 100000.));
     draw(&mut rt);
     assert!(rt.presented("append-1283").is_some());
+    let (x, y) = rt.find("play-next").unwrap();
+    rt.pointer_move(x, y);
+    draw(&mut rt);
+    assert!(rt.presented("add-list").is_some());
+    rt.frame(0.35);
+    draw(&mut rt);
+    assert!(rt.presented("add-list").is_none());
     key(&mut rt, Key::Escape, false, false);
     rt.click("playlist-1283");
     draw(&mut rt);
     assert!(matches!(&rt.state.m.view, View::Playlist{id,..} if id=="list-1283"));
+}
+
+#[test]
+fn playlist_submenu_fits_both_edges_and_leaves_the_keyboard_in_the_menu() {
+    for (width, height, zoom) in [(900., 600., 5), (1180., 760., 0), (1350., 900., 5)] {
+        for right in [true, false] {
+            let mut rt = scene_size((width, height));
+            rt.update(|s, _| {
+                s.m = fixture("Songs", 1284, false);
+                s.m.prefs.zoom_steps = zoom;
+                s.refresh_library();
+            });
+            draw(&mut rt);
+            let [x, y, w, h] = rt.presented("row-1").unwrap().0;
+            let (x, y) = (x + if right { w - 12. } else { 12. }, y + h / 2.);
+            rt.secondary_down(x, y);
+            rt.secondary_up(x, y);
+            draw(&mut rt);
+            let (x, y) = rt.find("add-to-playlist").unwrap();
+            rt.pointer_move(x, y);
+            draw(&mut rt);
+            let [a, _, aw, _] = rt.presented("context-menu").unwrap().0;
+            let [b, top, bw, bh] = rt.presented("playlist-picker").unwrap().0;
+            assert!(a >= 0. && a + aw <= width && b >= 0. && b + bw <= width);
+            assert!(top >= 0. && top + bh <= height);
+            assert!(if right {
+                b + bw <= a + 1.
+            } else {
+                a + aw <= b + 1.
+            });
+            assert_eq!(rt.presented_focus_key(), Some("playlist-filter"));
+            key(&mut rt, Key::Text("mix 1284".into()), false, false);
+            assert!(rt.presented("append-1283").is_some());
+            assert!(rt.presented("append-0").is_none());
+            key(&mut rt, Key::Escape, false, false);
+            assert_eq!(rt.presented_focus_key(), Some("add-to-playlist"));
+            key(&mut rt, Key::Right, false, false);
+            assert_eq!(rt.presented_focus_key(), Some("playlist-filter"));
+            key(&mut rt, Key::Left, false, false);
+            assert!(rt.presented("playlist-picker").is_none());
+            key(&mut rt, Key::Escape, false, false);
+            assert!(rt.state.m.dialog.is_none());
+        }
+    }
 }
 
 #[test]

@@ -44,7 +44,7 @@ impl<I> Model<I> {
                     self.prefs.queue_open = true;
                 }
             }
-            Event::PlaylistAppended(_) => (),
+            Event::PlaylistAppended(_) | Event::RemovalFeedback(..) => (),
             Event::PlaylistRenamed(old, new) => self.rename_playlist(old, new),
             Event::PlaylistIssues(issues, oldest) => {
                 self.playlist_issues = issues;

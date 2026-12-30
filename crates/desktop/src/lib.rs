@@ -24,9 +24,9 @@ pub use item::{Item, time};
 pub use layout::*;
 pub use muswag_library::{AlbumOrder, CatalogProgress, QueueGap, SongField, SongOrder};
 pub use search::{Search, SearchHit};
-pub use selection::Selection;
+pub use selection::{QueueRows, QueueTail, Selection};
 pub use settings::{AUDIO_LIMIT, CatalogSync, CoverCache, Section, SyncState, setting_error};
-pub use worker::{Event, Page};
+pub use worker::{Event, Page, Transport};
 
 pub use muswag_library::personal::Media;
 use muswag_library::personal::{Counts, Resource, Stars};
@@ -188,7 +188,7 @@ pub struct Model<I> {
     queue_pages: HashMap<usize, Vec<Item>>,
     queue_pending: RefCell<HashSet<usize>>,
     pub source_name: String,
-    pub has_more: bool,
+    pub queue_tail: QueueTail,
     extending: std::cell::Cell<bool>,
     pub buffering: bool,
     pub download: Option<muswag_library::audio::DownloadProgress>,
@@ -326,7 +326,7 @@ impl<I> Model<I> {
             queue_pages: HashMap::new(),
             queue_pending: RefCell::default(),
             source_name: String::new(),
-            has_more: false,
+            queue_tail: Default::default(),
             extending: Default::default(),
             buffering: false,
             download: None,

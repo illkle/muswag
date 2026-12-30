@@ -208,7 +208,7 @@ impl Music {
                 m.item(*i)
             }
             Source::Queued(key) => {
-                let n = self.queue_keys(*key).len();
+                let n = self.queue_keys(*key).keys.len();
                 if n > 1 {
                     return format!("{n} songs");
                 }
@@ -267,7 +267,7 @@ impl Music {
         if next != pos.offset[1] {
             tx.scroll_to_instant(key, 0., next);
             tx.drag_repeat_next_frame();
-        } else if key == "queue-scroll" && delta > 0. && self.m.has_more {
+        } else if key == "queue-scroll" && delta > 0. && self.m.queue_tail.count > 0 {
             // Keep the gesture alive while the worker supplies the next page.
             tx.drag_repeat_next_frame();
         }
@@ -277,7 +277,7 @@ impl Music {
         let rows = &self.m.selected.rows;
         (rows.len() > 1 && rows.contains(&index)).then_some(rows.len())
     }
-    fn queue_drop(&mut self, source: &Source, before: QueueGap) {
+    pub(super) fn queue_drop(&mut self, source: &Source, before: QueueGap) {
         match source {
             Source::Queued(key) => {
                 let keys = self.pending_selection(*key);

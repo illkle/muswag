@@ -10,9 +10,10 @@ mod source;
 mod sync;
 #[cfg(test)]
 mod tests;
+mod undo;
 
 use crate::covers;
-use crate::{Art, Item, PAGE, Preferences, SongList, View, time};
+use crate::{Art, Item, PAGE, Preferences, QueueRows, QueueTail, SongList, View, time};
 use anyhow::{Context, Result, bail, ensure};
 use async_channel::{Receiver, Sender, unbounded};
 pub use messages::{Control, Event, Page, PlayFrom, Request, Transport};
@@ -270,6 +271,17 @@ impl Deferred {
         };
         self.requests.iter().all(|earlier| match earlier {
             Request::Logout | Request::DiscardLogout(..) | Request::SyncLogout => false,
+            // The undo stack covers both lists. A later queue removal must
+            // never overtake a deferred deletion or its matching undo.
+            Request::UndoRemoval => false,
+            Request::Order(_, playlists::Operation::Remove(_))
+                if matches!(
+                    request,
+                    Request::Control(Control::Remove(_) | Control::ClearManual)
+                ) =>
+            {
+                false
+            }
             Request::SetStar(Media::Song, ..) => !matches!(
                 request,
                 Request::Control(Control::Start(View::Songs(list), _)) if list.favorites()
@@ -401,6 +413,7 @@ struct State {
     busy: bool,
     reading_playlists: bool,
     writes: playlist::Writes,
+    removals: Vec<undo::Removal>,
     prefs: Preferences,
     last_sync: u64,
     playlists: Arc<[Playlist]>,
@@ -450,6 +463,7 @@ impl State {
             busy: false,
             reading_playlists: false,
             writes: Default::default(),
+            removals: Vec::new(),
             prefs: Preferences::default(),
             last_sync: 0,
             playlists: Arc::default(),
@@ -538,6 +552,7 @@ impl State {
             Request::Change(edit) => self.edit(edit)?,
             Request::Append(id, ids) => self.append(id, ids)?,
             Request::Order(edit, op) => self.order(edit, Some(op))?,
+            Request::UndoRemoval => self.undo_removal()?,
             Request::Inspected(id, result) => self.inspected(id, result)?,
             Request::Saved(id, result) => self.saved(id, result)?,
             Request::Resolve(edit, copy) => self.resolve_edit(edit, copy)?,
@@ -579,13 +594,14 @@ impl State {
                 }
             }
             Request::PrepareSearch => self.search.request(&self.db, &self.tx, None)?,
-            Request::Search(q) => {
-                self.search
-                    .request(&self.db, &self.tx, Some((q, self.playlists.clone())))?
-            }
-            Request::Searched(revision, q, playlists, result) => {
+            Request::Search(q) => self.search.request(
+                &self.db,
+                &self.tx,
+                Some((crate::search::Query::Quick(q), self.playlists.clone())),
+            )?,
+            Request::Searched(revision, playlists, result) => {
                 if self.search.current(revision) && Arc::ptr_eq(&playlists, &self.playlists) {
-                    self.emit(Event::Results(q, result?))
+                    self.emit(result?)
                 }
             }
             Request::FavoriteArtists(session) => {
@@ -615,6 +631,16 @@ impl State {
                         .position(&text),
                 };
                 self.emit(Event::Jump(g, index))
+            }
+            Request::Page(g, View::Search { query, kind }, start) => {
+                let job = crate::search::Query::Page {
+                    generation: g,
+                    query,
+                    kind,
+                    start,
+                };
+                self.search
+                    .request(&self.db, &self.tx, Some((job, self.playlists.clone())))?
             }
             Request::Page(g, v, start) => {
                 let page = self.page(&v, start)?;
@@ -648,13 +674,13 @@ impl State {
                 self.emit(Event::QueuePage(keys, start, self.queue_page(start)?));
             }
             Request::AppendQueued(keys, playlist) => {
-                let ids = self.queue.selected_ids(&keys);
+                let ids = self.queued_ids(keys)?;
                 if !ids.is_empty() {
                     self.handle(Request::Append(playlist, ids))?;
                 }
             }
             Request::CreateQueued(mut playlist, keys) => {
-                playlist.songs = self.queue.selected_ids(&keys);
+                playlist.songs = self.queued_ids(keys)?;
                 ensure!(
                     !playlist.songs.is_empty(),
                     "Selected queue items have changed"
@@ -670,15 +696,12 @@ impl State {
                 self.control(Control::Enqueue(ids, before))?;
             }
             Request::DuplicateQueued(keys, before) => {
-                let ids = self.queue.selected_ids(&keys);
+                let ids = self.queued_ids(keys)?;
                 self.handle(Request::Control(Control::Enqueue(ids, before)))?;
             }
             Request::InsertQueued(generation, keys, gap) => {
-                self.emit(Event::InsertQueued(
-                    generation,
-                    gap,
-                    self.queue.selected_ids(&keys),
-                ));
+                let ids = self.queued_ids(keys)?;
+                self.emit(Event::InsertQueued(generation, gap, ids));
             }
             // The run loop handles shutdown. Other unmatched replies are stale.
             Request::Shutdown

@@ -3,6 +3,7 @@ use muswag_library::Record;
 
 #[derive(Default, Clone, Debug)]
 pub struct Item {
+    pub search_kind: Option<muswag_library::Kind>,
     pub id: String,
     pub title: String,
     pub artist: String,

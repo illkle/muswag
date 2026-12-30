@@ -10,7 +10,7 @@ pub(super) struct Writes {
     queued: bool,
     pauses: HashMap<String, Retry>,
     wakeup: Option<Instant>,
-    logout: bool,
+    pub(super) logout: bool,
 }
 
 struct Retry {
@@ -50,7 +50,19 @@ impl State {
             self.playlists.iter().find(|p| p.id == change.id()) == change.base.as_ref(),
             "Playlist changed while editing. Try again"
         );
+        let removal = match (&operation, &change.base) {
+            (Some(Operation::Remove(rows)), Some(p)) if !rows.is_empty() => {
+                Some(undo::Removal::Playlist {
+                    id: p.id.clone(),
+                    tracks: playlists::RemovedTracks::new(p, rows),
+                })
+            }
+            _ => None,
+        };
         self.db.enqueue_edit(change, operation)?;
+        if let Some(removal) = removal {
+            self.remember_removal(removal);
+        }
         self.playlists()
     }
 
@@ -196,6 +208,7 @@ impl State {
                     && p.id != old
                 {
                     self.rename_source(&old, &p.id)?;
+                    self.rename_removals(&old, &p.id);
                     self.emit(Event::PlaylistRenamed(old, p.id));
                 }
                 self.playlists()
@@ -223,6 +236,7 @@ impl State {
                 if id != next_id {
                     self.writes.pauses.remove(&id);
                     self.rename_source(&id, &next_id)?;
+                    self.rename_removals(&id, &next_id);
                     self.emit(Event::PlaylistRenamed(id, next_id.clone()));
                 }
                 self.playlists()?;

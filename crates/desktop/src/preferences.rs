@@ -53,7 +53,7 @@ fn segment(node: El, on: bool, compact: bool) -> El {
 
 impl Music {
     pub(super) fn flush_setting(&mut self) {
-        if let Some((i, _)) = self.pending_setting.take() {
+        if let Some(i) = self.pending_setting.take() {
             self.m.apply_setting(i, self.fields[i].text.as_str());
         }
     }

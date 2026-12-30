@@ -88,9 +88,9 @@ impl Music {
                 .gap(7.)
                 .disabled(m.total == 0)
                 .opacity(if m.total == 0 { 0.5 } else { 1. })
-                .child(self.icon(icon, INK));
+                .child(icon);
             if compact {
-                b.w(size)
+                b.w(if play { size } else { SHUFFLE_PLAY_WIDTH })
             } else {
                 b.px(21.).child(weight(title, 14., INK, 590.))
             }
@@ -98,11 +98,17 @@ impl Music {
         let mut buttons = line()
             .h(size)
             .gap(8.)
-            .child(action("play-album", A::PlaySource, PlayFill, "Play", true))
+            .child(action(
+                "play-album",
+                A::PlaySource,
+                self.icon(PlayFill, INK),
+                "Play",
+                true,
+            ))
             .child(action(
                 "shuffle",
                 A::ShuffleSource,
-                Shuffle,
+                self.shuffle_icons(),
                 "Shuffle",
                 false,
             ));
@@ -209,7 +215,13 @@ impl Music {
             .child(el().h(if small { 12. } else { 22. }))
             .child(self.hero_actions(it, glow, small));
         let content = if matches!(m.view, View::Album { .. }) {
-            self.draggable(art, Source::Album(it.id.clone(), None))
+            let source = Source::Album(it.id.clone(), None);
+            let cover = art.hover_group().child(
+                self.more_button("more-album".into(), source.clone())
+                    .absolute(n - 38., 6.)
+                    .fill(rgb(PANEL)),
+            );
+            self.draggable(cover, source)
         } else {
             art
         };
@@ -436,14 +448,22 @@ impl Music {
                 };
                 release = release.child(label(info, 13., DIM).help(caption));
             }
-            release = release.child(line().pt(5.).gap(8.).child(play).child(self.heart(
-                format!("release-star-{i}"),
-                Media::Album,
-                album,
-            )));
+            let source = Source::Album(album.id.clone(), None);
+            release = release.child(
+                line()
+                    .pt(5.)
+                    .gap(8.)
+                    .child(play)
+                    .child(self.heart(format!("release-star-{i}"), Media::Album, album))
+                    .child(self.more_button(format!("more-release-{i}"), source.clone())),
+            );
             tracks = tracks.child(
                 line()
                     .key(format!("release-heading-{i}"))
+                    .hover_group()
+                    .on_secondary_press(move |s: &mut Music, p, tx| {
+                        s.open_menu(source.clone(), p, tx)
+                    })
                     .h(RELEASE)
                     .px(8.)
                     .gap(18.)

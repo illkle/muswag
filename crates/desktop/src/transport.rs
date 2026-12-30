@@ -157,7 +157,7 @@ impl<I> Model<I> {
         self.upcoming = t.upcoming;
         self.manual_len = t.manual_len;
         self.source_name = t.source_name;
-        self.has_more = t.has_more;
+        self.queue_tail = t.queue_tail;
         self.buffering = t.buffering;
         self.recovering = t.recovering;
         self.playing = t.playing;
@@ -191,7 +191,7 @@ impl<I> Model<I> {
         }
     }
     pub fn queue_item(&self, index: usize) -> Option<&Item> {
-        if self.has_more
+        if self.queue_tail.count > 0
             && index.saturating_add(QUEUE_LOW_WATER) >= self.queue_keys.len()
             && !self.extending.replace(true)
         {
@@ -212,16 +212,16 @@ impl<I> Model<I> {
         }
         None
     }
-    pub fn enqueue_queued(&self, keys: Vec<u64>) {
+    pub fn enqueue_queued(&self, keys: QueueRows) {
         self.enqueue_queued_before(keys, QueueGap::Enqueue);
     }
-    pub fn enqueue_queued_before(&self, keys: Vec<u64>, before: QueueGap) {
+    pub fn enqueue_queued_before(&self, keys: QueueRows, before: QueueGap) {
         self.send(Request::DuplicateQueued(keys, before));
     }
-    pub fn insert_queued(&self, keys: Vec<u64>, gap: usize) {
+    pub fn insert_queued(&self, keys: QueueRows, gap: usize) {
         self.send(Request::InsertQueued(self.generation, keys, gap));
     }
-    pub fn append_queued(&self, keys: Vec<u64>, playlist: String) {
+    pub fn append_queued(&self, keys: QueueRows, playlist: String) {
         self.send(Request::AppendQueued(keys, playlist));
     }
     pub fn drop_album(&self, album: String, playlist: Option<String>) {

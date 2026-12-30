@@ -129,6 +129,9 @@ impl Music {
         if m.selected.cursor.is_some() || m.search.focused || offset <= 0. {
             return 0;
         }
+        if m.view.is_search() {
+            return (offset / top_bar::RESULT_HEIGHT).ceil() as usize;
+        }
         if matches!(m.view, View::Discography { .. }) {
             offset -= ARTIST_ACTIONS;
             for i in 0..m.total {

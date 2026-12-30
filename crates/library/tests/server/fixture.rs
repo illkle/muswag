@@ -10,6 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+const LMS_IMAGE: &str = "epoupon/lms:3.84.0";
+
 fn docker(args: &[&str]) -> Result<String> {
     let output = Command::new("docker").args(args).output()?;
     ensure!(
@@ -83,7 +85,24 @@ impl Container {
             use std::{fs, os::unix::fs::PermissionsExt};
             fs::set_permissions(&db_path, fs::Permissions::from_mode(0o666))?;
         }
-        self.copy(&db_path, "/var/lms/lms.db")
+        self.copy(&db_path, "/var/lms/lms.db")?;
+        // Docker Desktop copies Windows files as root with mode 0755. Restore
+        // the owner while LMS is stopped so it can reopen its SQLite database.
+        #[cfg(windows)]
+        docker(&[
+            "run",
+            "--rm",
+            "--volumes-from",
+            &self.0,
+            "--user",
+            "root",
+            "--entrypoint",
+            "chown",
+            LMS_IMAGE,
+            "lms:lms",
+            "/var/lms/lms.db",
+        ])?;
+        Ok(())
     }
 }
 
@@ -149,7 +168,7 @@ pub fn start(server: &str) -> Result<(Container, Client, String)> {
     let (image, port) = match server {
         "navidrome" => ("deluan/navidrome:0.66.0", "4533"),
         "gonic" => ("sentriz/gonic:v0.23.0", "80"),
-        "lms" => ("epoupon/lms:3.84.0", "5082"),
+        "lms" => (LMS_IMAGE, "5082"),
         _ => bail!("expected navidrome, gonic or lms"),
     };
     let account = "admin";

@@ -1,10 +1,10 @@
-use crate::{Action, Control, Item, Model, PlayFrom, Request, SongList, View};
+use crate::{Action, Control, Event, Item, Model, Page, PlayFrom, Request, SongList, View};
 use muswag_library::{Hit, Kind};
 
 pub struct SearchHit {
     pub item: Item,
     pub target: View,
-    kind: Kind,
+    pub kind: Kind,
 }
 
 impl SearchHit {
@@ -14,6 +14,70 @@ impl SearchHit {
 
     pub fn height(&self) -> f32 {
         if self.is_song() { 68. } else { crate::ROW }
+    }
+}
+
+impl Item {
+    pub fn hit_subtitle(&self) -> String {
+        let kind = match self.search_kind {
+            Some(Kind::Song) => {
+                let metadata = [
+                    self.artist.as_str(),
+                    self.album.as_str(),
+                    self.year.as_str(),
+                ]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" • ");
+                return if metadata.is_empty() {
+                    "Song".into()
+                } else {
+                    metadata
+                };
+            }
+            Some(Kind::Album) => "Album",
+            Some(Kind::Artist) => "Artist",
+            Some(Kind::Playlist) => "Playlist",
+            None => return self.artist.clone(),
+        };
+        if self.artist.is_empty() {
+            kind.into()
+        } else {
+            format!("{kind} • {}", self.artist)
+        }
+    }
+
+    pub fn hit_target(&self) -> Option<View> {
+        let id = self.id.clone();
+        let name = self.title.clone();
+        Some(match self.search_kind? {
+            Kind::Song if self.album_id.is_empty() => View::songs(),
+            Kind::Song => View::Album {
+                id: self.album_id.clone(),
+                name: self.album.clone(),
+            },
+            Kind::Album => View::Album { id, name },
+            Kind::Artist => View::Artist { id, name },
+            Kind::Playlist => View::Playlist { id, name },
+        })
+    }
+}
+
+impl From<Hit> for SearchHit {
+    fn from(hit: Hit) -> Self {
+        let count = hit.record.count;
+        let mut item = Item::from(hit.record);
+        item.search_kind = Some(hit.kind);
+        item.portrait = hit.kind == Kind::Artist;
+        if hit.kind == Kind::Playlist {
+            item.artist = crate::item::song_count(count);
+        }
+        Self {
+            target: item.hit_target().unwrap(),
+            item,
+            kind: hit.kind,
+        }
     }
 }
 
@@ -63,6 +127,7 @@ impl Search {
             .sum::<f32>()
             .clamp(crate::ROW, 360.)
             + 10.
+            + if self.hits.is_empty() { 0. } else { 36. }
     }
     pub fn set(&mut self, query: String, hits: Vec<Hit>) {
         if query != self.text || query.is_empty() {
@@ -73,61 +138,13 @@ impl Search {
         } else {
             None
         };
+        let selected = self.restore.take().or_else(|| {
+            let hit = self.hits.get(self.cursor?)?;
+            Some((hit.kind, hit.item.id.clone()))
+        });
         self.displayed_query = Some(query);
-        self.hits = hits
-            .into_iter()
-            .map(|hit| {
-                let count = hit.record.count;
-                let mut item = Item::from(hit.record);
-                let name = item.title.clone();
-                let id = item.id.clone();
-                let (kind, target) = match hit.kind {
-                    Kind::Song if !item.album_id.is_empty() => (
-                        "Song",
-                        View::Album {
-                            id: item.album_id.clone(),
-                            name: item.album.clone(),
-                        },
-                    ),
-                    Kind::Song => ("Song", View::songs()),
-                    Kind::Album => ("Album", View::Album { id, name }),
-                    Kind::Artist => {
-                        item.portrait = true;
-                        ("Artist", View::Artist { id, name })
-                    }
-                    Kind::Playlist => {
-                        item.artist = crate::item::song_count(count);
-                        ("Playlist", View::Playlist { id, name })
-                    }
-                };
-                item.artist = if hit.kind == Kind::Song {
-                    let metadata = [
-                        item.artist.as_str(),
-                        item.album.as_str(),
-                        item.year.as_str(),
-                    ]
-                    .into_iter()
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" • ");
-                    if metadata.is_empty() {
-                        kind.into()
-                    } else {
-                        metadata
-                    }
-                } else if item.artist.is_empty() {
-                    kind.into()
-                } else {
-                    format!("{kind} • {}", item.artist)
-                };
-                SearchHit {
-                    item,
-                    target,
-                    kind: hit.kind,
-                }
-            })
-            .collect();
-        self.cursor = self.restore.take().and_then(|(kind, id)| {
+        self.hits = hits.into_iter().map(SearchHit::from).collect();
+        self.cursor = selected.and_then(|(kind, id)| {
             self.hits
                 .iter()
                 .position(|hit| hit.kind == kind && hit.item.id == id)
@@ -135,6 +152,24 @@ impl Search {
     }
 }
 impl<I> Model<I> {
+    pub fn add_result(&self, item: &Item, playlist: Option<String>, gap: crate::QueueGap) {
+        let kind = match item.search_kind {
+            Some(Kind::Song) => crate::Media::Song,
+            Some(Kind::Album) => crate::Media::Album,
+            Some(Kind::Artist) => crate::Media::Artist,
+            Some(Kind::Playlist) if playlist.is_none() => {
+                self.enqueue_playlist_before(&item.id, gap);
+                return;
+            }
+            _ => return,
+        };
+        self.send(Request::Selection(
+            crate::selection::SelectedRows::Items(kind, vec![item.id.clone()]),
+            playlist,
+            gap,
+        ));
+    }
+
     pub(super) fn activate_hit(&mut self, index: usize, play: bool) {
         if !self.search.current() {
             return;
@@ -142,20 +177,43 @@ impl<I> Model<I> {
         let Some(hit) = self.search.hits.get(index) else {
             return;
         };
-        let target = if matches!(hit.target, View::Songs(_)) {
+        let target = hit.target.clone();
+        let song = hit.is_song().then(|| hit.item.id.clone());
+        if !play {
+            self.search.cursor = Some(index);
+        }
+        self.open_result(target, song, play);
+    }
+
+    pub(super) fn activate_result(&mut self, index: usize, play: bool) {
+        let Some(item) = self.item(index) else { return };
+        let Some(target) = item.hit_target() else {
+            return;
+        };
+        let song = (item.search_kind == Some(Kind::Song)).then(|| item.id.clone());
+        self.selected.select(index, false, false);
+        self.open_result(target, song, play);
+    }
+
+    fn result_target(&self, target: View) -> View {
+        if matches!(target, View::Songs(_)) {
             View::Songs(SongList::All(self.song_order))
         } else {
-            hit.target.clone()
-        };
-        let song = hit.is_song().then(|| hit.item.id.clone());
-        if play {
-            if let Some(id) = song {
-                // start_source resolves the recording by ID even if the order changed.
-                self.control(Control::Start(target, PlayFrom::Row { index: 0, id }));
-            }
-            return;
+            target
         }
-        self.search.cursor = Some(index);
+    }
+
+    pub(super) fn play_media(&mut self, target: View, song: Option<String>) {
+        // start_source resolves the recording by ID even if the order changed.
+        let from = song.map_or(PlayFrom::First, |id| PlayFrom::Row { index: 0, id });
+        self.control(Control::Start(self.result_target(target), from));
+    }
+
+    fn open_result(&mut self, target: View, song: Option<String>, play: bool) {
+        if play {
+            return self.play_media(target, song);
+        }
+        let target = self.result_target(target);
         if self.view == target {
             // The search overlay is a destination even within the same album.
             self.push_history();
@@ -233,8 +291,12 @@ impl<I> Model<I> {
                 })
             }
             "enter" => {
-                let index = search.cursor.unwrap_or(0);
-                self.act(Action::OpenHit(index));
+                if let Some(index) = search.cursor {
+                    self.act(Action::OpenHit(index));
+                } else if !search.text.trim().is_empty() {
+                    let query = search.text.trim().to_owned();
+                    self.act(Action::Open(View::Search { query, kind: None }));
+                }
             }
             _ => return false,
         }
@@ -242,127 +304,5 @@ impl<I> Model<I> {
     }
 }
 
-// The search thread owns its connection and index. Only the newest pending
-// query matters when a fast typist gets ahead of a large catalog scan.
-use async_channel::Sender;
-use muswag_library::{Library, Playlist};
-use std::sync::Arc;
-
-type Query = (String, Arc<[Playlist]>);
-
-#[derive(Default)]
-pub(super) struct SearchWorker {
-    revision: u64,
-    generation: Option<i64>,
-    queries: Option<Sender<(u64, Query)>>,
-}
-impl SearchWorker {
-    fn generation(db: &Library) -> Option<i64> {
-        db.load("search_generation").ok().flatten()
-    }
-
-    pub fn invalidate(&mut self, db: &Library) {
-        self.revision += 1;
-        // Even a display-only change retires in-flight results. Keep the
-        // reader warm if the underlying Tantivy generation is still current.
-        if self.queries.is_some()
-            && (self.generation.is_none() || self.generation != Self::generation(db))
-        {
-            self.queries = None;
-        }
-    }
-
-    pub fn request(
-        &mut self,
-        db: &Library,
-        replies: &Sender<Request>,
-        query: Option<Query>,
-    ) -> anyhow::Result<()> {
-        if self.queries.as_ref().is_none_or(Sender::is_closed) {
-            let mut reader = db.search_reader()?;
-            let (send, receive) = async_channel::bounded::<(u64, Query)>(1);
-            self.generation = Self::generation(db);
-            let tx = replies.downgrade();
-            std::thread::Builder::new()
-                .name("library-search".into())
-                .spawn(move || {
-                    reader.prepare_search_with(|db| {
-                        // The OS releases the writer's memory when the child
-                        // exits. A failed launch falls back to this thread.
-                        if !cfg!(test)
-                            && let Ok(exe) = std::env::current_exe()
-                        {
-                            let _ = std::process::Command::new(exe)
-                                .arg("--build-search-index")
-                                .arg(db)
-                                .stdin(std::process::Stdio::null())
-                                .status();
-                        }
-                    });
-                    while let Ok((revision, (text, playlists))) = receive.recv_blocking() {
-                        if receive.is_closed() {
-                            break;
-                        }
-                        let result = reader.search_with_playlists(&text, &playlists);
-                        if receive.is_closed() || !receive.is_empty() {
-                            continue;
-                        }
-                        let Some(tx) = tx.upgrade() else { break };
-                        let _ = tx.try_send(Request::Searched(revision, text, playlists, result));
-                    }
-                })?;
-            self.queries = Some(send);
-        }
-        if let Some(q) = query {
-            self.queries
-                .as_ref()
-                .unwrap()
-                .force_send((self.revision, q))
-                .map_err(|_| anyhow::anyhow!("Search stopped"))?;
-        }
-        Ok(())
-    }
-
-    pub fn current(&self, revision: u64) -> bool {
-        self.revision == revision
-    }
-}
-
-#[test]
-fn display_changes_reuse_search_reader_but_retire_the_previous_query() -> anyhow::Result<()> {
-    use muswag_library::{Record, Snapshot};
-    let dir = tempfile::tempdir()?;
-    let mut db = Library::open(dir.path(), None)?;
-    let mut data = Snapshot {
-        songs: vec![Record {
-            id: "s".into(),
-            title: "Winter".into(),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    db.replace(&data)?;
-    let (send, receive) = async_channel::bounded(1);
-    let mut worker = SearchWorker {
-        revision: 1,
-        generation: db.load("search_generation")?,
-        queries: Some(send),
-    };
-    data.songs[0].cover = "new".into();
-    db.replace(&data)?;
-    worker.invalidate(&db);
-    assert!(!worker.current(1));
-    let (replies, _events) = async_channel::unbounded();
-    for text in ["Win", "Winter"] {
-        worker.request(&db, &replies, Some((text.into(), Arc::default())))?;
-    }
-    let (revision, (text, _)) = receive.try_recv()?;
-    assert!(worker.current(revision));
-    assert_eq!(text, "Winter");
-    data.songs[0].title = "Spring".into();
-    db.replace(&data)?;
-    worker.invalidate(&db);
-    assert!(receive.is_closed());
-    assert!(!worker.current(revision));
-    Ok(())
-}
+mod worker;
+pub(super) use worker::{Query, SearchWorker};

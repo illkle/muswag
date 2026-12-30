@@ -87,7 +87,13 @@ impl Music {
         if selected || self.m.selected.cursor == Some(i) {
             tile = tile.border(1., rgb(QUIET));
         }
-        self.draggable(tile, Source::Album(it.id.clone(), Some(i)))
+        let source = Source::Album(it.id.clone(), Some(i));
+        let tile = tile.child(
+            self.more_button(format!("more-tile-{i}"), source.clone())
+                .absolute(n - CONTENT_INSET - 38., CONTENT_INSET + 6.)
+                .fill(rgb(PANEL)),
+        );
+        self.draggable(tile, source)
     }
 
     // The shelf owns horizontal drags. A short press anywhere on the card
@@ -96,6 +102,14 @@ impl Music {
         let star = format!("home-star-{list}-{j}");
         let entry = if list == 0 {
             self.album_card(it, width, star, false, Credits::Home(list, j))
+                .child(
+                    self.more_button(
+                        format!("more-home-{list}-{j}"),
+                        Source::Album(it.id.clone(), None),
+                    )
+                    .absolute(width - CONTENT_INSET - 38., CONTENT_INSET + 6.)
+                    .fill(rgb(PANEL)),
+                )
         } else {
             let mut row = Self::media_row(step - 4.)
                 .w(width)
@@ -103,7 +117,7 @@ impl Music {
                 .label(&it.title)
                 .child(figure(format!("{:02}", j + 1), QUIET).w(20.))
                 .child(
-                    self.media_info(it, step - 18., false, Credits::Home(list, j))
+                    self.media_info(it, step - 18., false, Credits::Home(list, j), None)
                         .grow(1.)
                         .shrink(),
                 );
@@ -113,6 +127,10 @@ impl Music {
                 row = row.child(figure(compact_play_label(n), DIM).help(play_label(n)));
             }
             row.child(self.heart(star, Media::Album, it))
+                .child(self.more_button(
+                    format!("more-home-{list}-{j}"),
+                    Source::Album(it.id.clone(), None),
+                ))
         };
         let open = A::Open(View::Album {
             id: it.id.clone(),

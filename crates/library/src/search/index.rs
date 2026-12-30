@@ -116,11 +116,11 @@ impl Cache {
 
     pub(super) fn find(
         &mut self,
-        db: &Connection,
         lists: &[Playlist],
         input: &str,
         needle: &str,
-    ) -> Result<Vec<Hit>> {
+        all: bool,
+    ) -> Result<Vec<i64>> {
         let (schema, fields) = schema();
         // Only playlist names and their positions are indexed. Counts and ids
         // always come from the current playlist snapshot.
@@ -146,36 +146,39 @@ impl Cache {
             self.catalog.as_ref().map(|(_, s)| s),
             self.playlists.as_ref().map(|(_, s)| s),
         ];
-        let keys = query::search(&fields, readers, input, needle)?;
-        keys.into_iter()
-            .map(|key| {
-                let rowid = key.div_euclid(4);
-                let (kind, table) = match key.rem_euclid(4) {
-                    ALBUM => (Kind::Album, "albums"),
-                    ARTIST => (Kind::Artist, "artists"),
-                    SONG => (Kind::Song, "songs"),
-                    _ => {
-                        let p = lists
-                            .get(rowid as usize)
-                            .context("Invalid playlist search key")?;
-                        return Ok(Hit {
-                            kind: Kind::Playlist,
-                            record: Record {
-                                id: p.id.clone(),
-                                title: p.name.clone(),
-                                count: p.songs.len(),
-                                ..Default::default()
-                            },
-                        });
-                    }
-                };
-                let record = db
-                    .prepare_cached(&format!("SELECT id,data FROM {table} WHERE rowid=?"))?
-                    .query_row([rowid], song)?;
-                Ok(Hit { kind, record })
-            })
-            .collect()
+        query::search(&fields, readers, input, needle, all)
     }
+}
+
+pub(super) fn records(db: &Connection, lists: &[Playlist], keys: &[i64]) -> Result<Vec<Hit>> {
+    keys.iter()
+        .map(|&key| {
+            let rowid = key.div_euclid(4);
+            let (kind, table) = match key.rem_euclid(4) {
+                ALBUM => (Kind::Album, "albums"),
+                ARTIST => (Kind::Artist, "artists"),
+                SONG => (Kind::Song, "songs"),
+                _ => {
+                    let p = lists
+                        .get(rowid as usize)
+                        .context("Invalid playlist search key")?;
+                    return Ok(Hit {
+                        kind: Kind::Playlist,
+                        record: Record {
+                            id: p.id.clone(),
+                            title: p.name.clone(),
+                            count: p.songs.len(),
+                            ..Default::default()
+                        },
+                    });
+                }
+            };
+            let record = db
+                .prepare_cached(&format!("SELECT id,data FROM {table} WHERE rowid=?"))?
+                .query_row([rowid], song)?;
+            Ok(Hit { kind, record })
+        })
+        .collect()
 }
 
 pub(super) struct Fields {

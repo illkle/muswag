@@ -31,6 +31,7 @@ pub const CONTENT_INSET: f32 = 8.;
 pub const PLAYS_INSET: f32 = 12.;
 pub const TILE_CAPTION: f32 = 56.;
 pub const TIME_WIDTH: f32 = 64.;
+pub const SHUFFLE_PLAY_WIDTH: f32 = 54.;
 pub const COLUMNS: f32 = 42.;
 pub const INDEX_WIDTH: f32 = 216.;
 pub const RELEASE: f32 = 152.;
@@ -55,6 +56,10 @@ pub struct Layout {
     pub title: f32,
     pub album: f32,
     pub date_added: f32,
+    pub time_width: f32,
+    pub row_gap: f32,
+    pub play_on_cover: bool,
+    plays: bool,
     pub search: f32,
     pub search_x: f32,
     pub header_right: f32,
@@ -64,34 +69,83 @@ pub struct Layout {
 
 impl Layout {
     pub fn new(width: f32, queue: bool, detail: bool) -> Self {
-        Self::with_panels(width, NAV, if queue { QUEUE } else { 0. }, detail, 0.)
+        Self::with_panels(
+            width,
+            NAV,
+            if queue { QUEUE } else { 0. },
+            detail,
+            false,
+            0.,
+        )
     }
 
-    fn with_panels(width: f32, nav: f32, queue: f32, detail: bool, caption: f32) -> Self {
+    fn with_panels(
+        width: f32,
+        nav: f32,
+        queue: f32,
+        detail: bool,
+        favorites: bool,
+        caption: f32,
+    ) -> Self {
         let main = width - nav - queue;
         let gutter: f32 = if main < 560. { 16. } else { 28. };
         // Both cover tiles and rows have an 8pt inset inside the hit area.
         let list = (main - 2. * (gutter - CONTENT_INSET)).max(1.);
         let cols = ((list / 180.) as usize).max(1);
         let tile = list / cols as f32;
-        // Two margins, number, heart and time, including their 12pt gaps.
-        // On narrow layouts put the credits below the title and drop the album link.
-        let mut available = list - 16. - (32. + 28. + TIME_WIDTH) - 3. * 12.;
-        if list >= 500. {
-            available -= 44. + 12. + PLAYS_INSET;
+        // Reserve room for two lines of song and artist before secondary
+        // metadata. At the smallest widths the cover doubles as the play slot.
+        let play_on_cover = !detail && list < 460.;
+        let row_gap = if list < 460. { 8. } else { 12. };
+        let time_width = if list < 340. {
+            32.
+        } else if list < 360. {
+            40.
+        } else if list < 460. {
+            56.
+        } else {
+            TIME_WIDTH
+        };
+        let plays = list >= if favorites { 780. } else { 670. };
+        let show_album = list
+            >= if favorites {
+                688.
+            } else if detail {
+                500.
+            } else {
+                580.
+            };
+        let date_added = if !favorites || list < 520. {
+            0.
+        } else if show_album {
+            108.
+        } else {
+            62.
+        };
+        let mut available = list - 16. - (28. + time_width) - 2. * row_gap;
+        if !play_on_cover {
+            available -= 32. + row_gap;
         }
         if !detail {
             available -= 40. + 12.;
         }
-        let album = if list < 470. {
+        if plays {
+            available -= 44. + row_gap + PLAYS_INSET;
+        }
+        if date_added > 0. {
+            available -= date_added + row_gap;
+        }
+        let album = if !show_album {
             0.
         } else if detail {
-            (available - 12.) * 0.33
+            (available - row_gap) * 0.33
         } else {
             // Keep the row midpoint available for dragging a playlist.
-            ((available - 12.) * 0.45).min(list * 0.5 - 170.).max(96.)
+            ((available - row_gap) * 0.40)
+                .min(list * 0.5 - 170.)
+                .max(96.)
         };
-        let title = available - album - if album > 0. { 12. } else { 0. };
+        let title = available - album - if album > 0. { row_gap } else { 0. };
         // A visible queue takes the caption buttons above its own content.
         // Otherwise fit the library actions between search and the buttons.
         let header_right = if queue > 0. {
@@ -100,14 +154,20 @@ impl Layout {
             gutter.max(caption + 8.)
         };
         let space = main - 2. * header_right;
-        // A compact sort or shuffle button needs 36 points plus an 8 point gap.
+        // Leave room for both play and shuffle glyphs and an 8 point gap.
         // Keep search centred until that would leave too little room to type.
-        const ACTION: f32 = 36. + 8.;
+        let action = if space < 104. + 2. * (SHUFFLE_PLAY_WIDTH + 8.) {
+            // At maximum zoom alongside Windows caption buttons tighten
+            // padding, keeping both glyphs and the minimum search width.
+            36. + 8.
+        } else {
+            SHUFFLE_PLAY_WIDTH + 8.
+        };
         let search = (space * 0.46)
             .round()
             .clamp(148., 420.)
-            .min((space - 2. * ACTION).max(104.));
-        let search_x = ((main - search) / 2.).min(main - header_right - ACTION - search);
+            .min((space - 2. * action).max(104.));
+        let search_x = ((main - search) / 2.).min(main - header_right - action - search);
         Self {
             nav,
             queue,
@@ -118,7 +178,11 @@ impl Layout {
             tile,
             title,
             album,
-            date_added: 0.,
+            date_added,
+            time_width,
+            row_gap,
+            play_on_cover,
+            plays,
             player_inset: ((main - 1100.) / 2.).max(gutter),
             search,
             search_x,
@@ -136,7 +200,7 @@ impl Layout {
     }
 
     pub fn show_plays(self) -> bool {
-        self.list >= 500.
+        self.plays
     }
 
     pub fn plays_inset(self) -> f32 {
@@ -190,28 +254,12 @@ impl<I> Model<I> {
             nav,
             queue,
             artist || matches!(self.view, View::Album { .. }),
+            matches!(self.view, View::Songs(list) if list.favorites()),
             caption,
         );
         if matches!(self.view, View::Album { .. }) && !self.show_credits && layout.album > 0. {
             layout.title += layout.album + 12.;
             layout.album = 0.;
-        }
-        if matches!(self.view, View::Songs(list) if list.favorites()) {
-            if layout.list >= 620. {
-                layout.date_added = 108.;
-                let reserved = layout.date_added + 12.;
-                layout.title -= reserved * 0.55;
-                layout.album -= reserved * 0.45;
-            } else {
-                // In a narrow table keep the date and group the album sort
-                // with Title and Artist, as on compact Songs.
-                layout.date_added = 62.;
-                if layout.album > 0. {
-                    layout.title += layout.album + 12.;
-                    layout.album = 0.;
-                }
-                layout.title -= layout.date_added + 12.;
-            }
         }
         if self.view.tile_grid() {
             let width = [130., 170., 240., 300.][self.prefs.tile_size.min(3)];
@@ -220,10 +268,14 @@ impl<I> Model<I> {
             layout.tile = layout.list / layout.cols as f32;
         }
         if artist {
-            let compact = Layout::with_panels(width - layout.index_width(), nav, queue, true, 0.);
+            let compact =
+                Layout::with_panels(width - layout.index_width(), nav, queue, true, false, 0.);
             layout.title = compact.title;
             layout.album = compact.album;
             layout.list = compact.list;
+            layout.plays = compact.plays;
+            layout.time_width = compact.time_width;
+            layout.row_gap = compact.row_gap;
         }
         layout
     }

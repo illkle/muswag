@@ -48,6 +48,14 @@ impl Music {
             .shader(shader)
     }
 
+    fn shuffle_icons(&self) -> El {
+        line()
+            .gap(3.)
+            .a11y_hidden()
+            .child(self.icon_at(PlayFill, INK, 13.).key("shuffle-play-icon"))
+            .child(self.icon_at(Shuffle, INK, 17.).key("shuffle-order-icon"))
+    }
+
     pub(super) fn shuffle_button(&self, compact: bool) -> El {
         let button = secondary(click("shuffle", A::ShuffleSource))
             .h(34.)
@@ -56,9 +64,9 @@ impl Music {
             .gap(7.)
             .disabled(self.m.total == 0)
             .opacity(if self.m.total == 0 { 0.5 } else { 1. })
-            .child(self.icon(Shuffle, INK));
+            .child(self.shuffle_icons());
         if compact {
-            button.w(36.)
+            button.w(SHUFFLE_PLAY_WIDTH)
         } else {
             button.px(13.).child(weight("Shuffle", 14., INK, 520.))
         }
@@ -198,11 +206,7 @@ impl Music {
             };
             sortable(
                 "date-added",
-                if l.short_date() {
-                    "Added"
-                } else {
-                    "Date added"
-                },
+                if l.album == 0. { "Added" } else { "Date added" },
                 A::SortByDateAdded,
                 arrow,
             )
@@ -214,11 +218,11 @@ impl Music {
             })
         };
         let mut headers = line()
-            .gap(12.)
+            .gap(l.row_gap)
             .pl(8.)
             .pr(8. + l.plays_inset())
             .h(COLUMNS - 6.);
-        if !l.short_date() || l.list >= 380. {
+        if !l.play_on_cover {
             headers = headers.child(
                 line()
                     .key("number-column")
@@ -238,7 +242,7 @@ impl Music {
                 );
             }
         } else {
-            let title = if l.short_date() {
+            let title = if l.short_date() || l.play_on_cover {
                 line().grow(1.)
             } else {
                 headers = headers.child(el().key("cover-column").w(40.));
@@ -252,7 +256,11 @@ impl Music {
                 if l.album == 0. {
                     title = title
                         .child(label("/", 12., QUIET))
-                        .child(sort(SongField::Album))
+                        .child(sort(SongField::Album));
+                }
+                if m.view.favorites() && l.date_added == 0. {
+                    // Sorting remains available even when dates are hidden.
+                    title = title.child(label("/", 12., QUIET)).child(date());
                 }
             }
             headers = headers.child(title.key("title-column"));
@@ -270,7 +278,7 @@ impl Music {
         }
         headers = headers
             .child(el().w(28.))
-            .child(right("Time", TIME_WIDTH).key("time-column"));
+            .child(right("Time", l.time_width).key("time-column"));
         if l.show_plays() {
             headers = headers.child(right("Plays", 44.).key("plays-column"));
         }
@@ -293,17 +301,25 @@ impl Music {
             .hover_fill(rgb(HOVER))
     }
 
-    fn media_info(&self, it: &Item, size: f32, playing: bool, source: Credits) -> El {
-        line()
-            .gap(12.)
-            .min_w(0.)
-            .child(self.art(it, size).key("track-art"))
-            .child(
-                track_info(it, playing, source)
-                    .key("track-info")
-                    .grow(1.)
-                    .shrink(),
-            )
+    fn media_info(
+        &self,
+        it: &Item,
+        size: f32,
+        playing: bool,
+        source: Credits,
+        control: Option<El>,
+    ) -> El {
+        let mut cover = self.art(it, size).key("track-art");
+        if let Some(control) = control {
+            let inset = (size - 32.) / 2.;
+            cover = cover.child(control.absolute(inset, inset));
+        }
+        line().gap(12.).min_w(0.).child(cover).child(
+            track_info(it, playing, source)
+                .key("track-info")
+                .grow(1.)
+                .shrink(),
+        )
     }
 
     pub(super) fn track(&self, i: usize, l: Layout, use_shader: bool) -> El {
@@ -324,6 +340,7 @@ impl Music {
         // Rune animates a keyboard selection starts the row again at BG.
         let mut song = Self::media_row(ROW - 4.)
             .w_full()
+            .gap(l.row_gap)
             .pr(6. + l.plays_inset())
             .child(
                 el().key("track-selection")
@@ -340,7 +357,7 @@ impl Music {
         if playing {
             song = song.child(self.playing_layer(i, use_shader));
         }
-        song = song.child(if playing {
+        let mut control = if playing {
             let status = if !self.m.playing {
                 "Paused"
             } else if self.m.recovering || self.m.buffering {
@@ -383,25 +400,35 @@ impl Music {
                 .center()
                 .child(self.icon(WarningCircle, theme::DANGER))
         } else {
-            line()
-                .key(format!("row-number-{i}"))
-                .w(32.)
-                .h(32.)
-                .center()
-                .child(
+            let mut slot = line().key(format!("row-number-{i}")).w(32.).h(32.).center();
+            if !l.play_on_cover {
+                slot = slot.child(
                     figure(number.to_string(), if selected { INK } else { QUIET })
                         .group_opacity(1., 0.),
-                )
-                .child(
-                    click(format!("play-row-{i}"), A::Activate(i))
-                        .label(format!("Play {}", it.title))
-                        .absolute(0., 0.)
-                        .size(32., 32.)
-                        .center()
-                        .group_opacity(0., 1.)
-                        .child(self.icon(PlayFill, INK)),
-                )
-        });
+                );
+            }
+            let mut play = click(format!("play-row-{i}"), A::Activate(i))
+                .label(format!("Play {}", it.title))
+                .help("Play · Enter")
+                .absolute(0., 0.)
+                .size(32., 32.)
+                .center()
+                .group_opacity(0., 1.)
+                .child(self.icon(PlayFill, INK));
+            if l.play_on_cover {
+                play = play.fill(rgb(PANEL));
+            }
+            slot.child(play)
+        };
+        let overlay = if l.play_on_cover {
+            if playing || it.unavailable || self.m.unplayable.contains(&it.id) {
+                control = control.h(32.).radius(8.).fill(rgb(PANEL));
+            }
+            Some(control)
+        } else {
+            song = song.child(control);
+            None
+        };
         if detail {
             let title = if self.m.show_credits && l.album == 0. && !it.hide_credit {
                 track_info(it, playing, Credits::Row(i))
@@ -420,7 +447,7 @@ impl Music {
             }
         } else {
             song = song.child(
-                self.media_info(it, 40., playing, Credits::Row(i))
+                self.media_info(it, 40., playing, Credits::Row(i), overlay)
                     .w(40. + 12. + l.title),
             );
             if l.album > 0. {
@@ -440,13 +467,27 @@ impl Music {
                 );
             }
         }
+        let actions = !it.unavailable || self.m.current_playlist().is_some_and(|p| !p.readonly);
+        let mut time = line().size(l.time_width, 32.).justify_end();
+        let duration = row_time(&it.time, playing, l.time_width).key("track-time");
+        if actions {
+            let mut more = self
+                .more_button(format!("more-row-{i}"), Source::Rows(i))
+                .pin(None, Some(0.), Some(0.), None);
+            if it.time.len() > 5 && l.time_width < 56. {
+                more = more.help(format!("{} · More actions · Shift+F10", it.time));
+            }
+            time = time.child(duration.group_opacity(1., 0.)).child(more);
+        } else {
+            time = time.child(duration);
+        }
         song = song
             .child(if it.unavailable {
                 el().w(28.)
             } else {
                 self.heart(format!("track-star-{i}"), Media::Song, it)
             })
-            .child(row_time(&it.time, playing).key("track-time"));
+            .child(time);
         if l.show_plays() {
             song = song.child(
                 match self.m.plays(Media::Song, &it.id) {

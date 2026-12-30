@@ -1,22 +1,62 @@
 use super::*;
 pub(super) fn hint(a: &A) -> Option<&'static str> {
     Some(match a {
+        A::UndoRemoval => {
+            if cfg!(target_os = "macos") {
+                "Undo removal · ⌘Z"
+            } else {
+                "Undo removal · Ctrl+Z"
+            }
+        }
         A::Back => "Go back",
         A::Forward => "Go forward",
-        A::Create => "New playlist",
-        A::ReloadPlaylists => "Refresh playlists",
+        A::Create => {
+            if cfg!(target_os = "macos") {
+                "New playlist · ⌘N"
+            } else {
+                "New playlist · Ctrl+N"
+            }
+        }
+        A::ReloadPlaylists => {
+            if cfg!(target_os = "macos") {
+                "Refresh playlists · ⇧⌘P"
+            } else {
+                "Refresh playlists · Ctrl+Shift+P"
+            }
+        }
         A::Edit(_) => "Edit playlist",
         A::Delete(_) => "Delete playlist",
         A::Settings(Section::ServerSync) => "Server and sync settings",
+        A::Settings(Section::General) => {
+            if cfg!(target_os = "macos") {
+                "Settings · ⌘,"
+            } else {
+                "Settings · Ctrl+,"
+            }
+        }
+        A::SyncLibrary => {
+            if cfg!(target_os = "macos") {
+                "Sync library · ⌘R"
+            } else {
+                "Sync library · Ctrl+R"
+            }
+        }
+        A::RefreshPersonal => {
+            if cfg!(target_os = "macos") {
+                "Refresh page · ⇧⌘R"
+            } else {
+                "Refresh page · Ctrl+Shift+R"
+            }
+        }
         A::ClearSearch => "Clear search",
         A::AlbumMenu => "Album display options",
         A::ShowQueue => "Show or hide queue",
         A::PlaySource => "Play",
         A::PlayAlbum(..) => "Play album",
-        A::ShuffleSource => "Shuffle",
-        A::Shuffle => "Toggle shuffle",
+        A::ShuffleSource => "Play in shuffle mode",
+        A::Shuffle => "Toggle shuffle for the current queue",
         A::Previous => "Previous track",
-        A::Toggle => "Play or pause",
+        A::Toggle => "Play or pause · Space",
         A::Next => "Next track",
         A::VolumeMenu => "Volume",
         A::Mute => "Mute or unmute",

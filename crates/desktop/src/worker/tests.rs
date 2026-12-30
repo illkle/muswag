@@ -29,7 +29,14 @@ fn copying_queue_to_playlists_during_sync_captures_tracks_before_removal() -> Re
         vec!["a".into(), "b".into(), "a".into(), "c".into()],
         QueueGap::Enqueue,
     );
-    let keys: Vec<_> = s.queue.upcoming().iter().rev().map(|o| o.key).collect();
+    let keys: QueueRows = s
+        .queue
+        .upcoming()
+        .iter()
+        .rev()
+        .map(|o| o.key)
+        .collect::<Vec<_>>()
+        .into();
     s.during_publication(Request::AppendQueued(keys.clone(), "existing".into()));
     s.during_publication(Request::CreateQueued(playlist("new"), keys.clone()));
     s.during_publication(Request::InsertQueued(7, keys.clone(), 42));

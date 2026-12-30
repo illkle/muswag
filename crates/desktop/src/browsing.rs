@@ -27,6 +27,10 @@ impl SongList {
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
     Home,
+    Search {
+        query: String,
+        kind: Option<muswag_library::Kind>,
+    },
     Songs(SongList),
     Albums {
         favorites: bool,
@@ -53,6 +57,9 @@ pub enum View {
     },
 }
 impl View {
+    pub fn is_search(&self) -> bool {
+        matches!(self, Self::Search { .. })
+    }
     pub fn songs() -> Self {
         Self::Songs(SongList::All(SongOrder::default()))
     }
@@ -75,6 +82,7 @@ impl View {
     pub fn name(&self) -> &str {
         match self {
             Self::Home => "Home",
+            Self::Search { query, .. } => query,
             Self::Songs(SongList::All(_)) => "Songs",
             Self::Songs(_) => "Favorite songs",
             Self::Albums { .. } => "Albums",
@@ -139,7 +147,9 @@ impl<I> Model<I> {
             return None;
         }
         let start = match self.view {
-            View::Albums { .. } | View::Songs(_) | View::Playlist { .. } => i / PAGE * PAGE,
+            View::Albums { .. } | View::Songs(_) | View::Playlist { .. } | View::Search { .. } => {
+                i / PAGE * PAGE
+            }
             _ => 0,
         };
         if let Some(page) = self.pages.get(&start) {
@@ -255,6 +265,7 @@ impl<I> Model<I> {
         // Keep only small first pages. Move their rows instead of cloning tracks
         // or retaining every page from a long scroll session.
         if !self.loading
+            && !matches!(self.view, View::Search { .. })
             && let Some(rows) = self.pages.remove(&0)
             && rows.len() <= PAGE
         {
@@ -429,7 +440,7 @@ impl<I> Model<I> {
                 true
             });
         }
-        let mut reload = catalog_changed;
+        let mut reload = catalog_changed || matches!(self.view, View::Search { .. });
         let mut placement = None;
         let mut view = self.view.clone();
         if let View::Playlist { id, name } = &mut view {
@@ -450,6 +461,15 @@ impl<I> Model<I> {
                 reload = true;
             }
         }
+        // Adding a result to a playlist may change counts, but cannot move a
+        // result if the indexed names and their order are unchanged.
+        let keep_search = self.view.is_search()
+            && !catalog_changed
+            && self
+                .entries
+                .iter()
+                .map(|p| (&p.id, &p.name))
+                .eq(playlists.iter().map(|p| (&p.id, &p.name)));
         self.entries = playlists;
         if self.search.focused && !self.search.text.is_empty() {
             self.send(Request::Search(self.search.text.clone()));
@@ -457,7 +477,18 @@ impl<I> Model<I> {
         self.pending_changes = edits;
         // The initial request is already in flight, with the restored sort order.
         if reload && !(self.generation == 0 && self.pending.get_mut().contains(&0)) {
+            // Appending a search hit updates playlist counts. Keep the viewport
+            // mounted while the matching results are refreshed.
+            let search_total = (view.is_search() && self.total > 0).then_some(self.total);
+            let selection = keep_search.then(|| std::mem::take(&mut self.selected));
             self.show(view);
+            if let Some(total) = search_total {
+                self.total = total;
+                self.scroll = None;
+            }
+            if let Some(selected) = selection {
+                self.selected = selected;
+            }
             if let Some((len, range)) = placement {
                 // Keep the viewport while the reordered pages arrive. A server
                 // refresh with a different order must invalidate this selection.

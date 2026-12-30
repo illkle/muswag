@@ -102,6 +102,7 @@ impl State {
             return Ok(page);
         }
         let data = match v {
+            View::Search { .. } => unreachable!("search pages are loaded by the search thread"),
             View::Home => vec![],
             View::Songs(_) => unreachable!("favorite pages loaded above"),
             View::Albums { .. } => {

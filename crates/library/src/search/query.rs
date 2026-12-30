@@ -1,5 +1,5 @@
-//! The same Tantivy query and TopDocs collector span the disk catalog and
-//! the live playlist index. Only the winning keys are read from SQLite.
+//! The same Tantivy query and ranking span the disk catalog and live playlists.
+//! Quick search only ranks the top suggestions. A full search keeps ordered keys.
 use super::{
     LIMIT, MAX_BYTES,
     index::{ALBUM, Fields, PARENT, PLAYLIST, ROW, SONG},
@@ -113,6 +113,7 @@ pub(super) fn search(
     readers: [Option<&Searcher>; 2],
     input: &str,
     q: &str,
+    all: bool,
 ) -> Result<Vec<i64>> {
     // Sum term scores first and average once in the collector. Adding 1/N
     // repeatedly could round an all-prefix match down into a lower band.
@@ -124,7 +125,11 @@ pub(super) fn search(
     };
     let collect = |query: &dyn Query| {
         let weight = query.weight(EnableScoring::enabled_from_searcher(reader))?;
-        top(readers, &*weight, count, Vec::new())
+        if all {
+            ordered(readers, &*weight, count)
+        } else {
+            top(readers, &*weight, count, Vec::new())
+        }
     };
     let expand = input.len() <= MAX_BYTES && q.chars().nth(1).is_some();
     let full = Term::from_field_text(f.full, q);
@@ -149,9 +154,11 @@ pub(super) fn search(
         .collect();
     titles.push(Box::new(BooleanQuery::intersection(prefixes)));
     let titles = DisjunctionMaxQuery::new(titles);
-    let hits = collect(&titles)?;
-    if hits.len() == LIMIT {
-        return Ok(hits);
+    if !all {
+        let hits = collect(&titles)?;
+        if hits.len() == LIMIT {
+            return Ok(hits);
+        }
     }
 
     clauses.push(Box::new(titles));
@@ -220,6 +227,42 @@ struct Rank {
     parent: Option<i64>,
 }
 
+impl Rank {
+    fn new(key: i64, score: Score) -> Self {
+        let tag = key.rem_euclid(4);
+        Self {
+            quality: Quality::from_score(score),
+            priority: match tag {
+                ALBUM => 3,
+                SONG => 1,
+                _ => 2,
+            },
+            score,
+            playlist: tag == PLAYLIST,
+            key: Reverse(key),
+            parent: None,
+        }
+    }
+}
+
+// Allocate in proportion to matches, not catalog size. An album shouldn't hide
+// its tracks on the results page, especially when filtering down to songs.
+fn ordered(readers: [Option<&Searcher>; 2], weight: &dyn Weight, count: Score) -> Result<Vec<i64>> {
+    let mut ranked = Vec::new();
+    for reader in readers.into_iter().flatten() {
+        for segment in reader.segment_readers() {
+            let keys = segment.fast_fields().i64(ROW)?;
+            weight.for_each(segment, &mut |doc, score| {
+                if !segment.is_deleted(doc) {
+                    ranked.push(Rank::new(keys.first(doc).unwrap(), score / count));
+                }
+            })?;
+        }
+    }
+    ranked.sort_unstable_by(|a, b| b.partial_cmp(a).unwrap());
+    Ok(ranked.into_iter().map(|rank| rank.key.0).collect())
+}
+
 fn top(
     readers: [Option<&Searcher>; 2],
     weight: &dyn Weight,
@@ -233,31 +276,14 @@ fn top(
         let parents = segment.fast_fields().i64(PARENT).unwrap();
         let skip = skip.clone();
         move |doc: DocId, score: Score| {
-            let score = score / count;
-            let key = keys.first(doc).unwrap();
-            let tag = key.rem_euclid(4);
-            let priority = match tag {
-                ALBUM => 3,
-                SONG => 1,
-                _ => 2,
-            };
-            let mut quality = Quality::from_score(score);
-            let parent = if quality == Quality::Metadata {
-                parents.first(doc)
-            } else {
-                None
-            };
-            if parent.is_some_and(|p| skip.contains(&p)) {
-                quality = Quality::Hidden;
+            let mut rank = Rank::new(keys.first(doc).unwrap(), score / count);
+            if rank.quality == Quality::Metadata {
+                rank.parent = parents.first(doc);
+                if rank.parent.is_some_and(|p| skip.contains(&p)) {
+                    rank.quality = Quality::Hidden;
+                }
             }
-            Rank {
-                quality,
-                priority,
-                score,
-                playlist: tag == PLAYLIST,
-                key: Reverse(key),
-                parent,
-            }
+            rank
         }
     });
     let mut fruits = vec![];

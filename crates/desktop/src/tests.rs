@@ -111,10 +111,13 @@ fn song_headers_toggle_direction_and_find_uses_the_visible_order() {
 #[test]
 fn approaching_queue_end_requests_only_one_page_per_order() {
     let (mut m, requests) = model();
-    let transport = |len, has_more| {
+    let transport = |len, has_more: bool| {
         Event::Transport(Box::new(worker::Transport {
             queue_keys: (1..=len).collect(),
-            has_more,
+            queue_tail: QueueTail {
+                count: usize::from(has_more),
+                ..Default::default()
+            },
             ..Default::default()
         }))
     };

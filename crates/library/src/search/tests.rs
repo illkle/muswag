@@ -38,6 +38,41 @@ fn ranking_snapshot() -> Snapshot {
 }
 
 #[test]
+fn full_search_pages_filter_all_types_and_reject_obsolete_rowids() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut db = Library::open(root.path(), None)?;
+    let mut data = ranking_snapshot();
+    let mut bonus = track("bonus", "Closing credits", "Artist");
+    bonus.album_id = "album".into();
+    bonus.album = "Sun".into();
+    data.songs.push(bonus);
+    db.replace(&data)?;
+    let results = db.search_all("sun", data.playlists.clone().into())?;
+    let (page, total) = results.page(&db, None, 0, LIMIT)?;
+    assert!(total > LIMIT);
+    assert_eq!(
+        page.iter().map(|h| &h.record.id).collect::<Vec<_>>(),
+        search_ids(&mut db, "sun")?.iter().collect::<Vec<_>>()
+    );
+    for kind in [Kind::Album, Kind::Artist, Kind::Playlist, Kind::Song] {
+        let (first, count) = results.page(&db, Some(kind), 0, LIMIT)?;
+        assert!(first.iter().all(|h| h.kind == kind));
+        if kind == Kind::Song {
+            assert_eq!(count, total - 3);
+            let (last, _) = results.page(&db, Some(kind), LIMIT, usize::MAX)?;
+            assert_eq!(first.len() + last.len(), count);
+            assert!(last.iter().any(|h| h.record.id == "bonus"));
+        } else {
+            assert_eq!(count, 1);
+        }
+    }
+    data.songs.remove(0);
+    db.replace(&data)?;
+    assert!(results.page(&db, None, 0, 1).is_err());
+    Ok(())
+}
+
+#[test]
 fn ranked_results_preserve_stable_ties_and_all_match_types() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut db = Library::open(root.path(), None)?;

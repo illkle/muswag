@@ -90,6 +90,7 @@ impl State {
         }
         // An unavailable playlist position should not block playback updates.
         let playlist_row = self.playing_playlist_row().unwrap_or_default();
+        let queue_tail = self.queue_tail()?;
         self.emit(Event::Transport(Box::new(Transport {
             playlist_row,
             now: self.rows(self.queue.current.iter().collect())?.pop(),
@@ -97,7 +98,7 @@ impl State {
             queue_keys: self.queue_keys.clone(),
             manual_len: self.queue.manual_len(),
             source_name: self.queue.source_name.clone(),
-            has_more: self.queue.window.as_ref().is_some_and(|w| w.has_more),
+            queue_tail,
             buffering: self.buffering,
             download: self.source.as_ref().map(audio::Source::progress),
             recovering: self.recovering,
@@ -590,19 +591,28 @@ impl State {
             }
             Enqueue(ids, before) => self.queue.insert(ids, before),
             Remove(keys) => {
-                self.queue.remove_queued(&keys);
+                self.remove_queue_rows(keys)?;
                 self.refresh_source(false)?;
             }
-            Move(keys, before) => self.queue.move_queued(&keys, before),
+            Move(keys, before) => self.move_queue_rows(keys, before)?,
             Shuffle(on) => self.shuffle_source(on)?,
             ClearManual => {
-                self.queue.clear_manual();
+                let keys: Vec<_> = self.queue.upcoming()[..self.queue.manual_len()]
+                    .iter()
+                    .map(|o| o.key)
+                    .collect();
+                self.remove_queue_rows(keys.into())?;
                 self.refresh_source(false)?;
             }
         }
         if load {
             return self.load_current(backward, paused);
         }
+        self.queue_changed()
+    }
+
+    pub(super) fn queue_changed(&mut self) -> Result<()> {
+        // An undo can replace the next prefetched song just like an insertion.
         if self.prefetch().is_err() {
             self.persist()?;
             return self.recover(false);
@@ -718,7 +728,7 @@ mod tests {
         assert!(page[0].unavailable);
         assert_eq!((page[1].key, page[1].id.as_str()), (keys[201], "201"));
         s.handle(Request::DuplicateQueued(
-            vec![keys[300], keys[201]],
+            vec![keys[300], keys[201]].into(),
             QueueGap::Enqueue,
         ))?;
         let Event::Transport(t) = events.try_recv()? else {

@@ -1,7 +1,10 @@
-use crate::{Hit, Library, Playlist};
+use crate::{Hit, Kind, Library, Playlist};
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags};
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 mod index;
 mod query;
@@ -32,6 +35,40 @@ pub fn search_limit(query: &str) -> Option<SearchLimit> {
 }
 fn valid_query(q: &str) -> bool {
     !q.is_empty() && exceeded(q).is_none()
+}
+
+/// One ranking with the playlist snapshot used to build it. Filtering or
+/// scrolling doesn't rerun a fuzzy search or load the whole catalog into RAM.
+pub struct SearchResults {
+    generation: Option<PathBuf>,
+    lists: Arc<[Playlist]>,
+    all: Vec<i64>,
+    by_kind: [Vec<i64>; 4],
+}
+
+impl SearchResults {
+    pub fn page(
+        &self,
+        reader: &Library,
+        kind: Option<Kind>,
+        start: usize,
+        count: usize,
+    ) -> Result<(Vec<Hit>, usize)> {
+        let keys = match kind {
+            None => &self.all,
+            Some(Kind::Album) => &self.by_kind[index::ALBUM as usize],
+            Some(Kind::Artist) => &self.by_kind[index::ARTIST as usize],
+            Some(Kind::Song) => &self.by_kind[index::SONG as usize],
+            Some(Kind::Playlist) => &self.by_kind[index::PLAYLIST as usize],
+        };
+        let page = &keys[start.min(keys.len())..start.saturating_add(count).min(keys.len())];
+        let snapshot = reader.db.unchecked_transaction()?;
+        anyhow::ensure!(
+            cache_path(&snapshot)? == self.generation,
+            "Catalog changed during search"
+        );
+        Ok((index::records(&snapshot, &self.lists, page)?, keys.len()))
+    }
 }
 
 impl Library {
@@ -117,7 +154,30 @@ impl Library {
         }
         self.with_catalog(|db, path, cache| {
             cache.prepare(db, path)?;
-            cache.find(db, playlists, query, &needle)
+            let keys = cache.find(playlists, query, &needle, false)?;
+            index::records(db, playlists, &keys)
+        })
+    }
+
+    pub fn search_all(&mut self, query: &str, lists: Arc<[Playlist]>) -> Result<SearchResults> {
+        let needle = text::phrase(query);
+        self.with_catalog(|db, path, cache| {
+            let all = if valid_query(&needle) {
+                cache.prepare(db, path)?;
+                cache.find(&lists, query, &needle, true)?
+            } else {
+                Vec::new()
+            };
+            let mut by_kind: [Vec<i64>; 4] = Default::default();
+            for &key in &all {
+                by_kind[key.rem_euclid(4) as usize].push(key);
+            }
+            Ok(SearchResults {
+                generation: path.map(Path::to_owned),
+                lists,
+                all,
+                by_kind,
+            })
         })
     }
 }

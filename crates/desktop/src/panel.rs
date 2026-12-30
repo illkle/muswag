@@ -141,13 +141,12 @@ impl Music {
                         // Keep the editor mounted even as the user types a preset value.
                         s.custom_intervals[i] = true;
                     }
-                    // Coalesce keystrokes so a partial cache limit does not evict tracks.
-                    let delay = std::time::Duration::from_millis(450);
-                    s.pending_setting = Some((i, tx.clock() + delay.as_secs_f64()));
-                    tx.wake_after(delay);
+                    // A valid prefix (e.g. 2 in 2000 MB) can evict cached tracks.
+                    // Keep the draft until submission or focus leaves the editor.
+                    s.pending_setting = Some(i);
                 })
                 .on_focus_change(move |s: &mut Self, focused, _| {
-                    if !focused && s.pending_setting.is_some_and(|(field, _)| field == i) {
+                    if !focused && s.pending_setting == Some(i) {
                         s.flush_setting();
                     }
                 })

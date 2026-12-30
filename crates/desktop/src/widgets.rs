@@ -193,11 +193,17 @@ pub(super) fn row_title(name: &str, playing: bool) -> El {
 pub(super) fn row_metadata(playing: bool) -> u32 {
     if playing { theme::ROW_TEXT } else { DIM }
 }
-pub(super) fn row_time(time: &str, playing: bool) -> El {
+pub(super) fn row_time(time: &str, playing: bool, width: f32) -> El {
+    let display = match time.split_once(':') {
+        Some((hours, rest)) if width < 56. && rest.contains(':') => {
+            format!("{hours}h{}", rest.split(':').next().unwrap_or_default())
+        }
+        _ => time.to_owned(),
+    };
     line()
-        .w(TIME_WIDTH)
+        .w(width)
         .justify_end()
-        .child(figure(time, row_metadata(playing)).help_when_truncated(time))
+        .child(figure(display, row_metadata(playing)).help_when_truncated(time))
 }
 pub(super) fn link(name: &str, id: &str, artist: bool, size: f32, color: u32) -> El {
     let entry = label(name, size, color)

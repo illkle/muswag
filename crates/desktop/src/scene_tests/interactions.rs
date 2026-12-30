@@ -328,14 +328,23 @@ fn favorite_dates_stay_aligned_and_sort_only_the_filtered_list() {
             );
             let rect = |name| rt.presented(name).unwrap().0;
             let [x, _, w, _] = rect("date-added");
-            let [dx, _, dw, _] = rect("favorite-date");
             let [ax, _, aw, _] = rect("album");
+            assert!(ax + aw <= x);
+            assert!((rect("time-column")[0] - rect("track-time")[0]).abs() <= 1.);
+            if rt.state.layout.get().list < 520. {
+                assert!(rt.presented("favorite-date").is_none());
+                assert!(rt.presented("track-album").is_none());
+                assert!(rt.presented("play-count").is_none());
+                assert!(rt.state.layout.get().title >= 185.);
+                assert!(x + w <= rect("track-star-0")[0]);
+                continue;
+            }
+            let [dx, _, dw, _] = rect("favorite-date");
             assert!(
                 (x - dx).abs() <= 1. && w <= dw + 1.,
                 "date at {dx}, header at {x}"
             );
-            assert!(ax + aw <= x && dx + dw <= rect("track-star-0")[0]);
-            assert!((rect("time-column")[0] - rect("track-time")[0]).abs() <= 1.);
+            assert!(dx + dw <= rect("track-star-0")[0]);
             let short = rt.state.layout.get().short_date();
             assert_eq!(
                 rt.state.m.item(0).unwrap().favorite_date(short),
@@ -633,7 +642,7 @@ fn queue_header_and_playing_song_stay_together_when_scrolling() {
     assert_eq!(rt.state.queue_offset.get().offset[1], ROW * 18.);
     rt.click("q-20");
     key(&mut rt, Key::Home, false, false);
-    assert_eq!(rt.state.queue_selection.cursor, Some(99));
+    assert_eq!(rt.state.queue_selection.selected.cursor, Some(99));
     assert_eq!(rt.state.queue_offset.get().offset[1], 0.);
 }
 
@@ -736,7 +745,9 @@ fn song_result_reveals_exact_track_and_back_restores_search() {
     };
     rt.update(|s, tx| s.events(vec![results(&["Studio", "Live"])], tx));
     draw(&mut rt);
-    assert!(rt.state.m.search.hits[1].item.artist.contains("Live"));
+    let hit = &rt.state.m.search.hits[1].item;
+    assert_eq!(hit.hit_subtitle(), "Singer • Live");
+    assert_eq!(hit.artist, "Singer");
     rt.click("play-hit-1");
     draw(&mut rt);
     assert!(rt.state.m.search.visible());
@@ -791,25 +802,25 @@ fn queue_and_library_use_exclusive_selection() {
     assert!(rt.state.m.selected.rows.is_empty());
     assert_eq!(rt.state.m.selected.cursor, None);
     key(&mut rt, Key::Down, true, false);
-    assert_eq!(rt.state.queue_keys(2), [2, 3]);
+    assert_eq!(rt.state.queue_keys(2).keys, [2, 3]);
     secondary(&mut rt, "q-2");
-    assert_eq!(rt.state.queue_keys(2), [2, 3]);
+    assert_eq!(rt.state.queue_keys(2).keys, [2, 3]);
     key(&mut rt, Key::Escape, false, false);
     rt.click("row-4");
     draw(&mut rt);
     assert!(!rt.state.queue_selection.focused);
-    assert_eq!(rt.state.queue_selection.cursor, None);
-    assert_eq!(rt.state.queue_keys(2), [2]);
+    assert_eq!(rt.state.queue_selection.selected.cursor, None);
+    assert_eq!(rt.state.queue_keys(2).keys, [2]);
     key(&mut rt, Key::Down, true, false);
     assert_eq!(rt.state.m.selected.rows, [4, 5].into());
     secondary(&mut rt, "q-3");
     assert!(rt.state.m.selected.rows.is_empty());
-    assert_eq!(rt.state.queue_selection.cursor, Some(3));
+    assert_eq!(rt.state.queue_selection.selected.cursor, Some(3));
     rt.click("remove-tracks");
     draw(&mut rt);
     key(&mut rt, Key::Down, false, false);
     assert!(rt.state.m.selected.cursor.is_none());
-    assert!(rt.state.queue_selection.cursor.is_some());
+    assert!(rt.state.queue_selection.selected.cursor.is_some());
     key(&mut rt, Key::Escape, false, false);
     key(&mut rt, Key::Down, false, false);
     assert_eq!(rt.state.m.selected.cursor, Some(0));
@@ -828,7 +839,7 @@ fn queue_removal_and_playback_changes_keep_shortcuts_in_the_queue() {
     assert!(rt.state.m.selected.rows.is_empty());
     assert!(rt.state.queue_selection.focused);
     key(&mut rt, Key::Down, false, false);
-    assert_eq!(rt.state.queue_selection.cursor, Some(1));
+    assert_eq!(rt.state.queue_selection.selected.cursor, Some(1));
 
     // The cursor may disappear at a track boundary without a user action.
     rt.update(|s, _| {
@@ -842,7 +853,7 @@ fn queue_removal_and_playback_changes_keep_shortcuts_in_the_queue() {
     assert!(rt.state.m.dialog.is_none());
     key(&mut rt, Key::Delete, false, false);
     key(&mut rt, Key::Home, false, false);
-    assert_eq!(rt.state.queue_selection.cursor, Some(2));
+    assert_eq!(rt.state.queue_selection.selected.cursor, Some(2));
     assert!(rt.state.m.selected.cursor.is_none());
     rt.click("close-queue");
     draw(&mut rt);

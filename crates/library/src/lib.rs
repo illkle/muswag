@@ -15,8 +15,8 @@ mod sync;
 pub use api::{Change, Client, Credentials, Playlist, ServerFeatures, Snapshot};
 pub use catalog::{AlbumOrder, Discography, Hit, Kind, PlaylistLayout, Record};
 pub use profile::SessionLock;
-pub use queue::{Occurrence, Queue, QueueGap, SourceRef, SourceWindow};
-pub use search::{SearchLimit, search_limit};
+pub use queue::{Occurrence, Queue, QueueGap, QueueRemoval, SourceRef, SourceWindow};
+pub use search::{SearchLimit, SearchResults, search_limit};
 pub use songs::{FromSong, SongField, SongOrder, SongPage};
 pub use sync::CatalogProgress;
 

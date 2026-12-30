@@ -419,12 +419,12 @@ fn queue_keyboard_selection_tracks_duplicate_occurrences() {
     assert_eq!(top - y, left - x);
     assert_eq!(x + w - right - button, left - x);
     key(&mut rt, Key::Down, true, false);
-    assert_eq!(rt.state.queue_keys(5), [5, 7]);
+    assert_eq!(rt.state.queue_keys(5).keys, [5, 7]);
     key(&mut rt, Key::Command('a'), false, true);
-    assert_eq!(rt.state.queue_keys(5), [5, 7, 9]);
+    assert_eq!(rt.state.queue_keys(5).keys, [5, 7, 9]);
     rt.click("row-0");
     draw(&mut rt);
-    assert_eq!(rt.state.queue_keys(5), [5]);
+    assert_eq!(rt.state.queue_keys(5).keys, [5]);
 }
 #[test]
 fn playlist_layout_stays_put_as_tracks_and_covers_arrive() {
@@ -569,7 +569,10 @@ fn caption_buttons_leave_library_queue_and_settings_controls_reachable() {
             let [fx, _, fw, _] = rt.presented("library-filter").unwrap().0;
             let [ax, _, aw, _] = rt.presented(action).unwrap().0;
             let [left, _, _, h] = rt.presented("rune-caption-minimize").unwrap().0;
-            assert!(fx + fw < x && x + w < ax && ax + aw < left);
+            assert!(
+                fx + fw < x && x + w < ax && ax + aw < left,
+                "{page} zoom {steps}: filter {fx}+{fw}, search {x}+{w}, action {ax}+{aw}, caption {left}"
+            );
             assert!((h - rt.presented("top-bar").unwrap().0[3]).abs() <= 1.);
         }
         rt.click("toggle");
@@ -651,8 +654,18 @@ fn keyboard_cursor_menu_and_selection_are_independent() {
     assert_eq!(rt.state.m.selected.rows, [0, 2].into());
     key(&mut rt, Key::Function(10), true, false);
     assert!(matches!(rt.state.m.dialog, Some(Dialog::TrackMenu(..))));
+    assert_eq!(rt.presented_focus_key(), Some("play-next"));
+    key(&mut rt, Key::Down, false, false);
+    assert_eq!(rt.presented_focus_key(), Some("add-queue"));
+    key(&mut rt, Key::Down, false, false);
+    assert_eq!(rt.presented_focus_key(), Some("add-to-playlist"));
+    key(&mut rt, Key::Right, false, false);
+    assert_eq!(rt.presented_focus_key(), Some("playlist-filter"));
+    key(&mut rt, Key::Escape, false, false);
+    assert_eq!(rt.presented_focus_key(), Some("add-to-playlist"));
     key(&mut rt, Key::Escape, false, false);
     assert!(rt.state.m.dialog.is_none());
+    assert_eq!(rt.state.m.selected.rows, [0, 2].into());
 }
 
 #[test]
@@ -726,7 +739,7 @@ fn queue_headers_and_keyboard_follow_the_manual_section() {
     );
     rt.click("q-11");
     key(&mut rt, Key::Down, true, false);
-    assert_eq!(rt.state.queue_keys(11), [11, 12]);
+    assert_eq!(rt.state.queue_keys(11).keys, [11, 12]);
     rt.update(|s, _| s.m.shuffle = true);
     draw(&mut rt);
     let shuffle = rt.presented("queue-shuffle").unwrap().0;
@@ -911,7 +924,7 @@ fn queue_up_glides_past_the_header() {
     draw(&mut rt);
     rt.click("q-10");
     key(&mut rt, Key::Up, false, false);
-    assert_eq!(rt.state.queue_selection.cursor, Some(9));
+    assert_eq!(rt.state.queue_selection.selected.cursor, Some(9));
     let moving = rt.state.queue_offset.get().offset[1];
     assert!(moving < 9. * ROW);
     draw(&mut rt);
@@ -1228,7 +1241,7 @@ fn settings_follow_the_scroll_position_in_both_directions() {
 }
 
 #[test]
-fn settings_autosave_valid_fields_and_flush_on_exit() {
+fn settings_commit_numbers_only_on_enter_or_blur() {
     let mut rt = scene();
     key(&mut rt, Key::Command(','), false, true);
     rt.click("light");
@@ -1237,11 +1250,21 @@ fn settings_autosave_valid_fields_and_flush_on_exit() {
     draw(&mut rt);
     rt.click("field-5");
     key(&mut rt, Key::Command('a'), false, true);
+    key(&mut rt, Key::Text("2".into()), false, false);
+    rt.frame(5.);
+    assert_eq!(rt.state.m.prefs.audio_cache_mb, 1000);
+    key(&mut rt, Key::Text("000".into()), false, false);
+    rt.frame(5.);
+    assert_eq!(rt.state.m.prefs.audio_cache_mb, 1000);
+    key(&mut rt, Key::Enter, false, false);
+    assert_eq!(rt.state.m.prefs.audio_cache_mb, 2000);
+    rt.click("field-5");
+    key(&mut rt, Key::Command('a'), false, true);
     key(&mut rt, Key::Text("-".into()), false, false);
     assert_eq!(rt.presented_focus_key(), Some("field-5"));
     key(&mut rt, Key::Text("1".into()), false, false);
     rt.frame(0.6);
-    assert_eq!(rt.state.m.prefs.audio_cache_mb, 1000);
+    assert_eq!(rt.state.m.prefs.audio_cache_mb, 2000);
     assert!(rt.presented("error-5").is_some());
     rt.click("server-sync");
     draw(&mut rt);
@@ -1254,6 +1277,8 @@ fn settings_autosave_valid_fields_and_flush_on_exit() {
     key(&mut rt, Key::Text("15".into()), false, false);
     assert_eq!(rt.state.m.prefs.album_minutes, 0);
     rt.frame(0.6);
+    assert_eq!(rt.state.m.prefs.album_minutes, 0);
+    key(&mut rt, Key::Enter, false, false);
     assert_eq!(rt.state.m.prefs.album_minutes, 15);
     assert!(rt.presented("submit").is_none());
     assert!(rt.presented("size-3").is_none());
@@ -1359,9 +1384,10 @@ fn settings_menus_handle_presets_keyboard_and_custom_values() {
     assert_eq!(rt.state.m.prefs.interval, 0);
     key(&mut rt, Key::Text("3".into()), false, false);
     rt.frame(0.6);
-    assert_eq!(rt.state.m.prefs.interval, 33);
+    assert_eq!(rt.state.m.prefs.interval, 0);
     rt.click("playback-settings");
     draw(&mut rt);
+    assert_eq!(rt.state.m.prefs.interval, 33);
     rt.click("engine-actions");
     draw(&mut rt);
     assert!(rt.presented("choose").is_some());
@@ -1426,7 +1452,6 @@ fn search_keeps_focus_and_results_until_the_matching_reply() {
         rt.update(|s, tx| s.events(vec![Event::Results("a".into(), vec![])], tx));
         draw(&mut rt);
         assert!(rt.presented("hit-0").is_some());
-        key(&mut rt, Key::Enter, false, false);
         rt.click("hit-0");
         draw(&mut rt);
         assert_eq!(rt.state.m.view, View::Albums { favorites: false });
@@ -1445,6 +1470,27 @@ fn search_keeps_focus_and_results_until_the_matching_reply() {
         draw(&mut rt);
         assert!(rt.presented("results").is_none());
     }
+}
+
+#[test]
+fn enter_searches_the_current_text_even_before_the_reply() {
+    let mut rt = scene();
+    rt.click("search");
+    key(&mut rt, Key::Text("a".into()), false, false);
+    rt.update(|s, tx| s.events(vec![Event::Results("a".into(), vec![])], tx));
+    draw(&mut rt);
+    key(&mut rt, Key::Text("z".into()), false, false);
+    key(&mut rt, Key::Enter, false, false);
+    draw(&mut rt);
+    assert_eq!(
+        rt.state.m.view,
+        View::Search {
+            query: "az".into(),
+            kind: None
+        }
+    );
+    assert!(rt.presented("results").is_none());
+    assert!(rt.presented("filter-songs").is_some());
 }
 
 #[test]

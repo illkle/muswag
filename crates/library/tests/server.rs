@@ -140,10 +140,21 @@ fn server() -> Result<()> {
     p.songs.push(song.clone());
     let appended = roundtrip(&mut db, &client, Some(saved), Some(p.clone()), true)?.unwrap();
     assert_eq!(appended, p);
+    let removed = playlists::RemovedTracks::new(&appended, &[0]);
     p.songs.remove(0);
-    let trimmed = roundtrip(&mut db, &client, Some(appended), Some(p.clone()), false)?.unwrap();
+    let trimmed = roundtrip(
+        &mut db,
+        &client,
+        Some(appended.clone()),
+        Some(p.clone()),
+        false,
+    )?
+    .unwrap();
     assert_eq!(trimmed, p);
-    assert!(roundtrip(&mut db, &client, Some(trimmed), None, true)?.is_none());
+    db.restore_tracks(&trimmed, removed)?;
+    let restored = flush_playlist(&mut db, &client, true)?.unwrap();
+    assert_eq!(restored, appended);
+    assert!(roundtrip(&mut db, &client, Some(restored), None, true)?.is_none());
     assert!(!client.playlists()?.iter().any(|x| x.id == p.id));
     Ok(())
 }
@@ -165,6 +176,10 @@ fn roundtrip(
         },
         None,
     )?;
+    flush_playlist(db, client, lose_reply)
+}
+
+fn flush_playlist(db: &mut Library, client: &Client, lose_reply: bool) -> Result<Option<Playlist>> {
     for pass in 0..3 {
         let pending = db.pending()?;
         assert_eq!(pending.len(), 1);

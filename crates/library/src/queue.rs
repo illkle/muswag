@@ -21,6 +21,7 @@ pub struct Occurrence {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum QueueGap {
     Enqueue,
+    Next,
     Before(u64),
     After(u64),
 }
@@ -123,7 +124,51 @@ pub struct SourceWindow {
     pub first: Option<(String, usize)>,
 }
 
+/// One reversible edit. The unmaterialized suffix only needs its continuation,
+/// even if the source contains hundreds of thousands of tracks.
+pub struct QueueRemoval {
+    removed: Vec<(usize, Occurrence)>,
+    current: Option<u64>,
+    remaining: Vec<u64>,
+    shuffled: bool,
+    custom_order: bool,
+    continuation: Option<SourceWindow>,
+    count: usize,
+}
+
+impl QueueRemoval {
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    /// The first checkpoint after a catalog publication moves the exact
+    /// source into SQLite. Release the temporary IDs and follow that snapshot.
+    pub fn checkpoint(&mut self, staged: &std::sync::Arc<[String]>, snapshot: i64) {
+        if let Some(window) = &mut self.continuation
+            && window
+                .staged
+                .as_ref()
+                .is_some_and(|ids| std::sync::Arc::ptr_eq(ids, staged))
+        {
+            window.staged = None;
+            window.snapshot = snapshot;
+        }
+    }
+}
+
 impl SourceWindow {
+    pub fn last_entry(&self, db: &crate::Library) -> anyhow::Result<Option<(usize, String)>> {
+        use rusqlite::OptionalExtension;
+        if let Some(ids) = &self.staged {
+            return Ok(ids.last().map(|id| (ids.len(), id.clone())));
+        }
+        Ok(db.db.query_row(
+            "SELECT position+1,id FROM queue_source WHERE snapshot=? ORDER BY position DESC LIMIT 1",
+            [self.snapshot],
+            |r| Ok((r.get::<_, u32>(0)? as usize, r.get(1)?)),
+        ).optional()?)
+    }
+
     pub fn read(
         &self,
         db: &crate::Library,
@@ -520,6 +565,7 @@ impl Queue {
         let upcoming = self.upcoming();
         let manual = self.manual_len();
         match gap {
+            QueueGap::Next => Some((self.cursor, true)),
             QueueGap::Enqueue => Some((self.cursor + manual, true)),
             QueueGap::Before(k) | QueueGap::After(k) => {
                 let i = upcoming.iter().position(|o| o.key == k)?;
@@ -567,16 +613,93 @@ impl Queue {
         self.dirty = true;
     }
     pub fn remove_queued(&mut self, keys: &[u64]) {
-        self.edit(keys, None)
+        self.edit(keys, None);
+    }
+
+    pub fn take_queued(
+        &mut self,
+        keys: &[u64],
+        source_end: Option<(usize, String)>,
+    ) -> Option<QueueRemoval> {
+        let custom_order = self.custom_order;
+        let mut count = 0;
+        let mut continuation = None;
+        if let Some((end, last)) = source_end
+            && let Some(w) = &mut self.window
+            && w.has_more
+            && end > w.end
+        {
+            continuation = Some(w.clone());
+            count = end - w.end;
+            w.end = end;
+            w.last = Some(last);
+            w.next = None;
+            w.has_more = false;
+            self.custom_order = true;
+            self.rewrite_items();
+        }
+        let removed = self.edit(keys, None);
+        count += removed.len();
+        (count > 0).then(|| QueueRemoval {
+            removed,
+            remaining: self.upcoming().iter().map(|o| o.key).collect(),
+            current: self.current.as_ref().map(|o| o.key),
+            shuffled: self.shuffled,
+            custom_order,
+            continuation,
+            count,
+        })
+    }
+
+    pub fn restore_removed(&mut self, undo: QueueRemoval) -> anyhow::Result<()> {
+        // A low-water refresh may have extended the queue after the removal.
+        // Never overwrite another source, reorder or playback transition.
+        let mut upcoming = self.upcoming().iter();
+        anyhow::ensure!(
+            self.current.as_ref().map(|o| o.key) == undo.current
+                && self.shuffled == undo.shuffled
+                && upcoming
+                    .by_ref()
+                    .take(undo.remaining.len())
+                    .map(|o| o.key)
+                    .eq(undo.remaining)
+                && upcoming.all(|o| !o.added)
+                && undo.continuation.as_ref().is_none_or(|old| {
+                    self.window.as_ref().is_some_and(|w| {
+                        w.snapshot == old.snapshot && w.seed == old.seed && !w.has_more
+                    })
+                }),
+            "The queue changed. Cannot undo this removal."
+        );
+        if let Some(old) = undo.continuation
+            && let Some(w) = &mut self.window
+        {
+            // A playlist may have gained its permanent server ID meanwhile.
+            w.end = old.end;
+            w.last = old.last;
+            w.next = old.next;
+            w.has_more = old.has_more;
+        }
+        self.custom_order = undo.custom_order;
+        let mut rest = self.items.split_off(self.cursor).into_iter();
+        for (index, item) in undo.removed {
+            self.items
+                .extend(rest.by_ref().take(index - (self.items.len() - self.cursor)));
+            self.items.push(item);
+        }
+        self.items.extend(rest);
+        self.rewrite_items();
+        Ok(())
     }
     pub fn move_queued(&mut self, keys: &[u64], gap: QueueGap) {
         if let Some(at) = self.gap(gap) {
-            self.edit(keys, Some(at))
+            self.edit(keys, Some(at));
         }
     }
-    fn edit(&mut self, keys: &[u64], at: Option<(usize, bool)>) {
+    fn edit(&mut self, keys: &[u64], at: Option<(usize, bool)>) -> Vec<(usize, Occurrence)> {
         let selected = keys.iter().copied().collect::<HashSet<_>>();
         let mut moved = Vec::new();
+        let mut removed = Vec::new();
         let mut dest = at.map_or(0, |(index, _)| index);
         let mut i = 0;
         self.items.retain(|o| {
@@ -594,15 +717,21 @@ impl Queue {
                 song.added |= manual;
                 song.inline = song.added && !manual;
                 moved.push(song);
+            } else {
+                removed.push((index - self.cursor, o.clone()));
             }
             false
         });
         if !moved.is_empty() {
             self.items.splice(dest..dest, moved);
         }
+        removed
     }
     pub fn custom_order(&self) -> bool {
         self.custom_order
+    }
+    pub fn has_frozen_draws(&self) -> bool {
+        !self.shuffle_prefix.is_empty()
     }
     pub fn anchor(&self) -> Option<&Occurrence> {
         self.items[..self.cursor].iter().rev().find(|o| !o.added)
@@ -884,6 +1013,46 @@ mod tests {
 
     fn keys(q: &Queue) -> Vec<u64> {
         q.upcoming().iter().map(|o| o.key).collect()
+    }
+
+    #[test]
+    fn play_next_precedes_manual_songs_and_undo_preserves_occurrences() -> anyhow::Result<()> {
+        let mut q = Queue::default();
+        q.start(["now", "a", "b", "a"].map(String::from).to_vec(), Some(0));
+        q.insert(vec!["later".into()], Enqueue);
+        q.insert(vec!["a".into(), "next".into()], Next);
+        let order = keys(&q);
+        assert_eq!(
+            q.selected_ids(&order),
+            ["a", "next", "later", "a", "b", "a"]
+        );
+        let undo = q
+            .take_queued(&[order[5], order[0], order[3]], None)
+            .unwrap();
+        assert_eq!(undo.count(), 3);
+        assert_eq!(q.selected_ids(&keys(&q)), ["next", "later", "b"]);
+        q.restore_removed(undo)?;
+        assert_eq!(keys(&q), order);
+        assert_eq!(q.manual_len(), 3);
+        let stale = q.take_queued(&[order[5], order[0]], None).unwrap();
+        assert!(q.advance());
+        assert!(q.restore_removed(stale).is_err());
+        assert_eq!(q.current.unwrap().id, "next");
+        Ok(())
+    }
+
+    #[test]
+    fn undo_cannot_replace_a_new_manual_queue_or_shuffle_mode() {
+        let mut q = Queue::default();
+        q.insert(vec!["old".into()], Enqueue);
+        let old = q.take_queued(&keys(&q), None).unwrap();
+        q.insert(vec!["new".into()], Next);
+        assert!(q.restore_removed(old).is_err());
+        assert_eq!(q.selected_ids(&keys(&q)), ["new"]);
+        let old = q.take_queued(&keys(&q), None).unwrap();
+        q.shuffle(true);
+        assert!(q.restore_removed(old).is_err());
+        assert!(q.upcoming().is_empty());
     }
 
     #[test]
