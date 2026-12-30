@@ -31,7 +31,21 @@ if ($icons -eq 0 -or $icons -eq [uint32]::MaxValue) {
 if ((Get-ItemProperty $uninstall).DisplayVersion -ne $version) {
     throw 'Wrong uninstall entry'
 }
-$process = Start-Process -FilePath "$dir\Uninstall muswag.exe" -ArgumentList '/S' -Wait -PassThru
-if ($process.ExitCode -ne 0 -or (Test-Path $exe) -or (Test-Path $app) -or (Test-Path $uninstall)) {
+$remover = Join-Path $dir 'Uninstall muswag.exe'
+$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'muswag.lnk'
+# Simulate a running player without opening a window or touching a real profile.
+$busy = [System.IO.File]::Open($exe, 'Open', 'Read', 'Read')
+try {
+    $process = Start-Process -FilePath $remover -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
+    if ($process.ExitCode -eq 0) { throw 'Silent uninstall reported success for a busy player' }
+    foreach ($item in @($app, $uninstall, $exe, $remover, $shortcut, "$dir\muswag.ico")) {
+        if (-not (Test-Path -LiteralPath $item)) { throw "Busy uninstall removed $item" }
+    }
+} finally {
+    $busy.Dispose()
+}
+$process = Start-Process -FilePath $remover -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
+if ($process.ExitCode -ne 0 -or (Test-Path $exe) -or (Test-Path $app) -or (Test-Path $uninstall) -or
+    (Test-Path $remover) -or (Test-Path $shortcut) -or (Test-Path "$dir\muswag-cleanup.exe")) {
     throw 'Silent uninstall failed'
 }

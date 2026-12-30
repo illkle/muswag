@@ -69,6 +69,70 @@ fn playback(dir: &std::path::Path, url: &str) -> Result<(State, Receiver<Request
 
 #[test]
 #[ignore = "requires mpv"]
+fn consecutive_remote_skips_replace_the_prefetch_and_resume_playback() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut s, rx, server) = fixture(dir.path())?;
+    let server = Arc::new(server);
+    let responder = thread::spawn({
+        let server = server.clone();
+        move || {
+            while let Ok(Some(req)) = server.recv_timeout(Duration::from_secs(12)) {
+                // Rapid navigation can cancel a speculative request mid-response.
+                let _ = req
+                    .respond(Response::from_data(silence(10)).with_chunked_threshold(usize::MAX));
+            }
+        }
+    });
+    s.play_group(
+        ["a", "b", "c", "d", "e"].map(str::to_owned).to_vec(),
+        "fixture".into(),
+        false,
+    )?;
+    let playing = |s: &State| s.playing && !s.buffering && s.position > 0.1;
+    until(&mut s, &rx, playing)?;
+    let session = s.session;
+    for expected in ["c", "e"] {
+        let load = s.player.as_ref().unwrap().generation();
+        // Both keys were read before the worker got around to the first one.
+        let mut press = |key| s.handle(Request::Playback(session, load, Update::Remote(key)));
+        press(Remote::Next)?;
+        press(Remote::SetPlaying(false))?;
+        press(Remote::Next)?;
+        assert!(!s.playing);
+        s.handle(Request::Playback(session, load, Update::Ended))?;
+        s.handle(Request::Playback(
+            session - 1,
+            load,
+            Update::Remote(Remote::Previous),
+        ))?;
+        s.handle(Request::Playback(
+            session,
+            load,
+            Update::Remote(Remote::SetPlaying(true)),
+        ))?;
+        until(&mut s, &rx, playing)?;
+        assert_eq!(s.queue.current.as_ref().unwrap().id, expected);
+        assert_eq!(s.session, session);
+    }
+    s.control(Control::SetPlaying(false))?;
+    let load = s.player.as_ref().unwrap().generation();
+    s.handle(Request::Playback(
+        session,
+        load,
+        Update::Remote(Remote::Previous),
+    ))?;
+    until(&mut s, &rx, |s| !s.buffering)?;
+    assert!(!s.playing);
+    assert_eq!(s.queue.current.as_ref().unwrap().id, "d");
+    s.control(Control::SetPlaying(true))?;
+    until(&mut s, &rx, playing)?;
+    server.unblock();
+    responder.join().unwrap();
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires mpv"]
 fn premature_eof_retries_the_current_recording_from_its_position() -> Result<()> {
     retry_after_interruption(true)?;
     retry_after_interruption(false)

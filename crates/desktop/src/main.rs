@@ -22,6 +22,8 @@ mod top_bar;
 mod updates;
 mod widgets;
 mod window;
+#[cfg(windows)]
+mod windows;
 
 use credits::{Credits, row_credits};
 use drag::{DropTarget, Source};
@@ -163,7 +165,12 @@ fn desktop_app() -> App<Music> {
     // Overlay the Windows caption buttons on our own header. This also
     // prevents Rune from attaching a separate Win32 menu bar.
     #[cfg(windows)]
-    let app = app.titlebar(rune::Titlebar::new(TOP));
+    let app = {
+        let handle = app.handle();
+        app.titlebar(rune::Titlebar::new(TOP))
+            .media_keys()
+            .on_ready(move |window| windows::listen(window, handle.clone()))
+    };
     commands::menus(app)
         .chrome(rune::Chrome {
             // Align the native buttons with the sidebar icons and history arrows.
@@ -173,6 +180,15 @@ fn desktop_app() -> App<Music> {
         })
         .recover_panics(true)
         .capture_panic_location(true)
+        .on_quit(|s, tx| {
+            s.flush_setting();
+            s.install_on_quit(tx);
+        })
+        // Rune's fast exit skips destructors. Allow the worker to release the
+        // profile after saving, but don't leave a hung player blocking exit.
+        .on_quit_cleanup(std::time::Duration::from_secs(5), |s, cleanup, _| {
+            s.m.shutdown(move || cleanup.finish());
+        })
 }
 fn main() {
     // Exit before initializing Rune, playback, updates or the session lock.
@@ -195,9 +211,5 @@ fn main() {
         .init(move || Music::new(handle))
         .on_visibility(Music::visibility)
         .on_key_capture(Music::key)
-        .on_quit(|s, tx| {
-            s.flush_setting();
-            s.install_on_quit(tx);
-        })
         .run();
 }

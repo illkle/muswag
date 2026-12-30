@@ -261,6 +261,7 @@ impl Music {
         }
         let app = row()
             .key("root")
+            .on_button(Self::history_button)
             .fill(rgb(BG))
             .child(self.sidebar(l.nav, cx.is_reduced_motion()))
             .child(library);

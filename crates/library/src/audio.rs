@@ -20,6 +20,7 @@ use std::{
     thread,
     time::Duration,
 };
+pub use store::PendingRemoval;
 use store::Store;
 use tiny_http::{Method, Response, Server};
 
@@ -320,6 +321,12 @@ impl AudioCache {
         self.manager
             .store()
             .map_or(Ok(()), |mut store| store.clear())
+    }
+
+    /// Called only when the on-disk store could not be opened and no
+    /// downloads can be writing to the profile.
+    pub fn clear_unavailable(root: &Path) -> Result<()> {
+        Store::clear_unavailable(root)
     }
 
     fn revoke(&self) {

@@ -1,19 +1,91 @@
 //! Account changes, restored playback state and preferences.
 use super::*;
 
+#[derive(Default)]
+pub(super) struct CacheMaintenance {
+    pub unopened: Option<PathBuf>,
+    retry_queued: bool,
+    delay: u64,
+}
+
 impl State {
     pub(super) fn client(&self) -> Result<Client> {
         self.client.clone().context("Please sign in")
     }
-    fn resize_cache(&self, mb: u32) {
-        let Some(cache) = &self.audio else { return };
-        let result = if self.client.is_some() {
+    fn apply_cache_limit(&mut self, mb: u32) -> Result<()> {
+        if let Some(root) = &self.cache.unopened {
+            // A streaming-only listener may still be serving the current song.
+            if self.source.is_none()
+                && let Ok(cache) = audio::AudioCache::open(root)
+            {
+                self.audio = Some(cache);
+                self.cache.unopened = None;
+            } else if self.client.is_none() {
+                if let Some(streaming) = &self.audio {
+                    streaming.clear()?;
+                }
+                return audio::AudioCache::clear_unavailable(root);
+            } else {
+                bail!("Audio cache unavailable");
+            }
+        }
+        let Some(cache) = &self.audio else {
+            return Ok(());
+        };
+        if self.client.is_some() {
             cache.resize(u64::from(mb) * 1_000_000)
         } else {
             cache.clear()
+        }
+    }
+
+    fn resize_cache(&mut self, mb: u32) {
+        let Err(error) = self.apply_cache_limit(mb) else {
+            if self.cache.delay > 0 {
+                self.emit(Event::AudioCacheWarning(None));
+                self.cache.delay = 0;
+            }
+            return;
         };
-        if result.is_err() {
-            self.emit(Event::Error("Could not resize the audio cache".into()));
+        let message = if let Some(audio::PendingRemoval(count)) = error.downcast_ref() {
+            let prefix = if self.client.is_none() {
+                "Signed out. "
+            } else {
+                ""
+            };
+            let files = if *count == 1 { "file" } else { "files" };
+            format!("{prefix}Could not remove {count} audio {files}. Retrying…")
+        } else if self.client.is_none() {
+            "Signed out. Could not clear the audio cache. Retrying…".into()
+        } else if self.cache.unopened.is_some() {
+            "Audio cache unavailable. Playing without disk storage.".into()
+        } else {
+            "Could not resize the audio cache. Retrying…".into()
+        };
+        self.emit(Event::AudioCacheWarning(Some(message)));
+        self.cache.delay = self.cache.delay.max(1);
+        if !self.cache.retry_queued {
+            let delay = Duration::from_secs(self.cache.delay);
+            let tx = self.tx.downgrade();
+            self.cache.retry_queued = background("audio-cache-retry", move || {
+                thread::sleep(delay);
+                if let Some(tx) = tx.upgrade() {
+                    let _ = tx.try_send(Request::RetryAudioCache { timer: true });
+                }
+            })
+            .is_ok();
+        }
+    }
+
+    pub(super) fn retry_cache(&mut self, timer: bool) {
+        if timer {
+            self.cache.retry_queued = false;
+            self.cache.delay = (self.cache.delay * 2).min(60);
+        }
+        // A sign-in or another edit can happen before the timer fires.
+        // Re-evaluate the current policy and the live cache index.
+        if self.cache.delay > 0 {
+            self.resize_cache(self.prefs.audio_cache_mb);
         }
     }
     pub(super) fn restore(&mut self) -> Result<()> {
@@ -50,6 +122,10 @@ impl State {
         self.writes = Default::default();
         self.removals.clear();
         self.player = None;
+        #[cfg(windows)]
+        {
+            self.media = None;
+        }
         self.source = None;
         self.preloads.clear();
         self.prefetched = None;

@@ -200,6 +200,7 @@ pub struct Model<I> {
     pending_seek: Option<(usize, f64)>,
     pub duration: f64,
     pub error: String,
+    pub audio_cache_warning: Option<String>,
     pub online: bool,
     pub loading: bool,
     album_art: HashMap<String, String>,
@@ -218,6 +219,18 @@ impl<I> Model<I> {
     pub fn new() -> (Self, async_channel::Receiver<Event>) {
         Self::connect(None)
     }
+    /// Drain earlier edits and the final playback checkpoint off the UI thread.
+    pub fn shutdown(&mut self, finished: impl FnOnce() + Send + 'static) {
+        let Some(worker) = self.worker.stop() else {
+            finished();
+            return;
+        };
+        let _ = worker::background("library-shutdown", move || {
+            let _ = worker.join();
+            finished();
+        });
+    }
+
     /// Run the normal worker against a disposable profile without global environment changes.
     #[cfg(feature = "snap")]
     pub fn scene_profile(root: &std::path::Path) -> (Self, async_channel::Receiver<Event>) {
@@ -338,6 +351,7 @@ impl<I> Model<I> {
             pending_seek: None,
             duration: 0.,
             error: String::new(),
+            audio_cache_warning: None,
             online: false,
             loading: true,
             art: HashMap::new(),

@@ -8,8 +8,10 @@ pub(super) fn hint(a: &A) -> Option<&'static str> {
                 "Undo removal · Ctrl+Z"
             }
         }
-        A::Back => "Go back",
-        A::Forward => "Go forward",
+        A::Back if cfg!(target_os = "macos") => "Go back · ⌥←",
+        A::Forward if cfg!(target_os = "macos") => "Go forward · ⌥→",
+        A::Back => "Go back · Alt+←",
+        A::Forward => "Go forward · Alt+→",
         A::Create => {
             if cfg!(target_os = "macos") {
                 "New playlist · ⌘N"

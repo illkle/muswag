@@ -82,6 +82,8 @@ impl Library {
     }
 
     fn open_reader(path: &Path) -> Result<Self> {
+        #[cfg(windows)]
+        let path = path.canonicalize()?;
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         Ok(Self {
             db,

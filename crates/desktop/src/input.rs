@@ -230,6 +230,19 @@ impl Music {
             && (m.total > 0 || (m.view == View::Home && m.home.iter().any(|a| !a.is_empty())))
     }
 
+    pub(super) fn history_button(&mut self, button: rune::PointerButton, tx: &mut Tx) -> bool {
+        if self.m.dialog.is_some() || self.m.settings.is_some() || self.credit_menu.is_some() {
+            return false;
+        }
+        let action = match button {
+            rune::PointerButton::Back if self.m.previous_view().is_some() => A::Back,
+            rune::PointerButton::Forward if self.m.next_view().is_some() => A::Forward,
+            _ => return false,
+        };
+        self.act(action, tx);
+        true
+    }
+
     pub(super) fn key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
         // Only animate steps within a track list. Animating a replaced
         // virtual list can leave Rune with stale layout nodes.
@@ -238,6 +251,19 @@ impl Music {
         if matches!(e.key, Key::Command('q')) {
             tx.quit();
             return true;
+        }
+        // Option+arrow edits words on macOS. Leave it to the text editor.
+        let history = e.mods.alt
+            && !cmd
+            && !e.mods.shift
+            && !(cfg!(target_os = "macos") && self.m.search.focused);
+        match e.key {
+            Key::Media(key) => return self.m.media_key(key),
+            Key::BrowserBack => return self.history_button(rune::PointerButton::Back, tx),
+            Key::BrowserForward => return self.history_button(rune::PointerButton::Forward, tx),
+            Key::Left if history => return self.history_button(rune::PointerButton::Back, tx),
+            Key::Right if history => return self.history_button(rune::PointerButton::Forward, tx),
+            _ => (),
         }
         if let Some(source) = self.credit_menu {
             if e.key == Key::Escape {

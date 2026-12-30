@@ -156,6 +156,9 @@ impl<I> Model<I> {
                     _ => return,
                 };
                 if *target == n {
+                    if field == AUDIO_LIMIT && self.audio_cache_warning.is_some() {
+                        self.send(Request::RetryAudioCache { timer: false });
+                    }
                     return;
                 }
                 *target = n;

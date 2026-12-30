@@ -3,6 +3,24 @@ use super::*;
 use muswag_library::player::Update;
 
 impl<I> Model<I> {
+    /// Hardware controls must not blur a search or dismiss an open editor.
+    pub fn media_key(&self, key: rune::MediaKey) -> bool {
+        use rune::MediaKey;
+        if !self.online || self.url.is_empty() {
+            return false;
+        }
+        let control = match key {
+            MediaKey::PlayPause => Control::Toggle,
+            MediaKey::Play => Control::SetPlaying(true),
+            MediaKey::Pause | MediaKey::Stop => Control::SetPlaying(false),
+            MediaKey::Next => Control::Next,
+            MediaKey::Previous => Control::Previous,
+            _ => return false,
+        };
+        self.control(control);
+        true
+    }
+
     /// During the initial open the HTTP reader can report progress first.
     /// For a later stall mpv measures its own buffer up to resumption.
     pub fn buffer_progress(&self) -> Option<f32> {

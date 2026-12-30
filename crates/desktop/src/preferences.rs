@@ -338,7 +338,11 @@ impl Music {
     fn playback_settings(&self, body: El) -> El {
         let audio = setting(
             "Audio cache",
-            "Set the limit to 0 to clear and disable caching.",
+            self.m
+                .audio_cache_warning
+                .as_deref()
+                .filter(|message| *message != self.m.error)
+                .unwrap_or("Set the limit to 0 to clear and disable caching."),
             line()
                 .gap(9.)
                 .child(self.form_input(AUDIO_LIMIT, "0", false).w(116.))

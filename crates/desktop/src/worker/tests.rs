@@ -9,6 +9,26 @@ pub(super) fn state(dir: &std::path::Path) -> Result<(State, Receiver<Event>)> {
 }
 
 #[test]
+fn signed_out_profile_clears_audio_even_if_the_index_cannot_open() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (mut s, _events) = state(root)?;
+    let audio = root.join("audio");
+    std::fs::create_dir(&audio)?;
+    std::fs::create_dir(root.join("audio.sqlite"))?;
+    let media = audio.join(format!("{}.media", "a".repeat(32)));
+    std::fs::write(&media, "fixture")?;
+    s.cache.unopened = Some(root.to_owned());
+    s.restore()?;
+    assert!(!media.exists());
+    assert!(s.audio.is_none());
+    std::fs::remove_dir(root.join("audio.sqlite"))?;
+    s.restore()?;
+    assert!(s.audio.is_some());
+    Ok(())
+}
+
+#[test]
 fn copying_queue_to_playlists_during_sync_captures_tracks_before_removal() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut s, events) = state(dir.path())?;
@@ -499,6 +519,8 @@ fn manual_mpv_choice_survives_a_stale_preferences_write_and_restart() -> Result<
         path,
         version: "0.42.0".into(),
         source: "Chosen manually",
+        #[cfg(windows)]
+        media_controls: false,
     };
     s.handle(Request::Discovered(0, Some(choice.clone()), Ok(engine)))?;
     assert!(matches!(events.try_recv(),Ok(Event::EnginePath(p)) if p==choice));

@@ -136,6 +136,33 @@ fn conflict(db: &mut Library) -> Result<(Playlist, Playlist)> {
 }
 
 #[test]
+fn quitting_drains_the_focused_setting_before_releasing_the_profile() -> Result<()> {
+    let (profile, db) = Profile::new()?;
+    drop(db);
+    let (mut rt, _events) = profile.launch()?;
+    key(&mut rt, Key::Command(','), false, true);
+    rt.click("playback-settings");
+    draw(&mut rt);
+    rt.click("field-5");
+    key(&mut rt, Key::Command('a'), false, true);
+    key(&mut rt, Key::Text("1234".into()), false, false);
+    assert_eq!(rt.state.m.prefs.audio_cache_mb, 1000);
+    rt.request_quit(rune::QuitReason::User);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while rt.quit_cleanup_status() == rune::QuitCleanupStatus::Waiting {
+        ensure!(Instant::now() < deadline, "library did not finish shutdown");
+        std::thread::sleep(Duration::from_millis(5));
+        rt.frame(0.001);
+    }
+    assert_eq!(rt.quit_cleanup_status(), rune::QuitCleanupStatus::Completed);
+    // Keep the runtime alive. Normal native exit never drops its model.
+    let _session = Library::lock_session(profile.dir.path())?;
+    let db = Library::open(profile.dir.path(), None)?;
+    assert_eq!(db.load::<Preferences>("preferences")?.audio_cache_mb, 1234);
+    Ok(())
+}
+
+#[test]
 fn context_menu_creates_a_playlist_with_the_selected_tracks_in_display_order() -> Result<()> {
     use muswag_library::{Record, Snapshot};
     let (profile, mut db) = Profile::new()?;

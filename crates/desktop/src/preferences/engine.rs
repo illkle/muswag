@@ -43,7 +43,13 @@ impl Music {
         if m.settings.is_none() {
             panel = panel.child(divider()).child(setting(
                 "Custom mpv path",
-                "Choose an installed copy of mpv or mpv.app.",
+                if cfg!(windows) {
+                    "Choose the installed mpv.exe file."
+                } else if cfg!(target_os = "macos") {
+                    "Choose an installed copy of mpv or mpv.app."
+                } else {
+                    "Choose the installed mpv executable."
+                },
                 button("choose", "Choose mpv…", A::PickEngine, false),
             ));
             if !m.prefs.mpv_path.is_empty() {

@@ -15,6 +15,8 @@ pub struct Engine {
     pub path: PathBuf,
     pub version: String,
     pub source: &'static str,
+    #[cfg(windows)]
+    pub media_controls: bool,
 }
 
 impl Engine {
@@ -95,10 +97,21 @@ pub fn check(path: &Path, source: &'static str) -> Result<Engine> {
     };
     let mut cmd = Command::new(&path);
     cmd.arg("--version");
+    let version = version(&output(cmd)?)?;
+    // Probe once during discovery. Older Windows builds reject this option,
+    // and starting playback should never have to wait for a second process.
+    #[cfg(windows)]
+    let media_controls = {
+        let mut probe = Command::new(&path);
+        probe.args(["--no-config", "--media-controls=no", "--version"]);
+        output(probe).is_ok()
+    };
     Ok(Engine {
-        version: version(&output(cmd)?)?,
+        version,
         path,
         source,
+        #[cfg(windows)]
+        media_controls,
     })
 }
 

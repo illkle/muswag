@@ -3,7 +3,7 @@ use super::{Music, Tx};
 use anyhow::{Context, Result, ensure};
 use ring::{digest, signature};
 use semver::Version;
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 use std::path::Path;
 use std::{
     fs,
@@ -179,6 +179,61 @@ pub struct Package {
     target: Option<PathBuf>,
 }
 
+#[cfg(windows)]
+fn update_root() -> PathBuf {
+    std::env::temp_dir().join("muswag-updates")
+}
+
+#[cfg(windows)]
+fn local_directory(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+}
+
+/// The marker singles out the installer handed to NSIS. Another instance
+/// may still be verifying an unmarked package or waiting for exit.
+#[cfg(windows)]
+fn clean_installers(root: &Path) -> std::io::Result<bool> {
+    if !local_directory(root) {
+        return Ok(false);
+    }
+    let mut busy = false;
+    for dir in fs::read_dir(root)?.flatten() {
+        let path = dir.path();
+        if !local_directory(&path) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let marker = entry.path();
+            let Some(name) = marker.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if marker.extension().is_none_or(|ext| ext != "launched")
+                || !name.starts_with("muswag-Setup-")
+                || !entry.file_type().is_ok_and(|kind| kind.is_file())
+            {
+                continue;
+            }
+            // Windows denies deletion while NSIS is running. Leave the marker
+            // in that case, including on a fast --force-run restart.
+            if let Err(e) = fs::remove_file(marker.with_extension("exe"))
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                busy = true;
+                continue;
+            }
+            let _ = fs::remove_file(marker);
+            let _ = fs::remove_dir(&path);
+        }
+    }
+    Ok(busy)
+}
+
 fn verify_digest(bytes: &[u8], hash: &str) -> Result<()> {
     let actual = digest::digest(&digest::SHA256, bytes);
     let actual = actual
@@ -236,7 +291,12 @@ fn stage(name: &str, bytes: &[u8], hash: &str) -> Result<Package> {
         }
     };
     #[cfg(windows)]
-    let dir = tempfile::tempdir()?;
+    let dir = {
+        let root = update_root();
+        fs::create_dir_all(&root)?;
+        ensure!(local_directory(&root), "Invalid update directory");
+        TempDir::new_in(root)?
+    };
     let file = dir.path().join(name);
     fs::write(&file, bytes)?;
     #[cfg(target_os = "macos")]
@@ -300,6 +360,15 @@ impl Package {
             if restart {
                 installer.arg("--force-run");
             }
+            // Prevent a concurrent launch from cleaning up between marking
+            // this package and NSIS acquiring its own executable handle.
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+            let _guard = fs::File::options()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(&self.file)?;
+            fs::File::create_new(self.file.with_extension("launched"))?;
             installer.spawn()?;
             // NSIS must outlive the exiting process.
             let _ = self.dir.keep();
@@ -346,6 +415,13 @@ impl Music {
                         true
                     });
                 };
+                #[cfg(windows)]
+                for _ in 0..10 {
+                    if !clean_installers(&update_root()).unwrap_or(false) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
                 let result = check(installed, &publish);
                 publish(match result {
                     Ok(None) => Status::Current,
@@ -491,6 +567,32 @@ mod tests {
         assert!(installed.join("Contents/MacOS/muswag").is_file());
         assert!(downloaded.join("previous").is_file());
         assert!(authenticated_hash("muswag-0.1.0-arm64-mac.zip", &sums, &sig).is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn setup_cleanup_respects_running_pending_and_unrelated_files() -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir()?;
+        let stage = tempfile::tempdir_in(root.path())?;
+        let setup = stage.path().join("muswag-Setup-0.6.0-nightly.1.exe");
+        let marker = setup.with_extension("launched");
+        let pending = stage.path().join("muswag-Setup-0.6.0-nightly.2.exe");
+        let other = stage.path().join("other.exe");
+        for file in [&setup, &pending, &other] {
+            fs::write(file, "fixture")?;
+        }
+        fs::write(&marker, "")?;
+        fs::write(other.with_extension("launched"), "")?;
+        let running = fs::File::options().read(true).share_mode(3).open(&setup)?;
+        assert!(clean_installers(root.path())?);
+        assert!(setup.exists() && marker.exists());
+        drop(running);
+        assert!(!clean_installers(root.path())?);
+        assert!(!setup.exists() && !marker.exists());
+        assert!(pending.is_file() && other.is_file());
+        assert!(other.with_extension("launched").is_file());
         Ok(())
     }
 

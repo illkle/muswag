@@ -48,6 +48,7 @@ pub(super) struct Store {
     limit: u64,
     clock: i64,
     pending: HashMap<u128, Download>,
+    orphans: usize,
     pub protected: Vec<String>,
 }
 
@@ -56,6 +57,40 @@ fn remove(path: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
     }
+}
+
+/// Files still present after a best-effort cleanup.
+#[derive(Debug)]
+pub struct PendingRemoval(pub usize);
+
+impl std::fmt::Display for PendingRemoval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} audio cache file(s) could not be removed", self.0)
+    }
+}
+
+impl std::error::Error for PendingRemoval {}
+
+fn removed_all(pending: usize) -> Result<()> {
+    ensure!(pending == 0, PendingRemoval(pending));
+    Ok(())
+}
+
+// A Windows reader can deny deletion while the rest of the cache remains
+// accessible. Try every entry and count the ones still on disk.
+fn remove_orphans(dir: &Path, keep: &HashSet<PathBuf>) -> io::Result<usize> {
+    let mut pending = 0;
+    for item in fs::read_dir(dir)? {
+        let removed = item.and_then(|item| {
+            let path = item.path();
+            if !keep.contains(&path) && !item.file_type()?.is_dir() {
+                remove(&path)?;
+            }
+            Ok(())
+        });
+        pending += usize::from(removed.is_err());
+    }
+    Ok(pending)
 }
 
 fn size(path: &Path) -> Option<u64> {
@@ -69,6 +104,8 @@ impl Store {
     pub fn open(root: &Path) -> Result<Self> {
         let dir = root.join("audio");
         fs::create_dir_all(&dir)?;
+        #[cfg(windows)]
+        let root = root.canonicalize()?;
         let mut db = Connection::open(root.join("audio.sqlite"))?;
         let tx = db.transaction()?;
         tx.execute_batch(
@@ -112,6 +149,7 @@ impl Store {
             clock,
             limit: 0,
             pending: HashMap::new(),
+            orphans: 0,
             protected: Vec::new(),
         };
         store.reconcile()?;
@@ -170,12 +208,9 @@ impl Store {
         tx.commit()?;
         // Remove orphans before evicting even the least recently played entry.
         keep.extend(self.pending.values().map(|d| self.path(&d.key, "part")));
-        for item in fs::read_dir(&self.dir)? {
-            let item = item?;
-            if !item.file_type()?.is_dir() && !keep.contains(&item.path()) {
-                remove(&item.path())?;
-            }
-        }
+        // A locked orphan must not disable the entire store on launch.
+        // Rebuild 'keep' on each retry in case a new download reused a name.
+        self.orphans = remove_orphans(&self.dir, &keep)?;
         Ok(())
     }
 
@@ -196,22 +231,49 @@ impl Store {
 
     pub fn clear(&mut self) -> Result<()> {
         self.pending.clear();
-        self.db.execute("DELETE FROM audio", [])?;
         self.limit = 0;
-        self.reconcile()
+        let index = self.db.execute("DELETE FROM audio", []);
+        self.orphans = remove_orphans(&self.dir, &HashSet::new())?;
+        index?;
+        removed_all(self.orphans)
+    }
+
+    /// The disposable index itself may be unavailable at sign-out.
+    pub fn clear_unavailable(root: &Path) -> Result<()> {
+        let dir = root.join("audio");
+        if dir.try_exists()? {
+            ensure!(
+                fs::symlink_metadata(&dir)?.is_dir(),
+                "Invalid audio directory"
+            );
+            removed_all(remove_orphans(&dir, &HashSet::new())?)?;
+        }
+        Ok(())
     }
 
     pub fn resize(&mut self, limit: u64) -> Result<()> {
-        if limit < self.limit && (limit == 0 || self.accounted_bytes()? > limit) {
+        if limit == 0 {
+            // Stop serving automatic recordings immediately, even when an
+            // external reader temporarily prevents physically deleting one.
+            self.limit = 0;
+            self.pending.clear();
+            self.db.execute("DELETE FROM audio WHERE pinned=0", [])?;
+            self.reconcile()?;
+            return removed_all(self.orphans);
+        }
+        let shrinking = limit < self.limit && self.accounted_bytes()? > limit;
+        if shrinking {
             // Preserve a growing foreground recording when it still fits.
             // A smaller budget should not force an unnecessary reconnect.
             let current = self.protected.first();
             self.pending
-                .retain(|_, d| limit > 0 && current == Some(&d.key) && d.reserved <= limit);
-            self.reconcile()?;
+                .retain(|_, d| current == Some(&d.key) && d.reserved <= limit);
         }
         self.limit = limit;
-        self.make_room(0, i64::MAX, None)
+        if shrinking || self.orphans != 0 {
+            self.reconcile()?;
+        }
+        removed_all(self.orphans + self.trim(0, i64::MAX, None)?)
     }
 
     fn accounted_bytes(&self) -> Result<u64> {
@@ -224,12 +286,16 @@ impl Store {
     }
 
     fn make_room(&self, extra: u64, priority: i64, keep: Option<&str>) -> Result<()> {
+        removed_all(self.trim(extra, priority, keep)?)
+    }
+
+    fn trim(&self, extra: u64, priority: i64, keep: Option<&str>) -> Result<usize> {
         ensure!(extra <= self.limit, "Track exceeds cache capacity");
         let mut over = self.accounted_bytes()?.saturating_sub(self.limit - extra);
         // Keep the most recent listen ahead of speculative prefetch. Older
         // tracks can still make room for the next track in a full cache.
         if over == 0 {
-            return Ok(());
+            return Ok(0);
         }
         let speculative = priority == 0;
         let ceiling = if speculative {
@@ -267,12 +333,19 @@ impl Store {
         ensure!(over == 0, "Insufficient cache space");
         drop(stmt);
         let tx = self.db.unchecked_transaction()?;
-        let result = victims
-            .into_iter()
-            .try_for_each(|(key, alternate)| self.evict(&key, alternate));
+        let mut pending = 0;
+        for (key, alternate) in victims {
+            if let Err(e) = self.evict(&key, alternate) {
+                if !e.is::<io::Error>() {
+                    tx.commit()?;
+                    return Err(e);
+                }
+                pending += 1;
+            }
+        }
         // A later filesystem error cannot roll back files already removed.
         tx.commit()?;
-        result
+        Ok(pending)
     }
 
     pub fn invalidate(&self, key: &str) -> Result<()> {
@@ -465,6 +538,80 @@ mod tests {
         store.start(1, key, Some(10), priority, Default::default())?;
         store.write(1, 0, &[42; 10], priority)?;
         assert!(store.finish(1, Some(10), priority)?);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn locked_files_do_not_block_other_evictions_or_disable_the_store() -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Deny FILE_SHARE_DELETE, as another app scanning a download might.
+        let hold = |path| File::options().read(true).share_mode(3).open(path);
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let [a, b, c, saved] = ["a", "b", "c", "d"].map(|s| s.repeat(32));
+        store.resize(50)?;
+        for key in [&a, &b, &c, &saved] {
+            insert(&mut store, key, true)?;
+        }
+        store.set_pinned(&saved, true)?;
+        let locked = hold(store.media(&a, false))?;
+        let error = store.resize(10).unwrap_err();
+        assert_eq!(error.downcast::<PendingRemoval>()?.0, 1);
+        assert!(!store.media(&b, false).exists());
+        assert!(store.media(&c, false).exists());
+        let error = store.resize(0).unwrap_err();
+        assert_eq!(error.downcast::<PendingRemoval>()?.0, 1);
+        assert!(!store.enabled());
+        assert!(store.lookup(&a, Default::default())?.is_none());
+        assert!(!store.media(&c, false).exists());
+        assert!(store.media(&saved, false).exists());
+        drop(locked);
+        store.resize(0)?;
+        assert!(!store.media(&a, false).exists());
+        assert!(store.media(&saved, false).exists());
+
+        let orphan = store.path(&a, "part");
+        fs::write(&orphan, [0; 4])?;
+        let locked = hold(orphan.clone())?;
+        drop(store);
+        let mut store = Store::open(dir.path())?;
+        assert!(store.resize(50).is_err());
+        assert!(store.enabled());
+        assert!(store.lookup(&saved, Default::default())?.is_some());
+        assert!(store.clear().is_err());
+        assert!(!store.media(&saved, false).exists());
+        assert!(store.lookup(&saved, Default::default())?.is_none());
+        drop(locked);
+        store.clear()?;
+        assert!(!orphan.exists());
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn sign_out_forgets_locked_audio_and_retry_preserves_new_downloads() -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let [a, b, c] = ["a", "b", "c"].map(|s| s.repeat(32));
+        store.resize(50)?;
+        insert(&mut store, &a, true)?;
+        insert(&mut store, &b, true)?;
+        let locked = File::options()
+            .read(true)
+            .share_mode(3)
+            .open(store.media(&a, false))?;
+        assert!(store.clear().is_err());
+        assert_eq!(store.accounted_bytes()?, 0);
+        assert!(store.lookup(&a, Default::default())?.is_none());
+        assert!(!store.media(&b, false).exists());
+        assert!(store.resize(50).is_err());
+        insert(&mut store, &c, true)?;
+        drop(locked);
+        store.resize(50)?;
+        assert!(!store.media(&a, false).exists());
+        assert!(store.lookup(&c, Default::default())?.is_some());
         Ok(())
     }
 

@@ -190,6 +190,64 @@ fn audio_cache_defaults_to_one_gb_and_accepts_zero() {
 }
 
 #[test]
+fn retrying_an_unchanged_cache_limit_does_not_save_or_clear_other_errors() {
+    let (mut m, requests) = model();
+    m.act(Action::Settings(Section::Playback));
+    m.apply_setting(AUDIO_LIMIT, "1000");
+    assert!(requests.is_empty());
+    m.update(Event::AudioCacheWarning(Some("File busy".into())), drop);
+    assert_eq!(m.error, "File busy");
+    m.apply_setting(AUDIO_LIMIT, "1000");
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::RetryAudioCache { timer: false })
+    ));
+    m.update(Event::Error("Other error".into()), drop);
+    m.update(Event::AudioCacheWarning(None), drop);
+    assert_eq!(m.error, "Other error");
+    m.apply_setting(AUDIO_LIMIT, "1000");
+    assert!(requests.is_empty());
+}
+
+#[test]
+fn media_buttons_keep_the_search_editor_intact() {
+    use rune::MediaKey;
+    let (mut m, requests) = model();
+    assert!(!m.media_key(MediaKey::PlayPause));
+    m.url = "fixture".into();
+    m.search.focused = true;
+    m.search.text = "test".into();
+    assert!(m.media_key(MediaKey::PlayPause));
+    assert!(m.media_key(MediaKey::Next));
+    assert!(m.media_key(MediaKey::Previous));
+    assert!(m.media_key(MediaKey::Pause));
+    assert!(m.media_key(MediaKey::Play));
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::Control(Control::Toggle))
+    ));
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::Control(Control::Next))
+    ));
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::Control(Control::Previous))
+    ));
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::Control(Control::SetPlaying(false)))
+    ));
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::Control(Control::SetPlaying(true)))
+    ));
+    assert!(requests.is_empty());
+    assert!(m.search.focused);
+    assert_eq!(m.search.text, "test");
+}
+
+#[test]
 fn playlist_forms_respect_server_comment_support() {
     let (mut m, requests) = model();
     m.update(

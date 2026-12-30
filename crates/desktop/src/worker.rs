@@ -1,4 +1,6 @@
 mod discovery;
+#[cfg(windows)]
+mod media;
 mod messages;
 mod pages;
 mod personal;
@@ -19,7 +21,7 @@ use async_channel::{Receiver, Sender, unbounded};
 pub use messages::{Control, Event, Page, PlayFrom, Request, Transport};
 use muswag_library::{
     personal::{Counts, FavoriteIndex, FavoriteOrder, Media, Resource, Stars},
-    player::{Player, Spectrum, Update},
+    player::{Player, Remote, Spectrum, Update},
     *,
 };
 use selection::Destination;
@@ -68,8 +70,7 @@ pub fn test_worker() -> (Worker, Receiver<Request>) {
 }
 impl Drop for Worker {
     fn drop(&mut self) {
-        let _ = self.requests.try_send(Request::Shutdown);
-        if let Some(join) = self.join.take() {
+        if let Some(join) = self.stop() {
             let _ = join.join();
         }
     }
@@ -125,6 +126,12 @@ impl Launcher {
 }
 
 impl Worker {
+    pub(super) fn stop(&mut self) -> Option<thread::JoinHandle<()>> {
+        let join = self.join.take()?;
+        let _ = self.requests.try_send(Request::Shutdown);
+        Some(join)
+    }
+
     pub(super) fn navigated(&self, view: u64, find: u64) {
         if let Some(launcher) = &self.launcher {
             launcher.navigation.view.store(view, Relaxed);
@@ -190,15 +197,10 @@ fn run(
     let images = covers::start(root.join("covers"), events.clone());
     let mut state = State::new(db, events, tx, images);
     state.navigation = navigation;
-    state.audio = audio::AudioCache::open(&root).ok();
+    state.cache.unopened = Some(root);
     let publication = state.db.publication_lock();
     let startup = publication.lock().unwrap_or_else(|e| e.into_inner());
     state.restore()?;
-    if state.audio.is_none() {
-        state.emit(Event::Error(
-            "Audio cache unavailable. Playing without disk storage.".into(),
-        ));
-    }
     state.dispatch(Request::Discover(None));
     drop(startup);
     let timer = state.tx.downgrade();
@@ -236,6 +238,8 @@ impl Request {
 impl Deferred {
     fn ready(&self, request: &Request) -> bool {
         match request {
+            #[cfg(windows)]
+            Request::MediaCommands => true,
             Request::Playback(..)
             | Request::MeterReady(_)
             | Request::Meter(_)
@@ -393,9 +397,12 @@ struct State {
     engine: Option<engine::Engine>,
     probe: u64,
     player: Option<Player>,
+    #[cfg(windows)]
+    media: Option<media::Session>,
     meter_visible: bool,
     meter_ready: bool,
     audio: Option<audio::AudioCache>,
+    cache: session::CacheMaintenance,
     source: Option<audio::Source>,
     preloads: Vec<audio::Source>,
     prefetched: Option<[Option<u64>; 2]>,
@@ -443,9 +450,12 @@ impl State {
             engine: None,
             probe: 0,
             player: None,
+            #[cfg(windows)]
+            media: None,
             meter_visible: false,
             meter_ready: false,
             audio: None,
+            cache: Default::default(),
             source: None,
             preloads: Vec::new(),
             prefetched: None,
@@ -473,6 +483,10 @@ impl State {
         }
     }
     fn emit(&self, e: Event) {
+        #[cfg(windows)]
+        if let Some(session) = &self.media {
+            session.publish(self, &e);
+        }
         let _ = self.events.try_send(e);
     }
     fn handle(&mut self, r: Request) -> Result<()> {
@@ -501,6 +515,7 @@ impl State {
             Request::Discover(choice) => self.discover(choice)?,
             Request::Discovered(id, choice, result) => self.discovered(id, choice, result)?,
             Request::Preferences(p) => self.save_preferences(p)?,
+            Request::RetryAudioCache { timer } => self.retry_cache(timer),
 
             Request::OpenPersonal(v, force) => self.open_personal(v, force)?,
             Request::SetStar(kind, id, wanted) => self.set_star(kind, id, wanted)?,
@@ -656,6 +671,18 @@ impl State {
                 self.meter_visible = visible;
                 self.sync_meter();
             }
+            // A second media key may already be queued when the first one
+            // replaces the file. Only discard keys from a retired player.
+            Request::Playback(session, _, Update::Remote(key))
+                if session == self.session && self.player.is_some() =>
+            {
+                self.handle(Request::Control(match key {
+                    Remote::Next => Control::Next,
+                    Remote::Previous => Control::Previous,
+                    Remote::Toggle => Control::Toggle,
+                    Remote::SetPlaying(playing) => Control::SetPlaying(playing),
+                }))?
+            }
             Request::Playback(session, generation, u)
                 if session == self.session
                     && self.player.as_ref().is_some_and(|p| {
@@ -664,6 +691,8 @@ impl State {
             {
                 self.playback(u)?
             }
+            #[cfg(windows)]
+            Request::MediaCommands => self.media_commands()?,
             Request::Control(c) => self.control(c)?,
             Request::ExtendQueue(keys) if Arc::ptr_eq(&keys, &self.queue_keys) => {
                 self.extend_queue()?;

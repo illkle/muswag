@@ -2348,6 +2348,45 @@ fn album_hearts_follow_card_hover_and_keyboard_focus() {
 }
 
 #[test]
+fn history_accepts_extra_mouse_buttons_browser_keys_and_alt_arrows() {
+    use rune::PointerButton;
+    let mut rt = scene();
+    rt.click("Albums");
+    draw(&mut rt);
+    let albums = rt.state.m.view.clone();
+    assert!(matches!(albums, View::Albums { .. }));
+    for (button, view) in [
+        (PointerButton::Back, View::songs()),
+        (PointerButton::Forward, albums.clone()),
+    ] {
+        let (x, y) = rt.find("Songs").unwrap();
+        rt.button_down(x, y, button);
+        rt.button_up(x, y, button);
+        draw(&mut rt);
+        assert_eq!(rt.state.m.view, view);
+    }
+    key(&mut rt, Key::BrowserBack, false, false);
+    assert_eq!(rt.state.m.view, View::songs());
+    key(&mut rt, Key::BrowserForward, false, false);
+    assert_eq!(rt.state.m.view, albums);
+    for (key, view) in [(Key::Left, View::songs()), (Key::Right, albums.clone())] {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods {
+                alt: true,
+                ..Default::default()
+            },
+        });
+        draw(&mut rt);
+        assert_eq!(rt.state.m.view, view);
+    }
+    key(&mut rt, Key::Command(','), false, true);
+    key(&mut rt, Key::BrowserBack, false, false);
+    assert_eq!(rt.state.m.view, albums);
+    assert!(rt.state.m.settings.is_some());
+}
+
+#[test]
 fn song_sort_and_filter_follow_history_and_the_shortcut() {
     let mut rt = scene();
     rt.click("artist");

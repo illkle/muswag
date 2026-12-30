@@ -52,6 +52,10 @@ impl Library {
     /// An empty credentials table after sign out must never resurrect the old session.
     pub fn open(dir: &Path, legacy: Option<&Path>) -> Result<Self> {
         ensure_profile(dir)?;
+        // Give SQLite a verbatim absolute path on Windows. The database
+        // can fit in MAX_PATH while its journal and WAL sidecars don't.
+        #[cfg(windows)]
+        let dir = dir.canonicalize()?;
         let mut db = Connection::open(dir.join("muswag.db"))?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
@@ -64,6 +68,8 @@ impl Library {
             if let Some(path) = legacy
                 && path.try_exists()?
             {
+                #[cfg(windows)]
+                let path = path.canonicalize()?;
                 let old = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
                     .context("Cannot open the previous login")?;
                 if old.table_exists(None, "credentials")?
@@ -312,6 +318,27 @@ fn save_auth(db: &Connection, a: &Credentials) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn long_profile_paths_work_with_sidecars_search_and_audio() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("я".repeat(90)).join("a".repeat(150));
+        let _lock = Library::lock_session(&root)?;
+        {
+            let library = Library::open(&root, None)?;
+            library.save("value", &42)?;
+            assert_eq!(library.search_reader()?.load::<u32>("value")?, 42);
+            library.sync_connection()?.save("value", &43)?;
+            Library::build_search_index(&root.join("muswag.db"))?;
+            let cache = crate::audio::AudioCache::open(&root)?;
+            cache.resize(1024)?;
+            assert!(root.join("audio.sqlite").exists());
+        }
+        let library = Library::open(&root, None)?;
+        assert_eq!(library.load::<u32>("value")?, 43);
+        Ok(())
+    }
 
     #[cfg(unix)]
     #[test]

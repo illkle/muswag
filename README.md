@@ -8,6 +8,8 @@ Electron installations on the **Nightly** channel receive the native application
 
 Nightly checks at launch and automatically downloads newer signed nightlies. Open **Settings → General** to check manually or follow the download. When **Update ready** appears in the sidebar, quit normally or choose **Install and restart** in General. Debian installs need confirmation through the system installer. The Apple silicon app uses the project's original certificate without Apple notarization. Windows installers have no Authenticode signature. The Rust updater authenticates all packages against the project's pinned RSA key.
 
+On Windows, close muswag before uninstalling. If the player is still running, close it and choose **Retry**. Silent uninstall returns an error while the player is in use. After an update, the next nightly launch removes the temporary installer once Windows releases it.
+
 ## Run
 
 Install stable Rust, the platform's native build tools and mpv. On macOS, install the Xcode command line tools and run `brew install mpv`. The Linux build dependencies are listed in [CI](.github/workflows/rust.yml).
@@ -52,7 +54,7 @@ For an isolated development profile, set `MUSWAG_HOME` to a new directory. This 
 
 ## Audio cache and visualizer
 
-Open **Settings → Playback → Audio cache**. The default limit is 1 GB (1,000 MB). Press Enter or leave the field to apply the new limit. Committing 0 clears the automatic cache and disables disk caching. Signing out clears all local audio.
+Open **Settings → Playback → Audio cache**. The default limit is 1 GB (1,000 MB). Press Enter or leave the field to apply the new limit. Committing 0 clears the automatic cache and disables disk caching. Signing out revokes playback access and clears all local audio. If another program has a file open, muswag removes the other files first and retries automatically. Press Enter again in the cache limit field to retry immediately.
 
 Muswag starts downloading the current recording while mpv starts up. A private loopback server gives mpv access to the growing file as soon as the first bytes arrive. Closing a player request or seeking leaves the download running. A seek into a missing section requests that section first if the server supports byte ranges. Otherwise playback waits for the original stream to reach it. Completed tracks can replay and seek offline. With disk caching disabled, insufficient space or unavailable storage, the loopback server can relay the stream directly.
 
@@ -78,6 +80,8 @@ See the [live filter measurements and reproduction steps](docs/benchmarks/mpv-li
 
 ## Controls
 
+- Use the mouse Back and Forward buttons, browser navigation keys or Alt with the left and right arrows to revisit pages. On macOS, use Option with the arrows outside text fields.
+- Media buttons and Windows system playback controls follow the muswag queue. A track change while paused leaves the new track paused. Previous restarts the current song after five seconds of playback.
 - On Windows, use the buttons at the top right to minimize, maximize, restore or close the window. Drag empty space in the top bar to move the window or double-click to maximize or restore it.
 - Drag the inner edge of the sidebar or queue to resize it. Double-click the divider to restore its default width. Muswag remembers both widths and leaves room for the library in narrow windows.
 - In Home, scroll **Recently played** and **Frequently played** independently with a horizontal swipe, a mouse wheel or a drag. Play counts appear in **Frequently played**.

@@ -10,13 +10,68 @@ RequestExecutionLevel user
 !define APPKEY "Software\${GUID}"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${GUID}"
 Name "muswag"
-OutFile "muswag-Setup-${VERSION}.exe"
-InstallDir "$LOCALAPPDATA\Programs\@muswagdesktop"
 Icon "muswag.ico"
-UninstallIcon "muswag.ico"
 SetCompressor /SOLID lzma
 AutoCloseWindow true
 ShowInstDetails nevershow
+
+!ifdef REMOVER
+; A stock NSIS uninstaller detaches to %TEMP% before running any script.
+; Keep the public entry point synchronous so /S reports a locked player.
+OutFile "Uninstall muswag.exe"
+Caption "Uninstall muswag"
+UninstallIcon "muswag.ico"
+
+Section
+  StrCpy $INSTDIR "$EXEDIR"
+  SetRegView 64
+  retry:
+    ClearErrors
+    Delete "$INSTDIR\muswag.exe"
+    ${If} ${Errors}
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Close muswag before uninstalling." /SD IDCANCEL IDRETRY retry
+      SetErrorLevel 1
+      Quit
+    ${EndIf}
+
+  ; Only deletion of the running uninstaller needs the detached copy.
+  ; Never run a pre-existing helper if writing the new one failed.
+  ClearErrors
+  WriteUninstaller "$INSTDIR\muswag-cleanup.exe"
+  IfErrors failed
+  Exec '"$INSTDIR\muswag-cleanup.exe" /S'
+  IfErrors failed
+  Delete "$SMPROGRAMS\muswag.lnk"
+  Delete "$DESKTOP\muswag.lnk"
+  Delete "$INSTDIR\muswag.ico"
+  DeleteRegKey HKCU "${UNINSTALL}"
+  DeleteRegKey HKCU "${APPKEY}"
+  Goto done
+  failed:
+    SetErrorLevel 1
+    Abort
+  done:
+SectionEnd
+
+Section "Uninstall"
+  StrCpy $0 100
+  retry:
+    ClearErrors
+    Delete "$INSTDIR\Uninstall muswag.exe"
+    ${If} ${Errors}
+      Sleep 50
+      IntOp $0 $0 - 1
+      IntCmp $0 0 done retry retry
+    ${EndIf}
+  done:
+  Delete "$INSTDIR\muswag-cleanup.exe"
+  RMDir "$INSTDIR"
+SectionEnd
+
+!else
+!makensis '-V2 -DREMOVER "${__FILE__}"' = 0
+OutFile "muswag-Setup-${VERSION}.exe"
+InstallDir "$LOCALAPPDATA\Programs\@muswagdesktop"
 
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -53,7 +108,7 @@ Section
     StrCpy $0 100
     Goto retry
   installed:
-  WriteUninstaller "$INSTDIR\Uninstall muswag.exe"
+  File "Uninstall muswag.exe"
   WriteRegStr HKCU "${APPKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "muswag"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
@@ -79,14 +134,4 @@ Section
   ${EndIf}
 SectionEnd
 
-Section "Uninstall"
-  SetRegView 64
-  Delete "$SMPROGRAMS\muswag.lnk"
-  Delete "$DESKTOP\muswag.lnk"
-  Delete "$INSTDIR\muswag.exe"
-  Delete "$INSTDIR\muswag.ico"
-  Delete "$INSTDIR\Uninstall muswag.exe"
-  RMDir "$INSTDIR"
-  DeleteRegKey HKCU "${UNINSTALL}"
-  DeleteRegKey HKCU "${APPKEY}"
-SectionEnd
+!endif

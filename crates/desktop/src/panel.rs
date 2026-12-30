@@ -150,7 +150,11 @@ impl Music {
                         s.flush_setting();
                     }
                 })
-                .on_submit(|s: &mut Self, _| s.flush_setting());
+                .on_submit(move |s: &mut Self, _| {
+                    // Enter can also retry a blocked cleanup without editing the value.
+                    s.pending_setting = Some(i);
+                    s.flush_setting();
+                });
         }
         field.on_submit(|s: &mut Self, tx| s.act(A::Submit, tx))
     }

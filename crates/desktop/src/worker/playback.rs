@@ -228,14 +228,23 @@ impl State {
             let generation = self.session;
             let audio = std::env::var("MUSWAG_AUDIO_DEVICE")
                 .unwrap_or_else(|_| self.prefs.audio_device.clone());
-            self.player = Some(Player::with_path_scoped(
-                self.engine
-                    .as_ref()
-                    .context("Open Playback engine to check mpv")?
-                    .path
-                    .to_str()
-                    .context("Invalid mpv path")?,
+            let engine = self
+                .engine
+                .as_ref()
+                .context("Open Playback engine to check mpv")?;
+            #[cfg(windows)]
+            let system_controls = {
+                if self.media.is_none() {
+                    self.media = super::media::Session::open(&self.tx);
+                }
+                self.media.is_some()
+            };
+            #[cfg(not(windows))]
+            let system_controls = false;
+            self.player = Some(Player::with_engine(
+                engine,
                 &audio,
+                system_controls,
                 move |load, update| {
                     let _ = tx.try_send(Request::Playback(generation, load, update));
                 },
@@ -505,6 +514,13 @@ impl State {
                 }
                 self.start_source(view, from)?;
                 load = true;
+            }
+            SetPlaying(wanted) => {
+                return if wanted == self.playing {
+                    Ok(())
+                } else {
+                    self.control(Toggle)
+                };
             }
             Toggle => {
                 if self.queue.current.is_none() {

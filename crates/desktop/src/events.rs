@@ -244,6 +244,16 @@ impl<I> Model<I> {
             Event::Skipped(key) if key.session == self.session => {
                 self.waiting.get_mut().remove(&key.id);
             }
+            Event::AudioCacheWarning(warning) => {
+                if self.audio_cache_warning != warning {
+                    if self.error.is_empty()
+                        || self.audio_cache_warning.as_ref() == Some(&self.error)
+                    {
+                        self.error = warning.clone().unwrap_or_default();
+                    }
+                    self.audio_cache_warning = warning;
+                }
+            }
             Event::CoversCleared(session, success) if session == self.session => {
                 if !success && self.settings.is_none() {
                     self.error = "Some cached covers could not be removed.".into();
@@ -340,6 +350,7 @@ impl<I> Model<I> {
         self.playlist_issues.clear();
         self.logging_out = false;
         self.cover_cache = CoverCache::Idle;
+        self.audio_cache_warning = None;
         self.sync = SyncState::default();
         self.recent.clear();
         self.pages.clear();

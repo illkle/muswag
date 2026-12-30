@@ -21,6 +21,26 @@ pub const BAND_COUNT: usize = 12;
 /// Normalized RMS levels from low to high, measured on the analysis branch.
 pub type Spectrum = [f32; BAND_COUNT];
 
+/// Media buttons affect the player session, even while a file is being replaced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Remote {
+    Next,
+    Previous,
+    Toggle,
+    SetPlaying(bool),
+}
+
+const MEDIA_KEYS: &[(&str, Remote)] = &[
+    ("NEXT", Remote::Next),
+    ("PREV", Remote::Previous),
+    ("PLAY", Remote::Toggle),
+    ("PAUSE", Remote::Toggle),
+    ("PLAYPAUSE", Remote::Toggle),
+    ("PLAYONLY", Remote::SetPlaying(true)),
+    ("PAUSEONLY", Remote::SetPlaying(false)),
+    ("STOP", Remote::SetPlaying(false)),
+];
+
 #[derive(Debug)]
 pub enum Update {
     Position(f64),
@@ -32,6 +52,7 @@ pub enum Update {
     CacheFill(u8),
     /// Seekable time intervals, in seconds, for streams with no local length.
     Buffered(Vec<(f64, f64)>),
+    Remote(Remote),
     Ended,
     Error,
     Exited,
@@ -86,6 +107,13 @@ impl Decoder {
         }
         let entry = message["playlist_entry_id"].as_i64();
         match message["event"].as_str()? {
+            "client-message" => match message["args"].as_array()?.as_slice() {
+                [name, key] if name == "muswag-key" => MEDIA_KEYS
+                    .iter()
+                    .find(|(k, _)| key == k)
+                    .map(|&(_, action)| Update::Remote(action)),
+                _ => None,
+            },
             "start-file" if self.expected.is_none() || self.expected == entry => {
                 self.expected = None;
                 self.current = entry;
@@ -207,7 +235,33 @@ impl Player {
         } else {
             std::path::PathBuf::from(executable)
         };
-        let mut cmd = Command::new(path);
+        Self::launch(Command::new(path), audio, notify)
+    }
+
+    /// When the host owns a system media session, it also owns the remote
+    /// buttons. Two sessions would compete for the same headset controls.
+    pub fn with_engine(
+        engine: &crate::engine::Engine,
+        audio: &str,
+        system_controls: bool,
+        notify: impl Fn(u64, Update) + Send + 'static,
+    ) -> Result<Self> {
+        let mut cmd = Command::new(&engine.path);
+        if system_controls {
+            cmd.arg("--input-media-keys=no");
+            #[cfg(windows)]
+            if engine.media_controls {
+                cmd.arg("--media-controls=no");
+            }
+        }
+        Self::launch(cmd, audio, notify)
+    }
+
+    fn launch(
+        mut cmd: Command,
+        audio: &str,
+        notify: impl Fn(u64, Update) + Send + 'static,
+    ) -> Result<Self> {
         cmd.args([
             "--no-config",
             "--idle=yes",
@@ -269,7 +323,14 @@ impl Player {
         .iter()
         .enumerate()
         .map(|(n, key)| json!({"command":["observe_property", n, key]}));
-        player.send(observers)?;
+        // macOS delivers remote commands to mpv as NEXT/PREV. Its private
+        // playlist only has the gapless successor, not our history or queue.
+        // Send all transport buttons through the same ordered channel. A
+        // pause applied to the outgoing file would be lost between two skips.
+        let bindings = MEDIA_KEYS.iter().map(|(key, _)| {
+            json!({"command":["keybind",key,format!("script-message muswag-key {key}")]})
+        });
+        player.send(bindings.chain(observers))?;
         Ok(player)
     }
     // Each IPC message is newline-delimited. Batch related commands in order
@@ -451,6 +512,79 @@ mod tests {
                 _ => (),
             }
         }
+    }
+
+    #[test]
+    fn remote_commands_are_delivered_even_during_a_replacement() {
+        let mut d = Decoder::default();
+        d.decode(&json!({"request_id":3,"error":"success","data":{"playlist_entry_id":7}}));
+        let remote = |key| json!({"event":"client-message","args":["muswag-key", key]});
+        for &(key, expected) in MEDIA_KEYS {
+            assert!(
+                matches!(d.decode(&remote(key)), Some(Update::Remote(action)) if action == expected)
+            );
+        }
+        assert!(
+            d.decode(&json!({"event":"client-message","args":["other","NEXT"]}))
+                .is_none()
+        );
+        assert!(d.decode(&remote("other")).is_none());
+        assert!(
+            d.decode(&json!({"event":"client-message","args":[]}))
+                .is_none()
+        );
+        assert_eq!(d.generation, 3);
+        assert_eq!(d.expected, Some(7));
+    }
+
+    #[test]
+    #[ignore = "requires mpv"]
+    fn media_keys_request_queue_navigation_without_advancing_the_prefetch() -> Result<()> {
+        use std::time::{Duration, Instant};
+        let (send, recv) = std::sync::mpsc::channel();
+        let mut p = Player::start("null", move |event| {
+            let _ = send.send(event);
+        })?;
+        p.load_at("av://lavfi:anullsrc=d=30", 0., true)?;
+        p.prefetch(Some("av://lavfi:anullsrc=d=20"))?;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let next = || recv.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        while !matches!(next()?, Update::Loaded) {}
+        let keys = [
+            "NEXT",
+            "NEXT",
+            "PREV",
+            "PLAYONLY",
+            "PAUSEONLY",
+            "PLAY",
+            "STOP",
+        ];
+        for key in keys {
+            p.command(json!(["keypress", key]))?;
+        }
+        let mut commands = Vec::new();
+        while commands.len() < keys.len() {
+            match next()? {
+                Update::Remote(key) => commands.push(key),
+                Update::Loaded | Update::Ended | Update::Exited | Update::Error => {
+                    bail!("Unexpected file change while handling a media key")
+                }
+                _ => (),
+            }
+        }
+        assert_eq!(
+            commands,
+            [
+                Remote::Next,
+                Remote::Next,
+                Remote::Previous,
+                Remote::SetPlaying(true),
+                Remote::SetPlaying(false),
+                Remote::Toggle,
+                Remote::SetPlaying(false),
+            ]
+        );
+        Ok(())
     }
 
     #[test]

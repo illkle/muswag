@@ -465,6 +465,8 @@ fn open(s: &mut Music, tx: &mut Tx, scene: &str, worst: bool) {
             path: Default::default(),
             version: "0.41.0".into(),
             source: "Homebrew",
+            #[cfg(windows)]
+            media_controls: false,
         }));
     }
     match scene {
