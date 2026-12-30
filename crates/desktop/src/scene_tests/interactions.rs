@@ -16,7 +16,7 @@ fn volume_thumb_tracks_the_pointer_without_worker_replies() {
     let mut rt = scene();
     let [x, y, w, h] = rt.presented("volume").unwrap().0;
     let y = y + h / 2.;
-    let frames = rt.state.m.rendered_frames();
+    let frames = rt.state.m.art.rendered_frames();
     rt.pointer_down(x + w * 0.1, y);
     for fraction in [0.85, 0.33, 0.12, 0.75] {
         let target = x + w * fraction;
@@ -28,7 +28,7 @@ fn volume_thumb_tracks_the_pointer_without_worker_replies() {
     rt.pointer_up(x + w * 0.75, y);
     draw(&mut rt);
     assert!((rt.state.m.volume - 0.75).abs() < 0.001);
-    assert_eq!(rt.state.m.rendered_frames(), frames);
+    assert_eq!(rt.state.m.art.rendered_frames(), frames);
 }
 
 #[test]
@@ -551,7 +551,7 @@ fn hovered_tracks_never_dim_during_keyboard_selection_and_album_actions_tween() 
             id: item.id.clone(),
             name: item.title.clone(),
         };
-        let art = s.m.art_key(&item, Art::FULL).unwrap();
+        let art = s.m.art.key(&item, Art::FULL).unwrap();
         s.m.detail = Some(item);
         let image = RgbaImage::from_pixel(32, 32, image::Rgba([218, 66, 43, 255]));
         s.events(vec![Event::Image(art, Some(image))], tx);
@@ -888,7 +888,7 @@ fn background_activity_keeps_the_playlists_and_cached_library_in_place() {
     rt.update(|s, tx| s.events(vec![Event::CatalogStarted { force: false }], tx));
     draw(&mut rt);
     assert!(rt.presented("sidebar-sync").is_some());
-    let frames = rt.state.m.rendered_frames();
+    let frames = rt.state.m.art.rendered_frames();
     for completed in 1..=4 {
         rt.update(|s, tx| {
             s.events(
@@ -902,7 +902,7 @@ fn background_activity_keeps_the_playlists_and_cached_library_in_place() {
         draw(&mut rt);
         assert_eq!(bounds(&rt), original);
     }
-    assert_eq!(rt.state.m.rendered_frames(), frames);
+    assert_eq!(rt.state.m.art.rendered_frames(), frames);
     rt.update(|s, tx| {
         s.updates = updates::Status::Ready("next".into(), None);
         s.events(vec![Event::CatalogFinished(Ok(()))], tx);

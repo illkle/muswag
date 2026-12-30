@@ -28,7 +28,7 @@ pub struct Transport {
     pub position: f64,
 }
 pub enum Event {
-    FavoriteArtists(u64, Vec<Item>),
+    FavoriteArtists(crate::AccountEpoch, Vec<Item>),
     Stars(Stars),
     StarBatch(Vec<(Media, String, bool)>),
     PersonalPending(muswag_library::personal::Pending),
@@ -77,7 +77,7 @@ pub enum Event {
     Skipped(Art),
     AlbumArt(std::collections::HashMap<String, String>),
     CachedImage(Art, image::RgbaImage, Duration),
-    CoversCleared(u64, bool),
+    CoversCleared(crate::ArtEpoch, bool),
     AudioCacheWarning(Option<String>),
     Image(Art, Option<image::RgbaImage>),
     Player(Update),
@@ -113,7 +113,7 @@ pub enum Control {
     ClearManual,
 }
 pub enum Request {
-    FavoriteArtists(u64),
+    FavoriteArtists(crate::AccountEpoch),
     OpenPersonal(View, bool),
     SetStar(Media, String, bool),
     Personal(u64, personal::Message),
@@ -160,7 +160,7 @@ pub enum Request {
     Resolve(Change, bool),
     Retry(String),
     Append(String, Vec<String>),
-    ClearCovers(u64),
+    ClearCovers(crate::ArtEpoch),
     Art(Art, covers::Priority),
     Synced(Result<bool>),
     RefreshPlaylists,

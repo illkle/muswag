@@ -355,7 +355,7 @@ fn song_art_when_album_has_no_cover() {
         cover: "track-cover".into(),
         ..Default::default()
     };
-    assert_eq!(m.cover_id(&song), "track-cover");
+    assert_eq!(m.art.cover_id(&song), "track-cover");
 }
 
 #[test]
@@ -687,12 +687,12 @@ fn cover_resolution_follows_display_scale_and_reuses_one_image_per_id() {
         ..Default::default()
     };
     for (scale, side) in [(1., 200), (1.25, 256), (1.5, 256), (2., 400)] {
-        m.set_cover_layout(scale, 186.);
-        assert_eq!(m.grid_side.get(), side);
-        assert_eq!(m.cover_side(170.), side);
-        assert_eq!(m.cover_side(40.), Art::THUMBNAIL);
+        m.art.set_layout(scale, 186.);
+        assert_eq!(m.art.grid_side(), side);
+        assert_eq!(m.art.side(170.), side);
+        assert_eq!(m.art.side(40.), Art::THUMBNAIL);
     }
-    let key = m.art_key(&item, 200).unwrap();
+    let key = m.art.key(&item, 200).unwrap();
     m.update(
         Event::CachedImage(key, RgbaImage::new(200, 200), covers::LIFETIME),
         drop,
@@ -711,7 +711,7 @@ fn cover_resolution_follows_display_scale_and_reuses_one_image_per_id() {
         drop,
     );
     assert_eq!(released.len(), 1);
-    assert_eq!(m.art.len(), 1);
+    assert_eq!(m.art.image_count(), 1);
     for side in [Art::THUMBNAIL, 200, Art::FULL] {
         assert!(m.artwork(&item, side).is_some());
     }
@@ -728,7 +728,7 @@ fn scrolling_keeps_the_overlap_and_releases_covers_outside_the_rendered_rows() {
         })
         .collect::<Vec<_>>();
     for (i, row) in rows.iter().enumerate() {
-        let key = m.art_key(row, Art::FULL).unwrap();
+        let key = m.art.key(row, Art::FULL).unwrap();
         let image = RgbaImage::new(1, 1);
         let event = if i % 2 == 0 {
             Event::CachedImage(key, image, covers::LIFETIME)
@@ -737,14 +737,14 @@ fn scrolling_keeps_the_overlap_and_releases_covers_outside_the_rendered_rows() {
         };
         m.update(event, drop);
     }
-    m.begin_frame();
+    m.art.begin_frame();
     // A thumbnail used by the player stays resident alongside the grid.
     assert!(m.artwork(&rows[0], Art::THUMBNAIL).is_some());
     for row in &rows[20..80] {
         assert!(m.artwork(row, Art::FULL).is_some());
     }
-    m.begin_frame();
-    assert_eq!(m.art.len(), 61);
+    m.art.begin_frame();
+    assert_eq!(m.art.image_count(), 61);
     assert!(m.artwork(&rows[0], Art::THUMBNAIL).is_some());
     for row in &rows[30..80] {
         assert!(m.artwork(row, Art::FULL).is_some());
@@ -765,23 +765,23 @@ fn a_large_visible_grid_does_not_evict_itself() {
         .collect::<Vec<_>>();
     for row in &rows {
         let key = Art {
-            session: m.session,
+            epoch: m.art.epoch,
             id: row.cover.clone(),
             side: Art::FULL,
         };
         m.update(Event::Image(key, Some(RgbaImage::new(1, 1))), |_| ());
     }
     for _ in 0..3 {
-        m.begin_frame();
+        m.art.begin_frame();
         for row in &rows {
             assert!(m.artwork(row, Art::FULL).is_some());
         }
     }
     assert!(requests.is_empty());
-    m.begin_frame();
+    m.art.begin_frame();
     m.artwork(&rows[0], Art::FULL);
-    m.begin_frame();
-    assert_eq!(m.art.len(), 1);
+    m.art.begin_frame();
+    assert_eq!(m.art.image_count(), 1);
     assert!(m.artwork(&rows[0], Art::FULL).is_some());
 }
 #[test]
@@ -837,7 +837,7 @@ fn album_order_invalidates_cached_rows_and_rejects_late_pages() {
 fn new_session_releases_images_and_ignores_late_artwork() {
     let (mut m, _) = model();
     let key = Art {
-        session: m.session,
+        epoch: m.art.epoch,
         id: "art".into(),
         side: Art::THUMBNAIL,
     };
@@ -845,16 +845,19 @@ fn new_session_releases_images_and_ignores_late_artwork() {
         Event::Image(key.clone(), Some(RgbaImage::default())),
         |_| (),
     );
+    let account = m.account;
     let released = m.update(
         Event::Session("https://example.test:1234/music".into(), "user".into()),
         |_| (),
     );
     assert_eq!(released.len(), 1);
     assert_eq!(m.server, "example.test");
+    m.update(Event::FavoriteArtists(account, vec![Item::default()]), drop);
+    assert!(m.favorite_artists.is_empty());
     m.update(Event::Image(key, Some(RgbaImage::default())), |_| {
         panic!("stale image")
     });
-    assert!(m.art.is_empty());
+    assert_eq!(m.art.image_count(), 0);
 }
 
 #[test]
@@ -864,8 +867,8 @@ fn expired_art_survives_refresh_failure_and_clear_rejects_late_downloads() {
         cover: "image".into(),
         ..Default::default()
     };
-    m.begin_frame();
-    let key = m.art_key(&item, Art::THUMBNAIL).unwrap();
+    m.art.begin_frame();
+    let key = m.art.key(&item, Art::THUMBNAIL).unwrap();
     assert!(m.artwork(&item, Art::THUMBNAIL).is_none());
     assert!(matches!(requests.try_recv(), Ok(Request::Art(..))));
     m.update(
@@ -877,29 +880,25 @@ fn expired_art_survives_refresh_failure_and_clear_rejects_late_downloads() {
     m.update(Event::Image(key.clone(), None), |_| ());
     assert!(m.artwork(&item, Art::THUMBNAIL).is_some());
     assert!(requests.is_empty());
+    let account = m.account;
     m.act(Action::ClearCovers);
     m.act(Action::ClearCovers);
     assert_eq!(m.cover_cache, CoverCache::Clearing);
-    assert!(matches!(requests.try_recv(),Ok(Request::ClearCovers(s)) if s==key.session));
+    assert!(matches!(requests.try_recv(),Ok(Request::ClearCovers(s)) if s==key.epoch));
     assert_eq!(
-        m.update(Event::CoversCleared(key.session, true), |_| ())
+        m.update(Event::CoversCleared(key.epoch, true), |_| ())
             .len(),
         1
     );
     assert_eq!(m.cover_cache, CoverCache::Cleared);
-    assert!(matches!(
-        requests.try_recv(),
-        Ok(Request::FavoriteArtists(session)) if session == m.session && session != key.session
-    ));
-    m.update(
-        Event::FavoriteArtists(key.session, vec![Item::default()]),
-        |_| (),
-    );
-    assert!(m.favorite_artists.is_empty());
+    assert!(requests.is_empty());
+    // The pending artist response is still valid for this account.
+    m.update(Event::FavoriteArtists(account, vec![Item::default()]), drop);
+    assert_eq!(m.favorite_artists.len(), 1);
     m.update(Event::Image(key, Some(RgbaImage::default())), |_| {
         panic!("late image")
     });
-    assert!(m.art.is_empty());
+    assert_eq!(m.art.image_count(), 0);
 }
 #[test]
 fn settings_apply_independently_and_reset_only_global_preferences() {
@@ -1029,7 +1028,13 @@ fn album_update_reads_local_rows_once_without_reopening_the_server_page() {
     );
     assert!(matches!(requests.try_recv(),Ok(Request::Page(_,v,0)) if v==album));
     assert!(requests.is_empty());
-    assert_eq!(m.album_art["a"], "new");
+    assert_eq!(
+        m.art.cover_id(&Item {
+            album_id: "a".into(),
+            ..Item::default()
+        }),
+        "new"
+    );
     m.update(
         Event::AlbumUpdated {
             id: "b".into(),

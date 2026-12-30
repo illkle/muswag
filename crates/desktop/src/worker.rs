@@ -597,13 +597,9 @@ impl State {
 
             Request::Selection(rows, target) => self.select_rows(rows, target)?,
 
-            Request::ClearCovers(session) => {
-                if self
-                    .images
-                    .try_send(covers::Command::Clear(session))
-                    .is_err()
-                {
-                    self.emit(Event::CoversCleared(session, false));
+            Request::ClearCovers(epoch) => {
+                if self.images.try_send(covers::Command::Clear(epoch)).is_err() {
+                    self.emit(Event::CoversCleared(epoch, false));
                 }
             }
             Request::Art(a, priority) => {
@@ -630,14 +626,14 @@ impl State {
                     self.emit(result)
                 }
             }
-            Request::FavoriteArtists(session) => {
+            Request::FavoriteArtists(account) => {
                 let artists = self
                     .db
                     .favorite_artists()?
                     .into_iter()
                     .map(Item::portrait)
                     .collect();
-                self.emit(Event::FavoriteArtists(session, artists));
+                self.emit(Event::FavoriteArtists(account, artists));
             }
             Request::LocateSong(g, order, id) => {
                 if let Some(i) = self.db.song_offset(order, &id)? {

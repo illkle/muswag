@@ -91,7 +91,7 @@ impl<I> Model<I> {
                 // A changed star timestamp also changes the position of a row.
                 self.invalidate_favorites(artists);
             }
-            Event::FavoriteArtists(session, artists) if self.session == session => {
+            Event::FavoriteArtists(account, artists) if self.account == account => {
                 self.favorite_artists = artists;
                 if self.view.library_filter() == Some((Media::Artist, true)) {
                     let target = self.resolve_artist(&self.view, true);
@@ -119,8 +119,7 @@ impl<I> Model<I> {
                 cover,
                 moved_from,
             } => {
-                self.failed.remove(&cover);
-                self.album_art.insert(id.clone(), cover);
+                self.art.set_album(id.clone(), cover);
                 let affected = |view: &View| match view {
                     View::Album { id: other, .. } => other == &id || moved_from.contains(other),
                     View::Home | View::Artists { .. } => false,
@@ -156,14 +155,11 @@ impl<I> Model<I> {
             }
             Event::Features(features) => self.playlist_comments = features.playlist_comments,
             Event::Session(url, user) => return self.start_session(url, user),
-            Event::AlbumArt(map) => {
-                self.album_art = map;
-                self.failed.clear();
-            }
+            Event::AlbumArt(map) => self.art.set_albums(map),
             Event::Library(playlists, artists, edits) => {
                 self.artists = artists;
                 if !self.favorite_artists.is_empty() {
-                    self.send(Request::FavoriteArtists(self.session));
+                    self.send(Request::FavoriteArtists(self.account));
                 }
                 self.update_playlists(playlists, edits, true, None);
                 // Let Rune finish creating the window before the background
@@ -246,9 +242,7 @@ impl<I> Model<I> {
                 self.selected.select(i, false, false);
                 self.scroll = Some(i)
             }
-            Event::Skipped(key) if key.session == self.session => {
-                self.waiting.get_mut().remove(&key.id);
-            }
+            Event::Skipped(key) => self.art.skipped(key),
             Event::AudioCacheWarning(warning) => {
                 if self.audio_cache_warning != warning {
                     if self.error.is_empty()
@@ -259,7 +253,7 @@ impl<I> Model<I> {
                     self.audio_cache_warning = warning;
                 }
             }
-            Event::CoversCleared(session, success) if session == self.session => {
+            Event::CoversCleared(epoch, success) if epoch == self.art.epoch => {
                 if !success && self.settings.is_none() {
                     self.error = "Some cached covers could not be removed.".into();
                 }
@@ -268,25 +262,13 @@ impl<I> Model<I> {
                 } else {
                     CoverCache::Failed
                 };
-                let released = self.reset_art();
-                // Resetting the artwork epoch also invalidates any artist
-                // index request in flight for the current account.
-                self.send(Request::FavoriteArtists(self.session));
-                return released;
+                return self.art.clear();
             }
-            Event::CachedImage(key, img, remaining) if key.session == self.session => {
-                if !remaining.is_zero() {
-                    self.waiting.get_mut().remove(&key.id);
-                }
-                removed.extend(self.cache_image(key, make(img), remaining));
+            Event::CachedImage(key, img, remaining) => {
+                removed.extend(self.art.receive(key, Some(img), remaining, make));
             }
-            Event::Image(key, img) if key.session == self.session => {
-                self.waiting.get_mut().remove(&key.id);
-                if let Some(img) = img {
-                    removed.extend(self.cache_image(key, make(img), covers::LIFETIME));
-                } else {
-                    self.failed.insert(key.id, Instant::now());
-                }
+            Event::Image(key, img) => {
+                removed.extend(self.art.receive(key, img, covers::LIFETIME, make));
             }
             Event::ReadFailed(key, error) => {
                 match key {
@@ -321,37 +303,10 @@ impl<I> Model<I> {
             | Event::SeekHandled(_)
             | Event::Page(..)
             | Event::Jump(..)
-            | Event::Skipped(_)
-            | Event::CachedImage(..)
             | Event::CoversCleared(..)
-            | Event::ServerChecked(..)
-            | Event::Image(..) => (),
+            | Event::ServerChecked(..) => (),
         }
         removed
-    }
-
-    fn cache_image(&mut self, key: Art, image: I, remaining: Duration) -> Option<I> {
-        self.failed.remove(&key.id);
-        self.art
-            .insert(
-                key.id,
-                covers::Cached {
-                    side: key.side,
-                    image,
-                    expires: Instant::now() + remaining,
-                    last_seen: self.frame.into(),
-                },
-            )
-            .map(|old| old.image)
-    }
-
-    fn reset_art(&mut self) -> Vec<I> {
-        self.session += 1;
-        self.failed.clear();
-        for (_, priority) in self.waiting.get_mut().drain() {
-            priority.store(0, std::sync::atomic::Ordering::Relaxed);
-        }
-        self.art.drain().map(|(_, i)| i.image).collect()
     }
 
     fn start_session(&mut self, url: String, user: String) -> Vec<I> {
@@ -422,7 +377,7 @@ impl<I> Model<I> {
         self.forward.clear();
         self.search = Search::default();
         self.reveal_song = None;
-        self.album_art.clear();
-        self.reset_art()
+        self.account.0 += 1;
+        self.art.change_account()
     }
 }

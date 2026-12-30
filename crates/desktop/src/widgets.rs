@@ -41,7 +41,7 @@ impl Music {
             (n * 0.14).clamp(4., 10.)
         };
         let d = el().size(n, n).radius(radius).fill(rgb(SELECT)).center();
-        if let Some(pic) = self.m.artwork(it, self.m.cover_side(n)) {
+        if let Some(pic) = self.m.artwork(it, self.m.art.side(n)) {
             d.pixels_fit(pic, rune::SurfaceFit::Fill)
         } else if it.portrait {
             // Keep the avatar distinct from the selected artist's background,
@@ -49,7 +49,7 @@ impl Music {
             d.fill(rgb(PANEL))
                 .border(1., rgb(TRACK))
                 .child(self.cover_initial(it, n, NAV_INK))
-        } else if !self.m.cover_id(it).is_empty() && !self.m.cover_failed(it) {
+        } else if !self.m.art.cover_id(it).is_empty() && !self.m.art.failed(it) {
             d
         } else if n >= 100. && !it.portrait {
             // Keep records identifiable even on servers without cover art.

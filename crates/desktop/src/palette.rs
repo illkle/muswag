@@ -183,10 +183,10 @@ impl Palettes {
 }
 
 impl Music {
-    /// The key includes the server session. A late result for another
+    /// The key includes the cover cache generation. A late result for another
     /// cover can populate its own cache entry but cannot recolour this one.
     pub(super) fn palette(&self, item: &Item) -> Palette {
-        let Some(key) = self.m.art_key(item, Art::THUMBNAIL) else {
+        let Some(key) = self.m.art.key(item, Art::THUMBNAIL) else {
             return NEUTRAL;
         };
         let mut palettes = self.palettes.borrow_mut();

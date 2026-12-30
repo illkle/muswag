@@ -299,7 +299,7 @@ impl<I> Model<I> {
     pub(super) fn invalidate_favorites(&mut self, artists: bool) {
         self.recent.retain(|(v, _)| !v.favorites());
         if artists {
-            self.send(Request::FavoriteArtists(self.session));
+            self.send(Request::FavoriteArtists(self.account));
         }
         if matches!(
             self.view.library_filter(),
@@ -515,7 +515,7 @@ impl<I> Model<I> {
             self.metadata = data.metadata;
             // Warm the first viewport even when the OS has suspended presentation.
             let (count, side) = if self.view.tile_grid() {
-                (8, self.grid_side.get())
+                (8, self.art.grid_side())
             } else if matches!(self.view, View::Songs(_)) {
                 (12, Art::THUMBNAIL)
             } else {

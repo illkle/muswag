@@ -60,31 +60,31 @@ fn secondary(rt: &mut Runtime<Music>, key: &str) {
 #[test]
 fn playback_ticks_reuse_the_library() {
     let mut rt = scene();
-    let initial = rt.state.m.rendered_frames();
+    let initial = rt.state.m.art.rendered_frames();
     for i in 1..=4 {
         rt.update(|s, tx| s.events(vec![Event::Position(i as f64, [0.; BAND_COUNT])], tx));
         draw(&mut rt);
     }
     assert_eq!(rt.state.m.pos, 4.);
-    assert_eq!(rt.state.m.rendered_frames(), initial);
+    assert_eq!(rt.state.m.art.rendered_frames(), initial);
     key(&mut rt, Key::Down, false, false);
     key(&mut rt, Key::Down, true, false);
     assert_eq!(rt.state.m.selected.rows.len(), 2);
-    assert!(rt.state.m.rendered_frames() > initial);
+    assert!(rt.state.m.art.rendered_frames() > initial);
 }
 #[test]
 fn type_ahead_redraws_the_track_list_only_when_the_match_arrives() {
     let mut rt = scene();
-    let initial = rt.state.m.rendered_frames();
+    let initial = rt.state.m.art.rendered_frames();
     for letter in ["s", "o"] {
         key(&mut rt, Key::Text(letter.into()), false, false);
     }
     assert_eq!(rt.state.m.prefix, "so");
-    assert_eq!(rt.state.m.rendered_frames(), initial);
+    assert_eq!(rt.state.m.art.rendered_frames(), initial);
     rt.update(|s, tx| s.events(vec![Event::Jump(2, 36)], tx));
     draw(&mut rt);
     assert_eq!(rt.state.m.selected.cursor, Some(36));
-    assert!(rt.state.m.rendered_frames() > initial);
+    assert!(rt.state.m.art.rendered_frames() > initial);
 }
 
 #[test]
@@ -483,7 +483,7 @@ fn playlist_layout_stays_put_as_tracks_and_covers_arrive() {
         assert_eq!(tracks(&rt), initial);
         for i in [0, 1, 2, 100] {
             rt.update(|s, tx| {
-                let key = s.m.art_key(s.m.item(i).unwrap(), Art::FULL).unwrap();
+                let key = s.m.art.key(s.m.item(i).unwrap(), Art::FULL).unwrap();
                 s.events(vec![Event::Image(key, Some(RgbaImage::new(400, 300)))], tx);
             });
             draw(&mut rt);
@@ -1429,7 +1429,7 @@ fn search_keeps_focus_and_results_until_the_matching_reply() {
     rt.click("search");
     draw(&mut rt);
     for _ in 0..3 {
-        let frames = rt.state.m.rendered_frames();
+        let frames = rt.state.m.art.rendered_frames();
         key(&mut rt, Key::Text("a".into()), false, false);
         rt.update(|s, tx| {
             let hits = (0..20)
@@ -1447,7 +1447,7 @@ fn search_keeps_focus_and_results_until_the_matching_reply() {
         draw(&mut rt);
         let before = rt.presented("results").unwrap().0;
         key(&mut rt, Key::Text("z".into()), false, false);
-        assert_eq!(rt.state.m.rendered_frames(), frames);
+        assert_eq!(rt.state.m.art.rendered_frames(), frames);
         assert_eq!(rt.presented("results").unwrap().0, before);
         rt.update(|s, tx| s.events(vec![Event::Results("a".into(), vec![])], tx));
         draw(&mut rt);
@@ -1577,7 +1577,7 @@ fn cover_palette_follows_artwork_across_tracks_and_sessions() {
         cover: "other".into(),
         ..Default::default()
     };
-    let key = rt.state.m.art_key(&track, Art::FULL).unwrap();
+    let key = rt.state.m.art.key(&track, Art::FULL).unwrap();
     let image = RgbaImage::from_pixel(32, 32, image::Rgba([218, 77, 29, 255]));
     rt.update(|s, tx| {
         s.m.now = Some(track.clone());
@@ -1606,7 +1606,7 @@ fn cover_palette_follows_artwork_across_tracks_and_sessions() {
     rt.update(|s, _| s.m.now = Some(shared.clone()));
     assert_eq!(rt.state.playing_palette(), previous);
     // Refreshing the same cover ID must invalidate the old palette.
-    let key = rt.state.m.art_key(&shared, Art::THUMBNAIL).unwrap();
+    let key = rt.state.m.art.key(&shared, Art::THUMBNAIL).unwrap();
     let image = RgbaImage::from_pixel(32, 32, image::Rgba([22, 90, 225, 255]));
     rt.update(|s, tx| s.events(vec![Event::Image(key, Some(image))], tx));
     assert_eq!(rt.state.palette(&track), palette::NEUTRAL);
@@ -1676,11 +1676,11 @@ fn playing_shader_only_runs_for_visible_playback() {
     assert!(rt.state.meter.get());
     assert_eq!(rt.state.indicator.sample.get(), sample);
     assert_eq!(revision, rt.state.revision);
-    let frames = rt.state.m.rendered_frames();
+    let frames = rt.state.m.art.rendered_frames();
     for _ in 0..10 {
         rt.frame(1. / 60.);
     }
-    assert_eq!(frames, rt.state.m.rendered_frames());
+    assert_eq!(frames, rt.state.m.art.rendered_frames());
     rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., 1600.));
     for _ in 0..45 {
         rt.frame(1. / 60.);
@@ -2470,13 +2470,21 @@ fn artist_filter_keeps_the_discography_and_reacts_to_removal() {
     assert!(matches!(&rt.state.m.view,View::Discography {id,favorites:true,..} if id=="1"));
     rt.update(|s, tx| {
         s.events(
-            vec![Event::FavoriteArtists(0, vec![s.m.artists[4].clone()])],
+            vec![Event::FavoriteArtists(
+                AccountEpoch::default(),
+                vec![s.m.artists[4].clone()],
+            )],
             tx,
         )
     });
     draw(&mut rt);
     assert!(matches!(&rt.state.m.view,View::Discography {id,favorites:true,..} if id=="4"));
-    rt.update(|s, tx| s.events(vec![Event::FavoriteArtists(0, vec![])], tx));
+    rt.update(|s, tx| {
+        s.events(
+            vec![Event::FavoriteArtists(AccountEpoch::default(), vec![])],
+            tx,
+        )
+    });
     draw(&mut rt);
     assert_eq!(rt.state.m.view, View::Artists { favorites: true });
     rt.click("all-filter");
@@ -2511,13 +2519,13 @@ fn large_album_grid_keeps_loaded_covers_between_worker_batches() {
     });
     draw(&mut rt);
     let l = rt.state.layout.get();
-    let side = rt.state.m.cover_side(l.tile - 2. * CONTENT_INSET);
+    let side = rt.state.m.art.side(l.tile - 2. * CONTENT_INSET);
     let row = l.tile + TILE_CAPTION;
     let pending = |m: &Model<Pixels>| {
         (0..TOTAL)
             .map(|i| m.item(i).unwrap())
-            .filter(|it| m.cover_pending(it))
-            .map(|it| m.art_key(it, side).unwrap())
+            .filter(|it| m.art.pending(it))
+            .map(|it| m.art.key(it, side).unwrap())
             .collect::<Vec<_>>()
     };
     for offset in [307., 4. * row - 1., 4. * row + 1., 9. * row, 0.] {
@@ -2606,7 +2614,7 @@ fn paused_seek_bar_follows_the_file_without_playback_ticks() -> anyhow::Result<(
     });
     draw(&mut rt);
     assert!(rt.presented("downloaded-0").is_none());
-    let frames = rt.state.m.rendered_frames();
+    let frames = rt.state.m.art.rendered_frames();
     for (bytes, fraction) in [(32768, 0.25), (98304, 1.)] {
         origin.write_all(&vec![0; bytes])?;
         origin.flush()?;
@@ -2622,7 +2630,7 @@ fn paused_seek_bar_follows_the_file_without_playback_ticks() -> anyhow::Result<(
         let downloaded = rt.presented("downloaded-0").unwrap().0[2];
         assert!((downloaded - fraction * width).abs() < 1.);
         assert!(rt.presented("seek-wait").is_none());
-        assert_eq!(rt.state.m.rendered_frames(), frames);
+        assert_eq!(rt.state.m.art.rendered_frames(), frames);
     }
     Ok(())
 }
@@ -2664,7 +2672,7 @@ fn seek_bar_preserves_gaps_and_sweeps_only_during_real_waits() {
     }
     assert!(rt.presented("artist-0-current").is_some());
     assert!(rt.animating());
-    let frames = rt.state.m.rendered_frames();
+    let frames = rt.state.m.art.rendered_frames();
     let thumb = rt.presented("seek-thumb").unwrap().0;
     let [left, top, width, height] = rt.presented("seek-wait").unwrap().0;
     assert!((left - x).abs() < 1. && (width - w).abs() < 1. && height == 4.);
@@ -2683,7 +2691,7 @@ fn seek_bar_preserves_gaps_and_sweeps_only_during_real_waits() {
         previous = pos;
     }
     assert_eq!(wraps, 1);
-    assert_eq!(rt.state.m.rendered_frames(), frames);
+    assert_eq!(rt.state.m.art.rendered_frames(), frames);
 
     // Keep the drag target clear until the user lets go.
     let y = top + height / 2.;

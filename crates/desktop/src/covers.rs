@@ -15,21 +15,14 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub type Priority = Arc<AtomicU64>;
 
-pub struct Cached<I> {
-    pub image: I,
-    // Requested size, even if the source itself was smaller.
-    pub side: u32,
-    pub expires: Instant,
-    pub last_seen: std::cell::Cell<u64>,
-}
 pub enum Command {
     Load(Job),
-    Clear(u64),
+    Clear(crate::ArtEpoch),
 }
 pub struct Job {
     pub client: Client,
@@ -61,7 +54,7 @@ impl Job {
     ) -> Option<RgbaImage> {
         let small = fit(full, self.art.side)?;
         if self.art.side == Art::THUMBNAIL {
-            let _ = disk.save(key, self.art.session, Art::THUMBNAIL, &small, remaining);
+            let _ = disk.save(key, self.art.epoch.0, Art::THUMBNAIL, &small, remaining);
         }
         Some(small)
     }
@@ -70,7 +63,7 @@ impl Job {
         let full = fit(decode(Cursor::new(data))?, Art::FULL)?;
         let key = self.key();
         if disk
-            .save(&key, self.art.session, Art::FULL, &full, LIFETIME)
+            .save(&key, self.art.epoch.0, Art::FULL, &full, LIFETIME)
             .is_err()
         {
             return fit(full, self.art.side);
@@ -149,9 +142,9 @@ fn run(reads: async_channel::Receiver<Command>, events: Sender<Event>, disk: Arc
         while let Ok(command) = reads.recv_blocking() {
             let job = match command {
                 Command::Load(job) => job,
-                Command::Clear(session) => {
-                    let success = disk.clear(session);
-                    let _ = events.try_send(Event::CoversCleared(session, success));
+                Command::Clear(epoch) => {
+                    let success = disk.clear(epoch.0);
+                    let _ = events.try_send(Event::CoversCleared(epoch, success));
                     continue;
                 }
             };
@@ -212,7 +205,7 @@ mod tests {
         Job {
             client: Client::new(Credentials::new(&url, "test", "fixture").unwrap()).unwrap(),
             art: Art {
-                session: 0,
+                epoch: Default::default(),
                 id: id.into(),
                 side: Art::THUMBNAIL,
             },

@@ -199,7 +199,7 @@ impl<I> Model<I> {
             Action::ClearCovers => {
                 if self.cover_cache != CoverCache::Clearing {
                     self.cover_cache = CoverCache::Clearing;
-                    self.send(Request::ClearCovers(self.session));
+                    self.send(Request::ClearCovers(self.art.epoch));
                 }
             }
             Action::CheckServer => self.check_server(),

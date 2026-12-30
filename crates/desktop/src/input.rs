@@ -128,7 +128,7 @@ impl Music {
             return;
         }
         self.revision += 1;
-        self.m.begin_frame();
+        self.m.art.begin_frame();
     }
     pub(super) fn act(&mut self, a: A, tx: &mut Tx) {
         self.credit_menu = None;

@@ -152,7 +152,7 @@ impl Music {
         };
         let l = m.layout_with_caption(width, caption);
         let pixel_scale = cx.env().scale * zoom;
-        m.set_cover_layout(pixel_scale, l.tile);
+        m.art.set_layout(pixel_scale, l.tile);
         if let Some(section) = m.settings {
             self.set_meter(false);
             return scaled(self.settings(cx, section, width, h, l));

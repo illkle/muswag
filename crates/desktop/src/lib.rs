@@ -1,4 +1,5 @@
 mod actions;
+mod artwork;
 mod browsing;
 mod controls;
 mod covers;
@@ -17,6 +18,7 @@ mod transport;
 mod worker;
 
 pub use actions::Action;
+pub use artwork::ArtworkState;
 pub use browsing::{SongList, View};
 pub use dialogs::{Dialog, Form};
 pub use icons::*;
@@ -35,7 +37,7 @@ pub use muswag_library::personal::Media;
 use muswag_library::personal::{Counts, Resource, Stars};
 use muswag_library::{Change, Playlist};
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::{HashMap, HashSet},
     ops::Range,
     sync::Arc,
@@ -102,9 +104,15 @@ impl Default for Preferences {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct AccountEpoch(u64);
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct ArtEpoch(u64);
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Art {
-    session: u64,
+    epoch: ArtEpoch,
     id: String,
     side: u32,
 }
@@ -174,7 +182,7 @@ pub struct Model<I> {
     pub metadata: String,
     pub show_credits: bool,
     pub generation: u64,
-    session: u64,
+    account: AccountEpoch,
     row_revision: i64,
     pages: PageCache<30>,
     recent: Vec<(View, Page)>,
@@ -204,13 +212,7 @@ pub struct Model<I> {
     pub audio_cache_warning: Option<String>,
     pub online: bool,
     pub loading: bool,
-    album_art: HashMap<String, String>,
-    art: HashMap<String, covers::Cached<I>>,
-    pixel_scale: Cell<f32>,
-    grid_side: Cell<u32>,
-    failed: HashMap<String, Instant>,
-    frame: u64,
-    waiting: RefCell<HashMap<String, covers::Priority>>,
+    pub art: ArtworkState<I>,
     pub scroll: Option<usize>,
     pub prefix: String,
     last_key: Instant,
@@ -257,14 +259,6 @@ impl<I> Model<I> {
         model.total = rows.len();
         model.pages.insert(0, rows);
         model
-    }
-    #[cfg(feature = "snap")]
-    pub fn rendered_frames(&self) -> u64 {
-        self.frame
-    }
-    #[cfg(feature = "snap")]
-    pub fn cover_pending(&self, item: &Item) -> bool {
-        self.waiting.borrow().contains_key(self.cover_id(item))
     }
     fn with_worker(worker: Worker) -> Self {
         Self {
@@ -323,7 +317,7 @@ impl<I> Model<I> {
             metadata: String::new(),
             show_credits: true,
             generation: 0,
-            session: 0,
+            account: AccountEpoch::default(),
             row_revision: 0,
             pages: PageCache::default(),
             recent: Vec::new(),
@@ -352,13 +346,7 @@ impl<I> Model<I> {
             audio_cache_warning: None,
             online: false,
             loading: true,
-            art: HashMap::new(),
-            pixel_scale: Cell::new(1.),
-            grid_side: Cell::new(Art::FULL),
-            failed: HashMap::new(),
-            frame: 1,
-            album_art: HashMap::new(),
-            waiting: RefCell::default(),
+            art: ArtworkState::default(),
             cover_cache: CoverCache::Idle,
             scroll: None,
             prefix: String::new(),
@@ -375,89 +363,10 @@ impl<I> Model<I> {
     fn control(&self, c: Control) {
         self.send(Request::Control(c))
     }
-    pub fn cover_failed(&self, it: &Item) -> bool {
-        self.failed.contains_key(self.cover_id(it))
-    }
-    pub fn begin_frame(&mut self) {
-        // Rune builds the viewport and its scroll buffer together. Keep all
-        // covers used by that render, however many fit in the window.
-        self.art.retain(|_, hit| hit.last_seen.get() == self.frame);
-        self.frame += 1;
-        // A scrolled-away request can wait in either queue. Zero cancels it
-        // without blocking the window or racing a new request for the same ID.
-        use std::sync::atomic::Ordering;
-        for priority in self.waiting.get_mut().values() {
-            if priority.load(Ordering::Relaxed) < self.frame.saturating_sub(2) {
-                priority.store(0, Ordering::Relaxed);
-            }
-        }
-    }
-    pub fn cover_id<'a>(&'a self, item: &'a Item) -> &'a str {
-        self.album_art
-            .get(&item.album_id)
-            .filter(|id| !id.is_empty())
-            .map_or(&item.cover, String::as_str)
-    }
-    pub fn set_cover_layout(&self, scale: f32, tile: f32) {
-        self.pixel_scale.set(scale);
-        self.grid_side
-            .set(self.cover_side(tile - 2. * CONTENT_INSET));
-    }
-
-    pub fn cover_side(&self, edge: f32) -> u32 {
-        // Keep list thumbnails cheap. Round cards up in steps so a small
-        // resize doesn't require decoding the entire grid again.
-        if edge <= 60. {
-            return Art::THUMBNAIL;
-        }
-        let pixels = edge * self.pixel_scale.get();
-        [Art::THUMBNAIL, 160, 200, 256, 320]
-            .into_iter()
-            .find(|&side| side as f32 >= pixels)
-            .unwrap_or(Art::FULL)
-    }
-
-    pub fn art_key(&self, item: &Item, side: u32) -> Option<Art> {
-        let id = self.cover_id(item);
-        (!id.is_empty()).then(|| Art {
-            session: self.session,
-            id: id.into(),
-            side,
-        })
-    }
-
     pub fn artwork(&self, item: &Item, side: u32) -> Option<&I> {
-        use std::sync::atomic::Ordering;
-        let id = self.cover_id(item);
-        if id.is_empty() {
-            return None;
-        }
-        let found = self.art.get(id);
-        if let Some(hit) = found {
-            hit.last_seen.set(self.frame);
-            if hit.side >= side && Instant::now() < hit.expires {
-                return Some(&hit.image);
-            }
-        }
-        let mut waiting = self.waiting.borrow_mut();
-        if let Some(priority) = waiting.get(id) {
-            priority.store(self.frame, Ordering::Relaxed);
-        } else if self
-            .failed
-            .get(id)
-            .is_none_or(|t| t.elapsed() >= Duration::from_secs(60))
-        {
-            let priority = covers::Priority::default();
-            priority.store(self.frame, Ordering::Relaxed);
-            waiting.insert(id.into(), priority.clone());
-            let key = Art {
-                session: self.session,
-                id: id.into(),
-                side: found.map_or(side, |hit| side.max(hit.side)),
-            };
-            self.send(Request::Art(key, priority));
-        }
-        found.map(|hit| &hit.image)
+        self.art.get(item, side, |key, priority| {
+            self.send(Request::Art(key, priority))
+        })
     }
     pub fn status(&self) -> &str {
         if !self.error.is_empty() {
