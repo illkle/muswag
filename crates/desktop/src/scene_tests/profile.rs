@@ -1326,21 +1326,10 @@ fn select_all_reaches_unloaded_queue_and_undo_restores_continuation() -> Result<
     })?;
     db.prepare_search();
     let mut queue = Queue::default();
-    queue.start(ids[..51].to_vec(), Some(0));
+    let order = SongOrder::default();
+    let window = SourceWindow::saved(SourceRef::Songs(order), db.snapshot_songs(order)?);
+    queue.start_source(&db, window, None, None)?;
     queue.source_name = "Songs".into();
-    queue.window = Some(SourceWindow {
-        source: SourceRef::Songs(Default::default()),
-        snapshot: db.snapshot_songs(Default::default())?,
-        staged: None,
-        start: 0,
-        end: 51,
-        last: Some(ids[50].clone()),
-        next: Some(ids[51].clone()),
-        has_more: true,
-        seed: None,
-        ordered_from: None,
-        first: None,
-    });
     db.save_queue(&mut queue, 43., (70, false))?;
     drop(db);
     let (mut rt, events) = profile.launch()?;
