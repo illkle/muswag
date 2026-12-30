@@ -136,7 +136,9 @@ impl Music {
         self.refresh_library();
         let search = matches!(a, A::FocusSearch | A::ClearSearch | A::PlayHit(_));
         let history = matches!(a, A::Back | A::Forward);
-        if !search && self.m.search.focused {
+        // Retry unmounts its own button. Do not let Rune move focus into
+        // the search editor when the button disappears.
+        if (!search && self.m.search.focused) || matches!(a, A::RetryLibrary) {
             tx.blur();
         }
         match a {
@@ -146,6 +148,7 @@ impl Music {
                 self.edit_search();
             }
             A::Open(..)
+            | A::RetryLibrary
             | A::OpenHit(_)
             | A::SearchFilter(_)
             | A::PlayResult(_)

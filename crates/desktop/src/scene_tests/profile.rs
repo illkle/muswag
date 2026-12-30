@@ -1080,6 +1080,44 @@ fn repeated_backspace_in_the_queue_never_edits_the_playlist() -> Result<()> {
 }
 
 #[test]
+fn retry_a_broken_first_page_without_restarting_the_session() -> Result<()> {
+    use muswag_library::{Record, Snapshot};
+    let (profile, mut db) = Profile::new()?;
+    let catalog = |duration| Snapshot {
+        songs: vec![Record {
+            id: "first".into(),
+            title: "First song".into(),
+            duration,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    // JSON encodes the non-finite duration as null, so the first row fails to decode.
+    db.replace(&catalog(f64::NAN))?;
+    db.prepare_search();
+    let (mut rt, events) = profile.opening();
+    wait(&mut rt, &events, |m| m.online && m.can_retry_library()).context("initial read")?;
+    assert!(rt.presented("retry-library").is_some());
+
+    let generation = rt.state.m.generation;
+    rt.state.focus_queue();
+    rt.click("retry-library");
+    draw(&mut rt);
+    assert_ne!(rt.state.m.generation, generation);
+    wait(&mut rt, &events, |m| m.can_retry_library()).context("click retry")?;
+    assert!(!rt.state.m.search.focused && !rt.state.queue_selection.focused);
+
+    db.replace(&catalog(120.0))?;
+    key(&mut rt, Key::Enter, false, false);
+    wait(&mut rt, &events, |m| m.total == 1 && !m.loading).context("keyboard retry")?;
+    assert!(rt.state.m.error.is_empty() && rt.state.m.online);
+    assert!(rt.presented("retry-library").is_none());
+    assert!(rt.presented("row-0").is_some());
+    assert!(profile.server.try_recv()?.is_none());
+    Ok(())
+}
+
+#[test]
 fn retry_library_after_another_instance_exits_and_a_saved_value_is_repaired() -> Result<()> {
     let (profile, db) = Profile::new()?;
     let lock = Library::lock_session(profile.dir.path())?;
