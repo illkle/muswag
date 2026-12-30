@@ -241,7 +241,7 @@ impl<I> Model<I> {
             .and_then(|entry| entry.search.as_ref())
             .and_then(|bookmark| bookmark.selected.as_ref())
             && matches!(self.view, View::Album { .. })
-            && self.selected.rows.len() == 1
+            && self.selected.len() == 1
             && let Some(song) = self.selected.cursor.and_then(|i| self.item(i))
             && song.id == *id
         {

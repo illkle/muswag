@@ -718,7 +718,7 @@ impl State {
                 self.emit(Event::QueuePage(keys, start, self.queue_page(start)?));
             }
             Request::EnqueuePlaylist(id, before) => {
-                let ids = self.playlist_ids(&id, std::iter::once(0..u32::MAX).collect())?;
+                let ids = self.playlist_ids(&id, std::iter::once(0..usize::MAX).collect())?;
                 self.control(Control::Enqueue(ids, before))?;
             }
             Request::InsertQueued(generation, keys, gap) => {

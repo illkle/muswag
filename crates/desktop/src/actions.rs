@@ -294,8 +294,7 @@ impl<I> Model<I> {
                     }
                 }
                 "a" if self.total > 0 && !self.view.is_search() => {
-                    self.selected.select_all(0..self.total);
-                    self.selected.cursor = Some(self.total - 1);
+                    self.selected.select_range(0..self.total);
                 }
                 "z" if !shift => self.act(Action::UndoRemoval),
                 _ => return false,
@@ -304,7 +303,7 @@ impl<I> Model<I> {
         }
         let typing = !self.prefix.is_empty() && self.last_key.elapsed() < Duration::from_secs(1);
         match key {
-            "escape" if !self.selected.rows.is_empty() => self.selected = Selection::default(),
+            "escape" if !self.selected.is_empty() => self.selected = Selection::default(),
             "escape" => match self.view {
                 View::Album { .. } | View::Artist { .. } | View::Search { .. } => {
                     self.act(Action::Back)

@@ -182,15 +182,14 @@ impl<I> Model<I> {
                         "Some tracks are unavailable. Sync the library before editing".into();
                     return;
                 }
-                let rows = &self.selected.rows;
                 let operation = match a {
                     A::MoveSongs(gap) if gap <= self.total => {
-                        Operation::Move(rows.iter().copied().collect(), gap)
+                        Operation::Move(self.selected.iter().collect(), gap)
                     }
                     A::InsertSongs(gap, songs) if gap <= self.total => {
                         Operation::Insert(gap, songs)
                     }
-                    A::RemoveSongs => Operation::Remove(rows.iter().copied().collect()),
+                    A::RemoveSongs => Operation::Remove(self.selected.iter().collect()),
                     _ => return,
                 };
                 if operation.is_trivial() {

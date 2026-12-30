@@ -202,8 +202,8 @@ impl Music {
         let m = &self.m;
         let item = match source {
             Source::Rows(i) => {
-                if m.selected.rows.contains(i) && m.selected.rows.len() > 1 {
-                    return format!("{} songs", m.selected.rows.len());
+                if m.selected.contains(*i) && m.selected.len() > 1 {
+                    return format!("{} songs", m.selected.len());
                 }
                 m.item(*i)
             }
@@ -274,8 +274,8 @@ impl Music {
     }
 
     pub(super) fn selected_albums(&self, index: usize) -> Option<usize> {
-        let rows = &self.m.selected.rows;
-        (rows.len() > 1 && rows.contains(&index)).then_some(rows.len())
+        let rows = &self.m.selected;
+        (rows.len() > 1 && rows.contains(index)).then_some(rows.len())
     }
     pub(super) fn queue_drop(&mut self, source: &Source, before: QueueGap) {
         // A drop moves upcoming occurrences. Add to queue always copies them.
@@ -310,7 +310,7 @@ impl Music {
             self.m.add_rows(rows, target);
         } else {
             if let Source::Rows(i) = source
-                && !self.m.selected.rows.contains(i)
+                && !self.m.selected.contains(*i)
             {
                 self.m.selected.select(*i, false, false);
             }
@@ -321,7 +321,7 @@ impl Music {
     fn insert(&mut self, source: &Source, gap: usize) {
         match source {
             Source::Rows(i) => {
-                if !self.m.selected.rows.contains(i) {
+                if !self.m.selected.contains(*i) {
                     self.m.act(A::Select(*i, false, false));
                 }
                 self.m.act(A::MoveSongs(gap));

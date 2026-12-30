@@ -57,6 +57,15 @@ pub enum View {
     },
 }
 impl View {
+    pub(super) fn page_start(&self, i: usize) -> usize {
+        match self {
+            View::Albums { .. } | View::Songs(_) | View::Playlist { .. } | View::Search { .. } => {
+                i / PAGE * PAGE
+            }
+            _ => 0,
+        }
+    }
+
     pub fn is_search(&self) -> bool {
         matches!(self, Self::Search { .. })
     }
@@ -146,12 +155,7 @@ impl<I> Model<I> {
         if i >= self.total {
             return None;
         }
-        let start = match self.view {
-            View::Albums { .. } | View::Songs(_) | View::Playlist { .. } | View::Search { .. } => {
-                i / PAGE * PAGE
-            }
-            _ => 0,
-        };
+        let start = self.view.page_start(i);
         if let Some(page) = self.pages.get(start) {
             return page.get(i - start);
         }
@@ -488,8 +492,7 @@ impl<I> Model<I> {
                 // refresh with a different order must invalidate this selection.
                 self.total = len;
                 self.scroll = None;
-                self.selected.select(range.start, false, false);
-                self.selected.select(range.end - 1, true, false);
+                self.selected.select_range(range);
             }
         }
     }

@@ -69,7 +69,7 @@ fn playback_ticks_reuse_the_library() {
     assert_eq!(rt.state.m.art.rendered_frames(), initial);
     key(&mut rt, Key::Down, false, false);
     key(&mut rt, Key::Down, true, false);
-    assert_eq!(rt.state.m.selected.rows.len(), 2);
+    assert_eq!(rt.state.m.selected.len(), 2);
     assert!(rt.state.m.art.rendered_frames() > initial);
 }
 #[test]
@@ -280,7 +280,7 @@ fn player_background_blocks_track_hover_and_selection() {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     draw(&mut rt);
-    assert!(rt.state.m.selected.rows.is_empty());
+    assert!(rt.state.m.selected.is_empty());
 
     // The exposed part of the same row still responds to the pointer.
     let edge = rt.presented("player").unwrap().0[0];
@@ -651,7 +651,7 @@ fn keyboard_cursor_menu_and_selection_are_independent() {
     key(&mut rt, Key::Down, false, true);
     key(&mut rt, Key::Down, false, true);
     key(&mut rt, Key::Enter, false, true);
-    assert_eq!(rt.state.m.selected.rows, [0, 2].into());
+    assert_eq!(rt.state.m.selected.iter().collect::<Vec<_>>(), [0, 2]);
     key(&mut rt, Key::Function(10), true, false);
     assert!(matches!(rt.state.m.dialog, Some(Dialog::TrackMenu(..))));
     assert_eq!(rt.presented_focus_key(), Some("play-next"));
@@ -665,7 +665,7 @@ fn keyboard_cursor_menu_and_selection_are_independent() {
     assert_eq!(rt.presented_focus_key(), Some("add-to-playlist"));
     key(&mut rt, Key::Escape, false, false);
     assert!(rt.state.m.dialog.is_none());
-    assert_eq!(rt.state.m.selected.rows, [0, 2].into());
+    assert_eq!(rt.state.m.selected.iter().collect::<Vec<_>>(), [0, 2]);
 }
 
 #[test]
@@ -924,7 +924,7 @@ fn queue_up_glides_past_the_header() {
     draw(&mut rt);
     rt.click("q-10");
     key(&mut rt, Key::Up, false, false);
-    assert_eq!(rt.state.queue_selection.selected.cursor, Some(9));
+    assert_eq!(rt.state.queue_selection.cursor, Some(9));
     let moving = rt.state.queue_offset.get().offset[1];
     assert!(moving < 9. * ROW);
     draw(&mut rt);
@@ -1463,7 +1463,7 @@ fn search_keeps_focus_and_results_until_the_matching_reply() {
         rt.click("no-results");
         draw(&mut rt);
         assert_eq!(rt.presented_focus_key(), Some("search"));
-        assert!(rt.state.m.selected.rows.is_empty());
+        assert!(rt.state.m.selected.is_empty());
         assert_eq!(rt.state.m.view, View::Albums { favorites: false });
         assert!(rt.state.m.search.visible());
         rt.click("clear");
@@ -2573,7 +2573,7 @@ fn hearts_do_not_trigger_the_underlying_row_or_tile() {
     rt.click("track-star-0");
     draw(&mut rt);
     assert!(rt.state.m.starred(Media::Song, "0"));
-    assert!(rt.state.m.selected.rows.is_empty());
+    assert!(rt.state.m.selected.is_empty());
     rt.update(|s, _| {
         s.m.view = View::Albums { favorites: false };
         s.refresh_library()

@@ -1,6 +1,6 @@
 //! Capture visible IDs at the time of the action. Virtual ranges require the same row order.
 use super::*;
-use std::collections::BTreeSet;
+use range_set_blaze::RangeSetBlaze;
 
 /// Appending to a playlist and choosing a gap in playback are mutually exclusive.
 #[derive(Clone)]
@@ -16,13 +16,13 @@ pub enum SelectedRows {
     Ranges {
         view: View,
         order: AlbumOrder,
-        ranges: Vec<Range<u32>>,
+        ranges: Vec<Range<usize>>,
         revision: i64,
     },
     Playlist {
         id: String,
         entries: Arc<[Playlist]>,
-        ranges: Vec<Range<u32>>,
+        ranges: Vec<Range<usize>>,
     },
 }
 
@@ -32,51 +32,65 @@ impl SelectedRows {
     }
 }
 
-/// A selection is keyed by row number in the library and by occurrence in
-/// playback. The latter must survive reordering and repeated song IDs.
+/// Library indices stay in display order. Store whole spans, even when
+/// the selected rows have never been loaded.
 #[derive(Default)]
-pub struct Selection<K = usize> {
-    pub rows: BTreeSet<K>,
-    pub cursor: Option<K>,
-    anchor: Option<K>,
+pub struct Selection {
+    rows: RangeSetBlaze<usize>,
+    pub cursor: Option<usize>,
+    anchor: Option<usize>,
 }
 
-impl<K: Ord + Copy> Selection<K> {
-    pub fn select_all(&mut self, keys: impl IntoIterator<Item = K>) {
-        let mut keys = keys.into_iter();
-        self.anchor = keys.next();
-        self.cursor = self.anchor;
-        self.rows = self.anchor.into_iter().chain(keys).collect();
+impl Selection {
+    pub fn len(&self) -> usize {
+        // Row indices are always below the view's usize row count.
+        self.rows.len() as usize
     }
 
-    fn select_with(&mut self, key: K, shift: bool, toggle: bool, range: impl FnOnce(&mut Self, K)) {
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub fn contains(&self, index: usize) -> bool {
+        self.rows.contains(index)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.rows.iter()
+    }
+
+    pub(super) fn select_range(&mut self, range: Range<usize>) {
+        if range.is_empty() {
+            *self = Self::default();
+            return;
+        }
+        let last = range.end - 1;
+        self.anchor = Some(range.start);
+        self.cursor = Some(last);
+        self.rows = RangeSetBlaze::from(range.start..=last);
+    }
+
+    pub fn select(&mut self, i: usize, shift: bool, toggle: bool) {
         if shift {
-            let a = *self.anchor.get_or_insert(key);
-            range(self, a);
+            let a = *self.anchor.get_or_insert(i);
+            self.rows = RangeSetBlaze::from(a.min(i)..=a.max(i));
         } else {
-            self.anchor = Some(key);
+            self.anchor = Some(i);
             if !toggle {
                 self.rows.clear();
             }
-            if !self.rows.insert(key) {
-                self.rows.remove(&key);
+            if !self.rows.insert(i) {
+                self.rows.remove(i);
             }
         }
-        self.cursor = Some(key);
+        self.cursor = Some(i);
     }
-}
 
-impl Selection<u64> {
-    pub fn select_ordered(&mut self, order: &[u64], key: u64, shift: bool, toggle: bool) {
-        self.select_with(key, shift, toggle, |s, anchor| {
-            if let Some(a) = order.iter().position(|k| *k == anchor)
-                && let Some(b) = order.iter().position(|k| *k == key)
-            {
-                s.rows = order[a.min(b)..=a.max(b)].iter().copied().collect();
-            } else {
-                s.select_all([key]);
-            }
-        });
+    pub(super) fn ranges(&self) -> Vec<Range<usize>> {
+        self.rows
+            .ranges()
+            .map(|r| *r.start()..*r.end() + 1)
+            .collect()
     }
 }
 
@@ -125,52 +139,6 @@ impl QueueRows {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
-    }
-}
-impl Selection {
-    fn contiguous(&self) -> Option<(usize, usize)> {
-        let first = *self.rows.first()?;
-        let last = *self.rows.last()?;
-        (last - first == self.rows.len() - 1).then_some((first, last))
-    }
-
-    pub fn select(&mut self, i: usize, shift: bool, toggle: bool) {
-        self.select_with(i, shift, toggle, |s, a| {
-            let (start, end) = (a.min(i), a.max(i));
-            // Shift + arrows and page keys usually change only one edge.
-            // Rebuild for a long jump or after toggling disjoint rows.
-            if let Some((first, last)) = s.contiguous()
-                && (first..=last).contains(&a)
-                && first.abs_diff(start) <= PAGE
-                && last.abs_diff(end) <= PAGE
-            {
-                for _ in first..start {
-                    s.rows.pop_first();
-                }
-                for _ in end..last {
-                    s.rows.pop_last();
-                }
-                s.rows.extend(start..first);
-                s.rows.extend((last..end).map(|i| i + 1));
-            } else {
-                s.rows = (start..=end).collect();
-            }
-        });
-    }
-    pub(super) fn ranges(&self) -> Vec<Range<u32>> {
-        if let Some((first, last)) = self.contiguous() {
-            return std::iter::once(first as u32..(last + 1) as u32).collect();
-        }
-        let mut spans = Vec::new();
-        let mut it = self.rows.iter().copied().peekable();
-        while let Some(start) = it.next() {
-            let mut end = start + 1;
-            while it.next_if_eq(&end).is_some() {
-                end += 1
-            }
-            spans.push(start as u32..end as u32);
-        }
-        spans
     }
 }
 
@@ -226,7 +194,7 @@ impl<I> Model<I> {
             if let Some(item) = self.selected.cursor.and_then(|i| self.item(i)) {
                 self.add_result(item, target);
             }
-        } else if !self.selected.rows.is_empty() {
+        } else if !self.selected.is_empty() {
             self.add_rows(self.selected_rows(), target);
         }
     }
@@ -244,23 +212,27 @@ impl<I> Model<I> {
             View::Albums { .. } | View::Artist { .. } => Media::Album,
             _ => Media::Song,
         };
-        let mut ids = Vec::new();
-        for &i in &self.selected.rows {
-            let start = match self.view {
-                View::Songs(_) | View::Albums { .. } => i / PAGE * PAGE,
-                _ => 0,
-            };
-            let Some(row) = self.pages.get(start).and_then(|page| page.get(i - start)) else {
-                return SelectedRows::Ranges {
-                    view: self.view.clone(),
-                    order: self.prefs.album_order,
-                    ranges: self.selected.ranges(),
-                    revision: self.row_revision,
-                };
-            };
-            ids.push(row.id.clone());
+        // Avoid cloning thousands of cached IDs only to discover an unloaded
+        // page. Never trigger a page request while capturing a selection.
+        if self.selected.len() <= self.pages.loaded_len() {
+            let ids = self
+                .selected
+                .iter()
+                .map(|i| {
+                    let start = self.view.page_start(i);
+                    Some(self.pages.get(start)?.get(i - start)?.id.clone())
+                })
+                .collect::<Option<Vec<_>>>();
+            if let Some(ids) = ids {
+                return SelectedRows::Items(kind, ids);
+            }
         }
-        SelectedRows::Items(kind, ids)
+        SelectedRows::Ranges {
+            view: self.view.clone(),
+            order: self.prefs.album_order,
+            ranges: self.selected.ranges(),
+            revision: self.row_revision,
+        }
     }
 }
 
@@ -273,17 +245,17 @@ fn extending_a_selection_matches_a_fresh_range_after_toggles_and_direction_chang
     ] {
         selected.select(i, true, false);
         assert_eq!(selected.cursor, Some(i));
-        assert!(selected.rows.iter().copied().eq(500.min(i)..=500.max(i)));
-        let range = 500.min(i) as u32..(500.max(i) + 1) as u32;
+        assert!(selected.iter().eq(500.min(i)..=500.max(i)));
+        let range = 500.min(i)..500.max(i) + 1;
         assert!(selected.ranges().into_iter().eq(std::iter::once(range)));
     }
     selected.select(502, false, true);
     assert_eq!(selected.ranges(), [500..502, 503..20_001]);
     selected.select(505, true, false);
-    assert_eq!(selected.rows, [502, 503, 504, 505].into());
+    assert_eq!(selected.iter().collect::<Vec<_>>(), [502, 503, 504, 505]);
     // A toggle can remove the anchor from an otherwise contiguous selection.
     selected.select(502, false, true);
     selected.cursor = Some(507);
     selected.select(501, true, false);
-    assert_eq!(selected.rows, [501, 502].into());
+    assert_eq!(selected.iter().collect::<Vec<_>>(), [501, 502]);
 }

@@ -75,7 +75,7 @@ impl Music {
                 .as_ref()
                 .is_some_and(|artist| i < artist.own_albums)
             && it.credits.len() <= 1;
-        let selected = self.m.selected.rows.contains(&i);
+        let selected = self.m.selected.contains(i);
         let mut tile = self
             .album_card(it, n, format!("tile-star-{i}"), year_only, Credits::Row(i))
             .key(key)

@@ -14,7 +14,7 @@ impl State {
             SourceRef::Songs(order) => self.db.snapshot_songs(*order),
             SourceRef::Favorites => self.db.snapshot_favorites(),
             SourceRef::Playlist(id) => {
-                let ids = self.playlist_ids(id, std::iter::once(0..u32::MAX).collect())?;
+                let ids = self.playlist_ids(id, std::iter::once(0..usize::MAX).collect())?;
                 self.db.snapshot_ids(&ids)
             }
         }
@@ -128,7 +128,7 @@ impl State {
                 (0, Some(ids.into()))
             }
             SourceRef::Playlist(id) if self.deferred.is_some() => {
-                let ids = self.playlist_ids(id, std::iter::once(0..u32::MAX).collect())?;
+                let ids = self.playlist_ids(id, std::iter::once(0..usize::MAX).collect())?;
                 (0, Some(ids.into()))
             }
             _ => (self.snapshot(&source)?, None),

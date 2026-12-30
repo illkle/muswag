@@ -29,6 +29,10 @@ impl<const LIMIT: usize> PageCache<LIMIT> {
         self.rows.get(&start).map(Vec::as_slice)
     }
 
+    pub fn loaded_len(&self) -> usize {
+        self.rows.values().map(Vec::len).sum()
+    }
+
     pub fn take_first(&mut self) -> Option<Vec<Item>> {
         self.rows.remove(&0)
     }

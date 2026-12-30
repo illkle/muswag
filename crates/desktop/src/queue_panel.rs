@@ -10,7 +10,9 @@ const SHUFFLE_MOTION: Curve = Curve::tween(0.25, Easing::EASE_OUT);
 pub(super) struct QueueSelection {
     // The pane still owns list shortcuts after its last row disappears.
     pub(super) focused: bool,
-    pub(super) selected: Selection<u64>,
+    pub(super) cursor: Option<u64>,
+    anchor: Option<u64>,
+    rows: std::collections::BTreeSet<u64>,
     include_tail: bool,
 }
 impl QueueSelection {
@@ -18,15 +20,38 @@ impl QueueSelection {
         *self = Self::default();
     }
     pub fn deselect(&mut self) {
-        self.selected = Selection::default();
-        self.include_tail = false;
+        *self = Self {
+            focused: self.focused,
+            ..Self::default()
+        };
+    }
+    fn select_all(&mut self, order: &[u64], tail: QueueTail) {
+        self.anchor = order.first().copied();
+        self.cursor = self.anchor;
+        self.rows = order.iter().copied().collect();
+        self.include_tail = tail.count > 0;
     }
     pub fn select(&mut self, order: &[u64], key: u64, shift: bool, toggle: bool) {
         self.include_tail &= toggle && !shift;
-        self.selected.select_ordered(order, key, shift, toggle);
+        if shift
+            && let Some(anchor) = self.anchor
+            && let Some(a) = order.iter().position(|&k| k == anchor)
+            && let Some(b) = order.iter().position(|&k| k == key)
+        {
+            self.rows = order[a.min(b)..=a.max(b)].iter().copied().collect();
+        } else {
+            self.anchor = Some(key);
+            if shift || !toggle {
+                self.rows.clear();
+            }
+            if !self.rows.insert(key) {
+                self.rows.remove(&key);
+            }
+        }
+        self.cursor = Some(key);
     }
     pub fn contains(&self, key: u64) -> bool {
-        self.selected.rows.contains(&key)
+        self.rows.contains(&key)
     }
     fn ordered(&self, order: &[u64]) -> Vec<u64> {
         order
@@ -45,7 +70,7 @@ impl QueueSelection {
     }
 
     pub(super) fn count(&self, tail: QueueTail) -> usize {
-        self.selected.rows.len() + if self.include_tail { tail.count } else { 0 }
+        self.rows.len() + if self.include_tail { tail.count } else { 0 }
     }
 
     pub(super) fn reconcile(&mut self, m: &Model<Pixels>, next: &Transport) {
@@ -58,7 +83,7 @@ impl QueueSelection {
             && next.queue_tail.follows(m.queue_tail, page.len())
         {
             if self.include_tail {
-                self.selected.rows.extend(page);
+                self.rows.extend(page);
                 self.include_tail = next.queue_tail.count > 0;
             }
             return;
@@ -69,9 +94,9 @@ impl QueueSelection {
             .into_iter()
             .chain(next.queue_keys.iter().copied())
             .collect();
-        self.selected.rows.retain(|k| present.contains(k));
-        if self.selected.cursor.is_some_and(|k| !present.contains(&k)) {
-            self.selected.cursor = self.selected.rows.first().copied();
+        self.rows.retain(|k| present.contains(k));
+        if self.cursor.is_some_and(|k| !present.contains(&k)) {
+            self.cursor = self.rows.first().copied();
         }
     }
 }
@@ -117,17 +142,13 @@ impl Music {
         }
         let order = &self.queue_order();
         let q = &mut self.queue_selection;
-        let at = q
-            .selected
-            .cursor
-            .and_then(|k| order.iter().position(|&id| id == k));
-        if q.selected.cursor.is_some() && at.is_none() {
+        let at = q.cursor.and_then(|k| order.iter().position(|&id| id == k));
+        if q.cursor.is_some() && at.is_none() {
             q.deselect();
         }
         match key {
             "a" if cmd => {
-                q.selected.select_all(order.iter().copied());
-                q.include_tail = self.m.queue_tail.count > 0;
+                q.select_all(order, self.m.queue_tail);
             }
             "escape" => q.clear(),
             "delete" | "backspace" => {
@@ -139,14 +160,14 @@ impl Music {
                     let next = order[at..]
                         .iter()
                         .chain(order[..at].iter().rev())
-                        .find(|k| !q.selected.rows.contains(k))
+                        .find(|k| !q.rows.contains(k))
                         .copied();
                     q.deselect();
-                    q.selected.cursor = next;
+                    q.cursor = next;
                 }
             }
             "enter" => {
-                if let Some(cursor) = q.selected.cursor {
+                if let Some(cursor) = q.cursor {
                     if cmd && shift {
                         self.m.add_rows(
                             SelectedRows::Queued(q.capture(order, &self.m)),
@@ -174,7 +195,7 @@ impl Music {
                 }
                 .min(order.len() - 1);
                 if cmd {
-                    q.selected.cursor = Some(order[i]);
+                    q.cursor = Some(order[i]);
                 } else {
                     q.select(order, order[i], shift, false);
                 }
@@ -425,7 +446,7 @@ impl Music {
                     .grow(1.)
                     .shrink(),
                 );
-            if !selected && self.queue_selection.selected.cursor == Some(it.key) {
+            if !selected && self.queue_selection.cursor == Some(it.key) {
                 item = item.border(1., rgb(QUIET));
             }
             if section != 0 {

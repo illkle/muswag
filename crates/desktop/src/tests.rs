@@ -494,10 +494,10 @@ fn playlist_drop_stages_one_edit_and_preserves_selection_on_acknowledgement() {
         ),
         drop,
     );
-    assert_eq!(m.selected.rows, [248, 249].into());
+    assert_eq!(m.selected.iter().collect::<Vec<_>>(), [248, 249]);
     assert_eq!(m.scroll, None);
     m.update(Event::Playlists(vec![p].into(), vec![], None), |_| ());
-    assert!(m.selected.rows.is_empty());
+    assert!(m.selected.is_empty());
     assert_eq!(m.scroll, Some(0));
 }
 #[test]
@@ -521,7 +521,7 @@ fn late_placement_does_not_select_rows_after_reopening_the_same_playlist() {
         Event::Playlists(vec![p].into(), vec![], Some((edit, 1..2))),
         drop,
     );
-    assert!(m.selected.rows.is_empty());
+    assert!(m.selected.is_empty());
     assert_eq!(m.scroll, Some(0));
 }
 
@@ -660,7 +660,7 @@ fn unrelated_playlist_update_keeps_the_current_page() {
     );
     assert_eq!(m.total, 500);
     assert_eq!(m.scroll, Some(240));
-    assert!(m.selected.rows.contains(&240));
+    assert!(m.selected.contains(240));
     assert!(requests.is_empty());
 }
 #[test]
@@ -787,6 +787,45 @@ fn a_large_visible_grid_does_not_evict_itself() {
     assert_eq!(m.art.image_count(), 1);
     assert!(m.artwork(&rows[0], Art::FULL).is_some());
 }
+#[test]
+fn select_all_captures_virtual_ranges_without_loading_their_rows() {
+    let (mut m, requests) = model();
+    m.total = 10_000_000;
+    m.row_revision = 79;
+    m.pages.insert(0, vec![Item::default(); PAGE]);
+    m.selected.select_range(0..m.total);
+    assert_eq!(m.selected.cursor, Some(m.total - 1));
+    m.selected.select(500, false, true);
+    assert_eq!(m.selected.len(), m.total - 1);
+    let SelectedRows::Ranges {
+        ranges, revision, ..
+    } = m.selected_rows()
+    else {
+        panic!("expected virtual rows")
+    };
+    assert_eq!(ranges, [0..500, 501..m.total]);
+    assert_eq!(revision, m.row_revision);
+    assert!(requests.is_empty());
+
+    // A small selection can still straddle a missing page.
+    m.selected.select_range(PAGE - 1..PAGE + 1);
+    assert!(matches!(m.selected_rows(), SelectedRows::Ranges { .. }));
+    assert!(requests.is_empty());
+    m.pages.insert(
+        PAGE,
+        vec![Item {
+            id: "last".into(),
+            ..Item::default()
+        }],
+    );
+    let SelectedRows::Items(Media::Song, ids) = m.selected_rows() else {
+        panic!("expected cached IDs")
+    };
+    assert_eq!(ids, ["", "last"]);
+    m.selected.select_range(0..0);
+    assert!(m.selected.is_empty() && m.selected.cursor.is_none());
+}
+
 #[test]
 fn disjoint_selection_resolves_in_library_order() {
     let mut s = Selection::default();

@@ -642,7 +642,7 @@ fn queue_header_and_playing_song_stay_together_when_scrolling() {
     assert_eq!(rt.state.queue_offset.get().offset[1], ROW * 18.);
     rt.click("q-20");
     key(&mut rt, Key::Home, false, false);
-    assert_eq!(rt.state.queue_selection.selected.cursor, Some(99));
+    assert_eq!(rt.state.queue_selection.cursor, Some(99));
     assert_eq!(rt.state.queue_offset.get().offset[1], 0.);
 }
 
@@ -721,7 +721,7 @@ fn current_track_button_does_not_change_selection() {
     assert_eq!(rt.presented("toggle-row-1").unwrap().1, 1.);
     rt.click("toggle-row-1");
     draw(&mut rt);
-    assert_eq!(rt.state.m.selected.rows, [2].into());
+    assert_eq!(rt.state.m.selected.iter().collect::<Vec<_>>(), [2]);
 }
 
 #[test]
@@ -796,10 +796,10 @@ fn queue_and_library_use_exclusive_selection() {
     rt.click("row-0");
     draw(&mut rt);
     key(&mut rt, Key::Down, true, false);
-    assert_eq!(rt.state.m.selected.rows, [0, 1].into());
+    assert_eq!(rt.state.m.selected.iter().collect::<Vec<_>>(), [0, 1]);
     rt.click("q-2");
     draw(&mut rt);
-    assert!(rt.state.m.selected.rows.is_empty());
+    assert!(rt.state.m.selected.is_empty());
     assert_eq!(rt.state.m.selected.cursor, None);
     key(&mut rt, Key::Down, true, false);
     assert_eq!(rt.state.queue_keys(2).keys, [2, 3]);
@@ -809,18 +809,18 @@ fn queue_and_library_use_exclusive_selection() {
     rt.click("row-4");
     draw(&mut rt);
     assert!(!rt.state.queue_selection.focused);
-    assert_eq!(rt.state.queue_selection.selected.cursor, None);
+    assert_eq!(rt.state.queue_selection.cursor, None);
     assert_eq!(rt.state.queue_keys(2).keys, [2]);
     key(&mut rt, Key::Down, true, false);
-    assert_eq!(rt.state.m.selected.rows, [4, 5].into());
+    assert_eq!(rt.state.m.selected.iter().collect::<Vec<_>>(), [4, 5]);
     secondary(&mut rt, "q-3");
-    assert!(rt.state.m.selected.rows.is_empty());
-    assert_eq!(rt.state.queue_selection.selected.cursor, Some(3));
+    assert!(rt.state.m.selected.is_empty());
+    assert_eq!(rt.state.queue_selection.cursor, Some(3));
     rt.click("remove-tracks");
     draw(&mut rt);
     key(&mut rt, Key::Down, false, false);
     assert!(rt.state.m.selected.cursor.is_none());
-    assert!(rt.state.queue_selection.selected.cursor.is_some());
+    assert!(rt.state.queue_selection.cursor.is_some());
     key(&mut rt, Key::Escape, false, false);
     key(&mut rt, Key::Down, false, false);
     assert_eq!(rt.state.m.selected.cursor, Some(0));
@@ -836,10 +836,10 @@ fn queue_removal_and_playback_changes_keep_shortcuts_in_the_queue() {
     draw(&mut rt);
     rt.click("remove-1");
     draw(&mut rt);
-    assert!(rt.state.m.selected.rows.is_empty());
+    assert!(rt.state.m.selected.is_empty());
     assert!(rt.state.queue_selection.focused);
     key(&mut rt, Key::Down, false, false);
-    assert_eq!(rt.state.queue_selection.selected.cursor, Some(1));
+    assert_eq!(rt.state.queue_selection.cursor, Some(1));
 
     // The cursor may disappear at a track boundary without a user action.
     rt.update(|s, _| {
@@ -853,7 +853,7 @@ fn queue_removal_and_playback_changes_keep_shortcuts_in_the_queue() {
     assert!(rt.state.m.dialog.is_none());
     key(&mut rt, Key::Delete, false, false);
     key(&mut rt, Key::Home, false, false);
-    assert_eq!(rt.state.queue_selection.selected.cursor, Some(2));
+    assert_eq!(rt.state.queue_selection.cursor, Some(2));
     assert!(rt.state.m.selected.cursor.is_none());
     rt.click("close-queue");
     draw(&mut rt);
@@ -871,12 +871,12 @@ fn clearing_the_queue_cannot_redirect_shortcuts_to_the_library() {
     rt.click("clear-queue");
     draw(&mut rt);
     assert!(rt.state.queue_selection.focused);
-    assert!(rt.state.m.selected.rows.is_empty());
+    assert!(rt.state.m.selected.is_empty());
     key(&mut rt, Key::Function(10), true, false);
     assert!(rt.state.m.dialog.is_none());
     secondary(&mut rt, "row-2");
     assert!(!rt.state.queue_selection.focused);
-    assert_eq!(rt.state.m.selected.rows, [2].into());
+    assert_eq!(rt.state.m.selected.iter().collect::<Vec<_>>(), [2]);
 }
 
 #[test]

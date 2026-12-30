@@ -1024,7 +1024,7 @@ fn repeated_backspace_in_the_queue_never_edits_the_playlist() -> Result<()> {
     rt.click("row-0");
     draw(&mut rt);
     key(&mut rt, Key::Down, true, false);
-    assert_eq!(rt.state.m.selected.rows, [0, 1].into());
+    assert_eq!(rt.state.m.selected.iter().collect::<Vec<_>>(), [0, 1]);
     for _ in 0..80 {
         key(&mut rt, Key::Tab, false, false);
         if rt.presented_focus_key() == Some("remove-0") {
@@ -1033,27 +1033,27 @@ fn repeated_backspace_in_the_queue_never_edits_the_playlist() -> Result<()> {
     }
     assert_eq!(rt.presented_focus_key(), Some("remove-0"));
     assert!(rt.state.queue_selection.focused);
-    assert!(rt.state.m.selected.rows.is_empty());
+    assert!(rt.state.m.selected.is_empty());
     key(&mut rt, Key::Delete, false, false);
     key(&mut rt, Key::Backspace, false, false);
     rt.click("row-0");
     draw(&mut rt);
     key(&mut rt, Key::Down, true, false);
-    assert_eq!(rt.state.m.selected.rows, [0, 1].into());
+    assert_eq!(rt.state.m.selected.iter().collect::<Vec<_>>(), [0, 1]);
     let k = rt.state.m.queue_keys[1];
     rt.click(&format!("q-{k}"));
     draw(&mut rt);
-    assert_eq!(rt.state.queue_selection.selected.cursor, Some(k));
-    assert!(rt.state.m.selected.rows.is_empty());
+    assert_eq!(rt.state.queue_selection.cursor, Some(k));
+    assert!(rt.state.m.selected.is_empty());
     let next = rt.state.m.queue_keys[2];
     key(&mut rt, Key::Backspace, false, false);
     key(&mut rt, Key::Backspace, false, false);
     wait(&mut rt, &events, |m| m.queue_keys.len() == 3)?;
     assert!(!rt.state.m.queue_keys.contains(&k));
-    assert_eq!(rt.state.queue_selection.selected.cursor, Some(next));
+    assert_eq!(rt.state.queue_selection.cursor, Some(next));
     assert!(!rt.state.queue_selection.contains(next));
     key(&mut rt, Key::Backspace, false, false);
-    assert!(rt.state.m.selected.rows.is_empty());
+    assert!(rt.state.m.selected.is_empty());
     assert!(rt.state.m.selected.cursor.is_none());
 
     // Select all still belongs to the queue, even with no selected row.
@@ -1247,7 +1247,7 @@ fn songs_select_all_enqueues_unmounted_pages_in_display_order() -> Result<()> {
     rt.click("row-0");
     draw(&mut rt);
     key(&mut rt, Key::Command('a'), false, true);
-    assert_eq!(rt.state.m.selected.rows.len(), expected.len());
+    assert_eq!(rt.state.m.selected.len(), expected.len());
     assert!(rt.presented("row-242").is_none());
     key(&mut rt, Key::Enter, true, true);
     wait(&mut rt, &events, |m| m.manual_len == 243)?;
@@ -1291,7 +1291,7 @@ fn undo_restores_duplicate_playlist_rows_across_pages() -> Result<()> {
     rt.click("row-0");
     draw(&mut rt);
     key(&mut rt, Key::Command('a'), false, true);
-    assert_eq!(rt.state.m.selected.rows.len(), 412);
+    assert_eq!(rt.state.m.selected.len(), 412);
     key(&mut rt, Key::Backspace, false, false);
     wait(&mut rt, &events, |m| {
         m.current_playlist().is_some_and(|p| p.songs.is_empty())

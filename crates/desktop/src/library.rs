@@ -332,7 +332,7 @@ impl Music {
         let Some(it) = self.m.item(i) else {
             return outer;
         };
-        let selected = self.m.selected.rows.contains(&i);
+        let selected = self.m.selected.contains(i);
         let playing = self.m.is_playing_row(i, it);
 
         let detail = matches!(self.m.view, View::Album { .. } | View::Discography { .. });

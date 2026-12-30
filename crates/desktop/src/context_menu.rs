@@ -88,7 +88,7 @@ impl Music {
             return Some((Target::hit(&hit.item, i, true), format!("hit-{i}")));
         }
         if self.queue_selection.focused {
-            let key = self.queue_selection.selected.cursor.filter(|&k| {
+            let key = self.queue_selection.cursor.filter(|&k| {
                 m.now.as_ref().is_some_and(|it| it.key == k) || m.queue_keys.contains(&k)
             })?;
             return Some((Source::Queued(key).into(), format!("q-{key}")));
@@ -149,7 +149,7 @@ impl Music {
     fn multi_target(&self) -> bool {
         match &self.target {
             Target::Source(Source::Rows(_) | Source::Album(_, Some(_))) => {
-                self.m.selected.rows.len() > 1
+                self.m.selected.len() > 1
             }
             Target::Source(Source::Queued(key)) => {
                 self.queue_selection.contains(*key)
@@ -190,7 +190,7 @@ impl Music {
             }
             Target::Source(Source::Rows(i) | Source::Album(_, Some(i))) => {
                 self.queue_selection.clear();
-                if !self.m.selected.rows.contains(i) {
+                if !self.m.selected.contains(*i) {
                     self.m.selected.select(*i, false, false)
                 }
             }
@@ -429,7 +429,7 @@ impl Music {
             rows.push(self.command("play-next", "Play next", SkipForwardFill, Next));
             if media == Some(Media::Album) {
                 let label = if multi {
-                    format!("Add {} albums to queue", m.selected.rows.len())
+                    format!("Add {} albums to queue", m.selected.len())
                 } else {
                     "Add album to queue".into()
                 };

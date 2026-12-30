@@ -123,7 +123,7 @@ fn offscreen_selections_use_the_visible_order_during_publication() -> Result<()>
     };
     s.db.replace(&snapshot)?;
     s.library()?;
-    let end = PAGE as u32;
+    let end = PAGE;
     let selection = SelectedRows::Ranges {
         view: View::songs(),
         order: AlbumOrder::default(),
@@ -467,7 +467,7 @@ fn playlist_pages_keep_full_order_artwork_duration_and_pending_edits() -> Result
         ["99", "99", "204"]
     );
     assert_eq!(
-        s.playlist_ids("mix", std::iter::once(0..u32::MAX).collect())?,
+        s.playlist_ids("mix", std::iter::once(0..usize::MAX).collect())?,
         ids
     );
     let mut local = playlist.clone();
@@ -797,7 +797,7 @@ fn filters_keep_catalog_order_across_pages_sort_changes_and_ranges() -> Result<(
             second.rows.into_iter().map(|r| r.id).collect::<Vec<_>>(),
             expected[PAGE..]
         );
-        let at = PAGE as u32;
+        let at = PAGE;
         let (_, selected) =
             s.selected_groups(&view, vec![1..4, at - 1..at + 2], s.prefs.album_order)?;
         assert_eq!(

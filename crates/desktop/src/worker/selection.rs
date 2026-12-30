@@ -69,13 +69,13 @@ impl State {
     pub(super) fn playlist_ids(
         &mut self,
         id: &str,
-        ranges: Vec<Range<u32>>,
+        ranges: Vec<Range<usize>>,
     ) -> Result<Vec<String>> {
         let (p, layout) = self.playlist_layout(id)?.context("Playlist missing")?;
         let mut ids = Vec::new();
         for r in ranges {
-            let start = layout.positions.partition_point(|&i| i < r.start as usize);
-            let end = layout.positions.partition_point(|&i| i < r.end as usize);
+            let start = layout.positions.partition_point(|&i| i < r.start);
+            let end = layout.positions.partition_point(|&i| i < r.end);
             ids.extend(
                 layout.positions[start..end]
                     .iter()
@@ -210,7 +210,7 @@ impl State {
     pub(super) fn selected_groups(
         &mut self,
         view: &View,
-        ranges: Vec<Range<u32>>,
+        ranges: Vec<Range<usize>>,
         order: AlbumOrder,
     ) -> Result<(Media, Vec<String>)> {
         let size: usize = ranges.iter().map(|r| r.len()).sum();
@@ -220,12 +220,18 @@ impl State {
             for range in ranges {
                 ids.extend_from_slice(
                     index
-                        .get(range.start as usize..range.end as usize)
+                        .get(range)
                         .context("The list changed. Select the rows again")?,
                 );
             }
             return Ok((kind, ids));
         }
+        // The catalog API uses u32 offsets. Reject an unrepresentable
+        // selection instead of truncating it to unrelated rows.
+        let ranges = ranges
+            .into_iter()
+            .map(|r| Ok(u32::try_from(r.start)?..u32::try_from(r.end)?))
+            .collect::<Result<Vec<_>>>()?;
         let result = match view {
             View::Albums { .. } => (Media::Album, self.db.album_ids(order, ranges)?),
             View::Songs(SongList::All(sort)) => (Media::Song, self.db.song_ids(*sort, ranges)?),
