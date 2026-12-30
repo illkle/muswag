@@ -305,6 +305,10 @@ fn playlists(mut app: App, profile: &Path, faults: &Faults, client: &Client) -> 
     until("offline audio progress", || {
         Ok(app.find("id:elapsed")?.is_some_and(|c| c["text"] == "0:01"))
     })?;
+    // Keep the queue on Song 1 while the offline edit retries. If playback
+    // advances to Song 4, its play button becomes a pause button.
+    app.click("control-2")?;
+    app.wait("id:play-status-0 label:Paused")?;
     faults.offline.store(false, SeqCst);
     until("offline edit reconciled", || {
         Ok(db.pending()?.is_empty() && order(&[3, 2])?)
