@@ -10,7 +10,9 @@
 
 **Upgrading from Electron?** Sync pending edits before quitting the old app. On first launch, muswag imports the saved login from `muswag/library.db` and fetches the library from the server. Your local edits, queue, playback position and preferences stay in the old profile. If you've already used the native preview, muswag opens that profile.
 
-Stable and nightly builds check their own channel at launch and verify the signature before installing an update. When **Update ready** appears, quit normally or choose **Settings → General → Install and restart**. Debian packages require confirmation in the system installer. On Windows, close muswag before uninstalling.
+The gear at the bottom of the sidebar opens **Settings** over the library. Press Escape or click the close button to return to the same place. The arrows beside the gear sync the library without opening settings.
+
+Stable and nightly builds check their own channel at launch and verify the signature before installing an update. A dot on the gear means an update is ready. Quit normally or choose **Settings → General → Install and restart**. Debian packages require confirmation in the system installer. On Windows, close muswag before uninstalling.
 
 ## Shortcuts
 
@@ -55,7 +57,7 @@ Browse, search and edit playlists offline. Fully cached tracks also play offline
 
 ### Pending changes
 
-Playlist edits and favorites survive restarts and catalog refreshes. If an edit fails, review it in **Settings → Server & sync**. **Retry** sends it again. **Use server** discards your local change. For playlist conflicts, **Save as copy** keeps a separate playlist. Another client can still change a playlist during an update, so keep a copy of important edits.
+Playlist edits and favorites survive restarts and catalog refreshes. A dot on the sync arrows means an edit has been waiting for at least a minute. If an edit fails, review it in **Settings → Server & sync**. **Retry** sends it again. **Use server** discards your local change. For playlist conflicts, **Save as copy** keeps a separate playlist. Another client can still change a playlist during an update, so keep a copy of important edits.
 
 ### Listen sync and diagnostics
 

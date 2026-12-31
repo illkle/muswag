@@ -253,7 +253,7 @@ fn favorite_artist_shortcut_keeps_the_index_in_place_as_releases_arrive() {
         for key in [
             "server",
             "shortcut-Artists",
-            "back-to-library",
+            "close-settings",
             "favorite-Artists",
         ] {
             rt.click(key);
@@ -490,9 +490,12 @@ fn compact_and_tall_settings_stop_after_the_last_control() {
                 "{id} at {height}pt"
             );
         }
+        rt.update(|_, tx| tx.scroll_to_instant("settings-scroll", 0., 1e6));
+        draw(&mut rt);
         let [_, y, _, h] = rt.presented("interval-4").unwrap().0;
+        let [_, top, _, viewport] = rt.presented("settings-scroll").unwrap().0;
         assert!(
-            (20.0..32.0).contains(&(height - y - h)),
+            (33.0..45.0).contains(&(top + viewport - y - h)),
             "last control at {} in {height}pt",
             y + h
         );
@@ -879,12 +882,23 @@ fn clearing_the_queue_cannot_redirect_shortcuts_to_the_library() {
 #[test]
 fn background_activity_keeps_the_playlists_and_cached_library_in_place() {
     let mut rt = scene();
-    let bounds =
-        |rt: &Runtime<Music>| ["playlists", "server"].map(|key| rt.presented(key).unwrap().0);
+    let bounds = |rt: &Runtime<Music>| {
+        ["playlists", "server", "sidebar-sync"].map(|key| rt.presented(key).unwrap().0)
+    };
     let original = bounds(&rt);
-    rt.update(|s, tx| s.events(vec![Event::CatalogStarted { force: false }], tx));
+    assert!(rt.presented("sidebar-update").is_none());
+    let [_, [x, y, w, h], [sync, sy, sw, sh]] = original;
+    assert_eq!([y, w, h], [sy, sw, sh]);
+    assert!(sync >= x + w && sync < x + w + 10.);
+    rt.click("sidebar-sync");
     draw(&mut rt);
-    assert!(rt.presented("sidebar-sync").is_some());
+    assert!(!rt.state.m.sync.catalog.as_ref().unwrap().force);
+    assert!(rt.state.m.settings.is_none());
+    rt.update(|s, _| s.updates = updates::Status::Ready("next".into(), None));
+    draw(&mut rt);
+    assert!(rt.presented("sidebar-sync-spinner").is_some());
+    let [dx, dy, dw, dh] = rt.presented("sidebar-update").unwrap().0;
+    assert!(dx > x + w / 2. && dx + dw <= x + w && dy >= y && dy + dh < y + h / 2.);
     let frames = rt.state.m.art.rendered_frames();
     for completed in 1..=4 {
         rt.update(|s, tx| {
@@ -900,12 +914,9 @@ fn background_activity_keeps_the_playlists_and_cached_library_in_place() {
         assert_eq!(bounds(&rt), original);
     }
     assert_eq!(rt.state.m.art.rendered_frames(), frames);
-    rt.update(|s, tx| {
-        s.updates = updates::Status::Ready("next".into(), None);
-        s.events(vec![Event::CatalogFinished(Ok(()))], tx);
-    });
+    rt.update(|s, tx| s.events(vec![Event::CatalogFinished(Ok(()))], tx));
     draw(&mut rt);
-    assert!(rt.presented("sidebar-sync").is_none());
+    assert!(rt.presented("sidebar-sync-spinner").is_none());
     assert!(rt.presented("sidebar-update").is_some());
     assert_eq!(bounds(&rt), original);
     rt.click("server");
@@ -1046,6 +1057,7 @@ fn settings_update_meter_uses_real_totals_and_keeps_playback_in_place() {
         let mut rt = scene_size(size);
         rt.click("server");
         draw(&mut rt);
+        rt.frame(0.3);
         let version = "0.6.0-nightly.20261230.123";
         let mut show = |status| {
             rt.update(|s, _| s.updates = status);

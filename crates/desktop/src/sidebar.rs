@@ -27,11 +27,11 @@ fn sidebar_button(key: impl Into<String>, action: A) -> El {
     click(key, action).keyboard_focus_only()
 }
 
-pub(super) fn sidebar_links() -> El {
+fn sidebar_links() -> El {
     col().gap(3.)
 }
 
-pub(super) fn sidebar_frame(width: f32, header: El, links: El) -> El {
+fn sidebar_frame(width: f32, header: El, links: El) -> El {
     col()
         .w(width)
         .pl(12.)
@@ -74,7 +74,7 @@ impl Music {
         };
     }
 
-    pub(super) fn sidebar_link(
+    fn sidebar_link(
         &self,
         key: impl Into<String>,
         icon: Icon,
@@ -89,21 +89,12 @@ impl Music {
             if playlist && !on { QUIET } else { c },
             if playlist { 17. } else { 19. },
         );
-        let icon = if matches!(action, A::Settings(Section::ServerSync)) && self.m.sync.active() {
-            motion::spin(icon)
-        } else {
-            icon
-        };
         let link = sidebar_button(key, action)
             .px(12.)
             .h(if playlist { 34. } else { 38. })
             .gap(11.)
             .a11y_selected(on)
-            .child(if on {
-                icon.key("current-section")
-            } else {
-                icon
-            })
+            .child(icon)
             .child(
                 weight(name, 14., c, if on { 610. } else { 450. })
                     .truncate_middle()
@@ -226,80 +217,6 @@ impl Music {
                     ),
             );
         }
-        let mut server = col().grow(1.).min_w(0.).child(
-            weight(
-                if m.server.is_empty() {
-                    "Settings"
-                } else {
-                    &m.server
-                },
-                14.,
-                INK,
-                560.,
-            )
-            .truncate_middle()
-            .help_when_truncated(&m.server),
-        );
-        // Keep the playlist viewport fixed while a background sync runs.
-        let (icon, detail) = if m.sync.active() {
-            (self.activity(18.).key("sidebar-sync"), "Syncing…")
-        } else if self.updates.ready() {
-            (
-                self.icon_at(Package, INK, 18.).key("sidebar-update"),
-                "Update ready",
-            )
-        } else {
-            (self.icon_at(HardDrives, INK, 18.), m.username.as_str())
-        };
-        if !detail.is_empty() {
-            server = server.child(
-                label(detail, 12., DIM)
-                    .truncate_middle()
-                    .help_when_truncated(detail),
-            );
-        }
-        let mut gear = el()
-            .size(19., 19.)
-            .child(self.icon_at(GearSix, NAV_INK, 19.));
-        if self.pending_badge.visible() {
-            gear = gear.child(
-                el().key("pending-dot")
-                    .label("Changes pending")
-                    .help("Unsynced changes in Server & sync")
-                    .absolute(12., -4.)
-                    .size(11., 11.)
-                    .radius(5.5)
-                    .fill(rgb(INK))
-                    .border(2., rgb(SIDE)),
-            );
-        }
-        let mut footer = sidebar_button("server", A::Settings(Section::General));
-        let mut name = if m.server.is_empty() {
-            "Server settings".to_owned()
-        } else {
-            format!("Server settings for {}", m.server)
-        };
-        if m.sync.active() {
-            footer = footer.help(&m.progress);
-            name.push_str(&format!(", {}", m.progress));
-        } else if self.updates.ready() {
-            name.push_str(", update ready");
-        }
-        let footer = footer
-            .label(name)
-            .px(10.)
-            .gap(10.)
-            .h(56.)
-            .child(
-                line()
-                    .size(32., 32.)
-                    .center()
-                    .radius(9.)
-                    .fill(rgb(SELECT))
-                    .child(icon),
-            )
-            .child(server)
-            .child(gear);
         let mut sidebar = sidebar_frame(width, history, links)
             .child(popovers::divider().mx(10.).mt(12.).mb(10.))
             .child(head)
@@ -316,9 +233,60 @@ impl Music {
             sidebar = sidebar.child(label(&m.progress, 12., DIM).px(10.).py(8.))
         }
         sidebar
-            .child(popovers::divider().mx(10.))
-            .child(col().py(10.).child(footer))
+            .child(self.sidebar_actions())
             .child(self.resize_handle(Pane::Sidebar, width))
+    }
+
+    fn sidebar_actions(&self) -> El {
+        let indicator = |key| {
+            el().key(key)
+                .absolute(21., 3.)
+                .size(10., 10.)
+                .radius(5.)
+                .border(2., rgb(SIDE))
+                .fill(rgb(INK))
+        };
+        let tool = |key, action| sidebar_button(key, action).size(34., 34.).center();
+        let mut settings = tool("server", A::Settings(Section::General))
+            .label("Settings")
+            .child(self.icon_at(GearSix, NAV_INK, 19.));
+        if self.updates.ready() {
+            settings = settings
+                .label("Settings, update ready")
+                .help("Settings · Update ready")
+                .child(indicator("sidebar-update"));
+        }
+        let busy = self.m.sync.active();
+        let mut sync = tool("sidebar-sync", A::SyncLibrary).disabled(busy);
+        if busy {
+            let progress = if self.m.progress.is_empty() {
+                "Syncing…"
+            } else {
+                &self.m.progress
+            };
+            sync = sync
+                .label(progress)
+                .help(progress)
+                .child(self.activity(19.).key("sidebar-sync-spinner"));
+        } else {
+            sync = sync
+                .label("Sync library")
+                .child(self.icon_at(ArrowsClockwise, NAV_INK, 19.));
+        }
+        if self.pending_badge.visible() {
+            if !busy {
+                sync = sync
+                    .label("Sync library, changes pending")
+                    .help("Sync library · Unsynced changes in Server & sync");
+            }
+            sync = sync.child(indicator("pending-dot"));
+        }
+        line()
+            .key("sidebar-actions")
+            .py(8.)
+            .gap(3.)
+            .child(settings)
+            .child(sync)
     }
 
     pub(super) fn resize_handle(&self, pane: Pane, width: f32) -> El {
@@ -369,11 +337,7 @@ impl Music {
                 if d.phase == Phase::Down {
                     // Travel is in window points. Keep the initial bounds fixed
                     // even as the divider and the library move under the pointer.
-                    let limit = if s.m.settings.is_some() {
-                        max
-                    } else {
-                        max.min(width + s.layout.get().main - MAIN_MIN)
-                    };
+                    let limit = max.min(width + s.layout.get().main - MAIN_MIN);
                     d.set_data_xy([width, limit.floor().max(width)]);
                     return;
                 }

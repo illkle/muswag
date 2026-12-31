@@ -714,7 +714,7 @@ fn conflict_buttons_preserve_the_server_playlist_and_only_copy_on_request() -> R
         wait(&mut rt, &events, |m| {
             m.pending_changes.iter().all(|c| c.id() != "p")
         })?;
-        rt.click("back-to-library");
+        rt.click("close-settings");
         draw(&mut rt);
         assert!(rt.presented("pending-dot").is_none());
         drop(rt);

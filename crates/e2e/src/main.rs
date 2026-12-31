@@ -409,7 +409,7 @@ fn playlists(mut app: App, profile: &Path, faults: &Faults, client: &Client) -> 
     app.click("field-5")?;
     app.input(json!([{"type":"key","name":"a","cmd":true}]))?;
     app.type_text("0")?;
-    app.click("back-to-library")?;
+    app.click("close-settings")?;
     until("clearing the cache from playback settings", || {
         Ok(std::fs::read_dir(profile.join("audio"))?.next().is_none())
     })?;
@@ -440,6 +440,15 @@ fn playlists(mut app: App, profile: &Path, faults: &Faults, client: &Client) -> 
     app.wait("id:home-0-0 label:Fixture")?;
     app.wait("id:home-1-0 label:Fixture")?;
     println!("Passed playback scrobble and both Home lists");
+    let synced_at: u64 = db.load("synced_at")?;
+    app.click("sidebar-sync")?;
+    until("library sync from the sidebar", || {
+        Ok(db.load::<u64>("synced_at")? > synced_at
+            && app.find("id:sidebar-sync-spinner")?.is_none())
+    })?;
+    app.wait("id:home-0-0 label:Fixture")?;
+    ensure!(app.find("id:settings")?.is_none(), "sync opened settings");
+    println!("Passed sidebar sync without leaving Home");
     app.quit()
 }
 
@@ -531,7 +540,7 @@ fn favorites(app: &mut App, faults: &Faults, client: &Client, profile: &Path) ->
     })?;
     app.click("server")?;
     app.click("shortcut-Artists")?;
-    app.click("back-to-library")?;
+    app.click("close-settings")?;
     app.click("favorite-Artists")?;
     app.wait("id:artist-0")?;
     app.wait("id:artist-star label:'Remove Local Artist from favorites'")?;

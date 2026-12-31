@@ -54,6 +54,7 @@ const SCENES: &[&str] = &[
     "Queue selection",
     "Diagnostics",
     "Error log",
+    "Sidebar actions",
 ];
 const CASES: &[(&str, usize)] = &[
     ("Demo data", 12),
@@ -472,6 +473,12 @@ fn open(s: &mut Music, tx: &mut Tx, scene: &str, worst: bool) {
         }));
     }
     match scene {
+        "Sidebar actions" => {
+            s.updates = updates::Status::Ready("next".into(), None);
+            if worst {
+                s.act(A::SyncLibrary, tx);
+            }
+        }
         "Album menu" => s.act(A::AlbumMenu, tx),
         "Album actions" if n > 0 => {
             let id = m.item(0).unwrap().id.clone();

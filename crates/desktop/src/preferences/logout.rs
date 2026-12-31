@@ -38,7 +38,7 @@ impl Music {
             }
             details = self.pending_settings(details, true);
         }
-        let panel = surface(col())
+        surface(col())
             .key("logout-panel")
             .role("dialog")
             .label(&title)
@@ -51,19 +51,7 @@ impl Music {
                     .help_when_truncated(&title),
             )
             .child(details.scroll_bar_styled(bar_style()))
-            .child(self.logout_actions());
-        col()
-            .key(Section::Logout.anchor())
-            .size(width, height)
-            .fill(rgb(BG))
-            .center()
-            .child(
-                el().absolute(0., 0.)
-                    .w_full()
-                    .h(caption.max(44.))
-                    .window_drag(),
-            )
-            .child(panel)
+            .child(self.logout_actions())
     }
 
     fn logout_actions(&self) -> El {

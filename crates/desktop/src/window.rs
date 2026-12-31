@@ -153,10 +153,6 @@ impl Music {
         let l = m.layout_with_caption(width, caption);
         let pixel_scale = cx.env().scale * zoom;
         m.art.set_layout(pixel_scale, l.tile);
-        if let Some(section) = m.settings {
-            self.set_meter(false);
-            return scaled(self.settings(cx, section, width, h, l));
-        }
         let resized = self.layout.replace(l).main != l.main;
         let mut library = col()
             .key("library")
@@ -180,7 +176,8 @@ impl Music {
             cx.press_on_return();
             cx.tab_into_view();
         }
-        let use_shader = m.now.is_some() && cx.is_shader_ready(&playing::SHADER);
+        let use_shader =
+            m.settings.is_none() && m.now.is_some() && cx.is_shader_ready(&playing::SHADER);
         let running =
             use_shader && !cx.is_reduced_motion() && (m.playing || !self.indicator.paused());
 
@@ -304,7 +301,9 @@ impl Music {
         } else {
             app
         };
-        scaled(if let Some(dialog) = m.dialog {
+        scaled(if let Some(section) = m.settings {
+            self.settings(cx, app, section, width, h, l.caption_height)
+        } else if let Some(dialog) = m.dialog {
             self.with_panel(app, dialog, width, h, cx.is_reduced_motion())
         } else if let Some(source) = self.credit_menu
             && let Some(menu) = source.menu(self)

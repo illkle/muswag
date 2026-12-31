@@ -1226,7 +1226,7 @@ fn scrolled_tracks_pass_under_the_fixed_header() {
 }
 
 #[test]
-fn settings_replace_the_library_and_restore_its_scroll_position() {
+fn settings_overlay_preserves_the_library_and_its_scroll_position() {
     let mut rt = scene_size((900., 600.));
     rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., 8. * ROW));
     draw(&mut rt);
@@ -1243,7 +1243,9 @@ fn settings_replace_the_library_and_restore_its_scroll_position() {
     ] {
         rt.click(control);
         draw(&mut rt);
-        assert!(rt.presented("library").is_none());
+        assert!(rt.presented("library").is_some());
+        assert!(rt.presented("settings-scrim").is_some());
+        assert_eq!(rt.scroll_offset_f64("viewport").unwrap().1, 8. * ROW as f64);
         assert!(rt.state.m.dialog.is_none());
         assert_eq!(rt.state.m.settings, Some(section));
         let [x, y, w, h] = rt.presented(field).unwrap().0;
@@ -1254,7 +1256,7 @@ fn settings_replace_the_library_and_restore_its_scroll_position() {
     }
     key(&mut rt, Key::Escape, false, false);
     assert_eq!(rt.state.m.settings, Some(Section::ServerSync));
-    rt.click("back-to-library");
+    rt.click("close-settings");
     draw(&mut rt);
     assert!(rt.state.m.settings.is_none());
     assert_eq!(rt.state.m.view, View::songs());
@@ -1262,19 +1264,34 @@ fn settings_replace_the_library_and_restore_its_scroll_position() {
 }
 
 #[test]
-fn settings_use_the_library_sidebar_geometry() {
-    let mut rt = scene();
-    let rects = |rt: &Runtime<Music>, keys: [&str; 3]| keys.map(|key| rt.presented(key).unwrap().0);
-    let library = rects(&rt, ["Home", "Albums", "Artists"]);
-    rt.click("server");
-    draw(&mut rt);
-    assert_eq!(
-        rects(&rt, ["general", "playback-settings", "server-sync"]),
-        library
-    );
-    for key in ["reset-settings", "back-to-library"] {
-        let [x, _, w, h] = rt.presented(key).unwrap().0;
-        assert_eq!([x, w, h], [library[0][0], library[0][2], library[0][3]]);
+fn settings_are_centered_with_fixed_navigation_and_header() {
+    for (width, height) in [(900., 600.), (WIDTH, HEIGHT), (2000., 1000.)] {
+        let mut rt = scene_size((width, height));
+        rt.click("server");
+        draw(&mut rt);
+        rt.frame(0.3);
+        let [x, y, w, h] = rt.presented("settings").unwrap().0;
+        assert!(x > 12. && y > 16. && w <= 1280. && h <= 904.);
+        assert!((x * 2. + w - width).abs() <= 2.);
+        assert!((y * 2. + h - height).abs() <= 2.);
+        let fixed = |rt: &Runtime<Music>| {
+            ["general", "server-sync", "reset-settings", "close-settings"]
+                .map(|k| rt.presented(k).unwrap().0)
+        };
+        let before = fixed(&rt);
+        for [left, top, bw, bh] in before {
+            assert!(left > x && left + bw < x + w && top > y && top + bh < y + h);
+        }
+        let [left, top, ..] = rt.presented("settings-scroll").unwrap().0;
+        assert!(before[0][0] + before[0][2] <= left);
+        assert!(before[3][1] + before[3][3] <= top);
+        rt.update(|_, tx| tx.scroll_to_instant("settings-scroll", 0., 5000.));
+        draw(&mut rt);
+        assert_eq!(fixed(&rt), before);
+        rt.click("close-settings");
+        draw(&mut rt);
+        assert!(rt.state.m.settings.is_none());
+        assert_eq!(rt.presented_focus_key(), Some("server"));
     }
 }
 
@@ -1427,8 +1444,9 @@ fn settings_menu_fits_a_narrow_window_and_opens_above_the_last_row() {
     rt.click("preset-15");
     draw(&mut rt);
     assert_eq!(rt.state.m.prefs.favorites_minutes, 15);
-    let [_, reset, _, height] = rt.presented("reset-settings").unwrap().0;
-    assert!(reset + height <= rt.presented("back-to-library").unwrap().0[1]);
+    let [reset, y, width, _] = rt.presented("reset-settings").unwrap().0;
+    let [close, top, ..] = rt.presented("close-settings").unwrap().0;
+    assert!(reset + width <= close && (top - y).abs() < 1.);
 }
 
 #[test]
@@ -2108,7 +2126,7 @@ fn home_shelves_scroll_independently_and_open_the_visible_album() {
         assert!((rt.scroll_offset_f64(&shelf).unwrap().0 - end).abs() < 0.5);
         rt.click("server");
         draw(&mut rt);
-        rt.click("back-to-library");
+        rt.click("close-settings");
         draw(&mut rt);
         assert!((rt.scroll_offset_f64(&shelf).unwrap().0 - end).abs() < 0.5);
     }
@@ -2266,7 +2284,7 @@ fn favorite_links_open_the_same_filter_and_can_be_hidden_independently() {
         rt.click(&format!("shortcut-{section}"));
         draw(&mut rt);
     }
-    rt.click("back-to-library");
+    rt.click("close-settings");
     draw(&mut rt);
     assert!(rt.presented("favorite-Songs").is_none());
     for (kind, section, _) in Preferences::FAVORITE_LINKS {
@@ -2514,7 +2532,7 @@ fn unfiltering_keeps_a_selected_artist_visible_in_a_long_list() {
     assert!(y >= TOP && y + h <= HEIGHT - PLAYER);
     rt.click("server");
     draw(&mut rt);
-    rt.click("back-to-library");
+    rt.click("close-settings");
     draw(&mut rt);
     let [_, y, _, h] = rt.presented("artist-92").unwrap().0;
     assert!(y >= TOP && y + h <= HEIGHT - PLAYER);

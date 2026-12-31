@@ -236,10 +236,7 @@ impl Music {
             tx.scroll_key_to(Section::ServerSync.anchor(), 0.);
             tx.focus("logout", false);
         } else if was_settings && self.m.settings.is_none() {
-            tx.blur();
-            self.restore_inner_lists(tx);
-            tx.scroll_to_instant("viewport", 0., self.offset.get().offset[1]);
-            tx.scroll_to_instant("queue-scroll", 0., self.queue_offset.get().offset[1]);
+            tx.focus("server", false);
         } else if let Some(section) = jump {
             tx.blur();
             tx.scroll_key_to(section.anchor(), 0.);
@@ -251,6 +248,7 @@ impl Music {
         self.scroll(tx);
         if toggle_queue
             || was_menu
+            || was_settings != self.m.settings.is_some()
             || (old != self.m.dialog && (motion::dialog(old) || motion::dialog(self.m.dialog)))
             || (generation == self.m.generation
                 && was_settings == self.m.settings.is_some()

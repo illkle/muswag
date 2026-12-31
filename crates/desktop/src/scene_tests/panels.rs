@@ -51,8 +51,36 @@ fn dividers_follow_zoom_limits_and_cancel() {
     rt.click("server");
     draw(&mut rt);
     drag(&mut rt, "resize-sidebar", 110.);
+    assert_eq!(rt.state.layout.get().nav, NAV_MIN);
     key(&mut rt, Key::Escape, false, false);
+    settle(&mut rt);
+    drag(&mut rt, "resize-sidebar", 110.);
     assert_eq!(rt.state.layout.get().nav, NAV_MAX);
+}
+
+#[test]
+fn settings_capture_input_above_the_library() {
+    let mut rt = scene();
+    let (x, y) = rt.find("sidebar-sync").unwrap();
+    key(&mut rt, Key::Command(','), false, true);
+    settle(&mut rt);
+    assert_eq!(rt.state.m.settings, Some(Section::General));
+    assert_eq!(rt.presented_focus_key(), Some("general"));
+    key(&mut rt, Key::Tab, false, false);
+    assert_eq!(rt.presented_focus_key(), Some("playback-settings"));
+    key(&mut rt, Key::Command('r'), false, true);
+    let [left, top, w, h] = rt.presented("settings-scroll").unwrap().0;
+    rt.wheel(left + w / 2., top + h / 2., -180.);
+    settle(&mut rt);
+    assert!(rt.scroll_offset_f64("settings-scroll").unwrap().1 > 0.);
+    assert_eq!(rt.scroll_offset_f64("viewport").unwrap().1, 0.);
+    // Click through the dimmed margin where the sync button sits.
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert!(rt.state.m.settings.is_none());
+    assert!(!rt.state.m.sync.active());
+    assert_eq!(rt.presented_focus_key(), Some("server"));
 }
 
 #[test]
