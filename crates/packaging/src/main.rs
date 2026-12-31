@@ -33,7 +33,7 @@ fn windows(dir: &Path, input: &Path, version: &Version) -> Result<()> {
     )?;
 
     let exe = format!("muswag-Setup-{version}.exe");
-    feed::write(dir, version, "nightly.yml", &[&exe])
+    feed::write(dir, version, ".yml", &[&exe])
 }
 
 fn linux(dir: &Path, input: &Path, version: &Version) -> Result<()> {
@@ -89,7 +89,7 @@ fn linux(dir: &Path, input: &Path, version: &Version) -> Result<()> {
 
     let image = format!("muswag-{version}-x86_64.AppImage");
     appimage(dir, &binary, desktop, &image)?;
-    feed::write(dir, version, "nightly-linux.yml", &[&image, &deb])
+    feed::write(dir, version, "-linux.yml", &[&image, &deb])
 }
 
 fn appimage(dir: &Path, binary: &Path, desktop: &str, image: &str) -> Result<()> {
@@ -123,15 +123,26 @@ fn appimage(dir: &Path, binary: &Path, desktop: &str, image: &str) -> Result<()>
 }
 
 fn main() -> Result<()> {
-    let version = Version::parse(&env::var("MUSWAG_NIGHTLY_VERSION")?)?;
+    let version = Version::parse(
+        &env::var("MUSWAG_RELEASE_VERSION").or_else(|_| env::var("MUSWAG_NIGHTLY_VERSION"))?,
+    )?;
     ensure!(
-        version.pre.starts_with("nightly.") && version.build.is_empty(),
-        "expected a nightly version"
+        (version.pre.is_empty() || version.pre.starts_with("nightly.")) && version.build.is_empty(),
+        "expected a stable or nightly version"
     );
     let args: Vec<_> = env::args().skip(1).collect();
     let [platform, input] = args.as_slice() else {
-        bail!("usage: muswag-package <windows|linux> <binary-directory>");
+        bail!("usage: muswag-package <windows|linux|macos> <input-directory>");
     };
+    if platform == "macos" {
+        let zip = format!("muswag-{version}-arm64-mac.zip");
+        let dmg = format!("muswag-{version}-arm64.dmg");
+        let mut files = vec![zip.as_str()];
+        if version.pre.is_empty() {
+            files.push(&dmg);
+        }
+        return feed::write(Path::new(input), &version, "-mac.yml", &files);
+    }
     fs::create_dir_all("target/packaging/dist")?;
     let stage = tempfile::tempdir_in("target/packaging")?;
     match platform.as_str() {

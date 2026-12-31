@@ -4,13 +4,13 @@
 
 ## Setup
 
-1. Download a nightly from [GitHub Releases](https://github.com/illkle/muswag/releases). Choose the Apple silicon ZIP, Windows x64 Setup installer, or Linux x64 AppImage or Debian package.
+1. Download the [latest stable release](https://github.com/illkle/muswag/releases/latest) or a [nightly](https://github.com/illkle/muswag/releases). Choose the Apple silicon DMG or ZIP, Windows x64 Setup installer, or Linux x64 AppImage or Debian package.
 2. Install mpv 0.38 or newer for playback. On macOS, use `brew install mpv`. If muswag can't find mpv, click **Choose mpv…** on first launch or open **Settings → Playback → Playback engine → Options** later.
 3. Enter your server URL, username and password. For LMS, put your API key in the password field. The first sync downloads the library metadata and playlists.
 
-**Upgrading from Electron?** Sync pending edits before quitting the old app. On first launch, muswag imports the saved login from `muswag/library.db` and fetches the library from the server. Your local edits, queue, playback position and preferences stay in the old profile. If you've already used the native preview, the nightly opens that profile.
+**Upgrading from Electron?** Sync pending edits before quitting the old app. On first launch, muswag imports the saved login from `muswag/library.db` and fetches the library from the server. Your local edits, queue, playback position and preferences stay in the old profile. If you've already used the native preview, muswag opens that profile.
 
-Nightlies check for updates at launch. When **Update ready** appears, quit normally or choose **Settings → General → Install and restart**. Debian packages require confirmation in the system installer. On Windows, close muswag before uninstalling.
+Stable and nightly builds check their own channel at launch and verify the signature before installing an update. When **Update ready** appears, quit normally or choose **Settings → General → Install and restart**. Debian packages require confirmation in the system installer. On Windows, close muswag before uninstalling.
 
 ## Shortcuts
 
@@ -133,7 +133,7 @@ target/debug/muswag-e2e --bundle-smoke
 
 ### macOS
 
-Build a local preview with a separate bundle identifier and automatic updates disabled. It still shares the nightly profile by default.
+Build a local preview with a separate bundle identifier and automatic updates disabled. It still shares the native profile by default.
 
 ```sh
 cargo build --locked --release -p muswag
@@ -150,4 +150,4 @@ cargo build --locked -p muswag
 RUNNER_OS=Linux MUSWAG_NIGHTLY_VERSION=0.6.0-nightly.20000101.1 bash .github/scripts/package-nightly.sh target/debug
 ```
 
-The unsigned packages in `target/packaging/dist` can replace an installed copy. Test them on a disposable machine. The [nightly workflow](../.github/workflows/nightly.yml) handles release signing and publication.
+The unsigned packages in `target/packaging/dist` can replace an installed copy. Test them on a disposable machine. The [release workflow](../.github/workflows/nightly.yml) signs both channels on `master`. Leave `stable_version` empty for a nightly. For a stable release, update the [release notes](../.github/stable.md) and enter a higher version such as `0.6.0`. Verify the draft as described in [AGENTS.md](../AGENTS.md#distribution) before publishing it as Latest.

@@ -1,4 +1,4 @@
-//! Nightlies only. Local builds never consult the feed or replace an executable.
+//! Local builds never consult the feed or replace an executable.
 use super::{Music, Tx};
 use anyhow::{Context, Result, ensure};
 use ring::{digest, signature};
@@ -14,7 +14,11 @@ use std::{
 };
 use tempfile::TempDir;
 
-pub const NIGHTLY: Option<&str> = option_env!("MUSWAG_NIGHTLY_VERSION");
+pub const INSTALLED_VERSION: Option<&str> = match option_env!("MUSWAG_RELEASE_VERSION") {
+    Some(version) => Some(version),
+    None => option_env!("MUSWAG_NIGHTLY_VERSION"),
+};
+const LATEST: &str = "https://api.github.com/repos/illkle/muswag/releases/latest";
 const RELEASES: &str = "https://api.github.com/repos/illkle/muswag/releases?per_page=30";
 const DOWNLOAD: &str = "https://github.com/illkle/muswag/releases/download";
 
@@ -53,10 +57,18 @@ struct Release {
 }
 
 fn newest(feed: &[Release], installed: &Version) -> Option<Version> {
+    let nightly = !installed.pre.is_empty();
     feed.iter()
-        .filter(|r| r.prerelease && !r.draft)
+        .filter(|r| !r.draft && r.prerelease == nightly)
         .filter_map(|r| Version::parse(r.tag_name.strip_prefix('v')?).ok())
-        .filter(|v| v.pre.as_str().starts_with("nightly.") && v.build.is_empty() && v > installed)
+        .filter(|v| v.build.is_empty() && v > installed)
+        .filter(|v| {
+            if nightly {
+                v.pre.starts_with("nightly.")
+            } else {
+                v.pre.is_empty()
+            }
+        })
         .max()
 }
 
@@ -118,8 +130,14 @@ fn check(installed: &str, mut report: impl FnMut(Status)) -> Result<Option<(Stri
         .timeout_global(Some(Duration::from_secs(180)))
         .build()
         .into();
-    let feed: Vec<Release> = serde_json::from_slice(&get(&agent, RELEASES, 2_000_000)?)?;
-    let Some(version) = newest(&feed, &Version::parse(installed)?) else {
+    let installed = Version::parse(installed)?;
+    // A long stretch of nightlies can push stable off the first page.
+    let feed: Vec<Release> = if installed.pre.is_empty() {
+        vec![serde_json::from_slice(&get(&agent, LATEST, 2_000_000)?)?]
+    } else {
+        serde_json::from_slice(&get(&agent, RELEASES, 2_000_000)?)?
+    };
+    let Some(version) = newest(&feed, &installed) else {
         return Ok(None);
     };
     let base = format!("{DOWNLOAD}/v{version}");
@@ -398,11 +416,13 @@ impl Package {
 
 impl Music {
     pub fn check_updates(&mut self) {
-        let Some(installed) = NIGHTLY else { return };
+        let Some(installed) = INSTALLED_VERSION else {
+            return;
+        };
         self.updates = Status::Checking;
         let handle = self.handle.clone();
         let worker = std::thread::Builder::new()
-            .name("nightly-update".into())
+            .name("muswag-update".into())
             .spawn(move || {
                 let publish = |status| {
                     handle.update_if(move |s, tx| {
@@ -456,7 +476,7 @@ impl Music {
             && let Some(package) = pending.take()
             && let Err(error) = package.install(false)
         {
-            eprintln!("Nightly install failed: {error}");
+            eprintln!("Update install failed: {error}");
         }
     }
 }
@@ -504,6 +524,37 @@ mod tests {
     }
 
     #[test]
+    fn stable_rejects_drafts_prereleases_and_downgrades() -> Result<()> {
+        let stable = |tag: &str| Release {
+            tag_name: tag.into(),
+            prerelease: false,
+            draft: false,
+        };
+        let feed = [
+            stable("v0.5.2"),
+            stable("v0.6.1"),
+            stable("v0.7.0-nightly.1"),
+            stable("v0.7.0+local"),
+            Release {
+                prerelease: true,
+                ..stable("v0.7.0")
+            },
+            Release {
+                draft: true,
+                ..stable("v0.8.0")
+            },
+        ];
+        let latest = Version::parse("0.6.1")?;
+        assert_eq!(
+            newest(&feed, &Version::parse("0.6.0")?),
+            Some(latest.clone())
+        );
+        assert_eq!(newest(&feed, &latest), None);
+        assert_eq!(newest(&feed, &Version::parse("0.6.0-nightly.1")?), None);
+        Ok(())
+    }
+
+    #[test]
     fn only_newer_published_nightlies_are_eligible() {
         let release = |tag: &str| Release {
             tag_name: tag.into(),
@@ -533,7 +584,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    #[ignore = "requires a downloaded signed nightly in MUSWAG_UPDATE_FIXTURE"]
+    #[ignore = "requires a downloaded signed release in MUSWAG_UPDATE_FIXTURE"]
     fn signed_nightly_replaces_only_the_fixture() -> Result<()> {
         let root =
             PathBuf::from(std::env::var_os("MUSWAG_UPDATE_FIXTURE").context("Missing fixture")?);

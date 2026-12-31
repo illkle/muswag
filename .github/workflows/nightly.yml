@@ -1,11 +1,15 @@
-name: Rust nightly
+name: Rust releases
 on:
   schedule:
     - cron: '0 6 * * *'
   workflow_dispatch:
     inputs:
+      stable_version:
+        description: Stable version (e.g. 0.6.0). Leave empty for nightly. Stable builds always start as drafts.
+        type: string
+        required: false
       draft_only:
-        description: Leave the release in draft for manual verification
+        description: Leave the nightly in draft for manual verification
         type: boolean
         default: false
 
@@ -27,12 +31,26 @@ jobs:
         with:
           fetch-depth: 0
       - id: version
+        env:
+          STABLE_VERSION: ${{ inputs.stable_version }}
         run: |
+          set -euo pipefail
+          latest=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          if [[ -n "$STABLE_VERSION" ]]; then
+            [[ "$STABLE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 1
+            printf '%s\n' "$latest" "v$STABLE_VERSION" | sort -V -C -u || { echo "Stable version must increase"; exit 1; }
+            echo "version=$STABLE_VERSION" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "$GITHUB_EVENT_NAME" == schedule ]] && git tag --points-at HEAD --list 'v*-nightly.*' | grep -q .; then
             echo "This commit already has a nightly."
             exit 0
           fi
-          echo "version=0.6.0-nightly.$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+          IFS=. read -r major minor patch <<< "${latest#v}"
+          next="$major.$minor.$((patch + 1))"
+          # Keep native nightlies on 0.6.0 until the first stable Rust release.
+          if [[ "$latest" == v0.5.2 ]]; then next=0.6.0; fi
+          echo "version=$next-nightly.$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
 
   checks:
     needs: prepare
@@ -46,7 +64,7 @@ jobs:
     timeout-minutes: 60
     environment: release
     env:
-      MUSWAG_NIGHTLY_VERSION: ${{ needs.prepare.outputs.version }}
+      MUSWAG_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -77,15 +95,15 @@ jobs:
           MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
           MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
         run: bash .github/scripts/sign-nightly-macos.sh
-      - name: Archive macOS app and generate nightly-mac.yml
+      - name: Archive macOS app and generate update metadata
         if: runner.os == 'macOS'
         run: bash .github/scripts/archive-nightly-macos.sh
       - uses: actions/upload-artifact@v7
         with:
-          name: nightly-${{ runner.os }}
+          name: release-${{ runner.os }}
           path: |
             target/packaging/dist/muswag-*
-            target/packaging/dist/nightly*.yml
+            target/packaging/dist/*.yml
           if-no-files-found: error
           retention-days: 7
 
@@ -96,17 +114,17 @@ jobs:
     permissions:
       contents: write
     env:
-      MUSWAG_NIGHTLY_VERSION: ${{ needs.prepare.outputs.version }}
+      MUSWAG_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          pattern: nightly-*
+          pattern: release-*
           path: assets
           merge-multiple: true
-      - name: Check packages and sign the nightly checksums
+      - name: Check packages and sign the release checksums
         working-directory: assets
         env:
           MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
@@ -120,9 +138,14 @@ jobs:
           DRAFT_ONLY: ${{ inputs.draft_only }}
         run: |
           set -euo pipefail
-          tag="v$MUSWAG_NIGHTLY_VERSION"
-          gh release create "$tag" muswag-* nightly*.yml SHA256SUMS SHA256SUMS.sig \
-            --target "$GITHUB_SHA" --draft --prerelease --title "$MUSWAG_NIGHTLY_VERSION" --notes-file ../.github/nightly.md
-          if [[ "$DRAFT_ONLY" != true ]]; then
-            gh release edit "$tag" --draft=false --latest=false
+          tag="v$MUSWAG_RELEASE_VERSION"
+          if [[ "$MUSWAG_RELEASE_VERSION" == *-nightly.* ]]; then
+            gh release create "$tag" muswag-* nightly*.yml SHA256SUMS SHA256SUMS.sig \
+              --target "$GITHUB_SHA" --draft --prerelease --title "$MUSWAG_RELEASE_VERSION" --notes-file ../.github/nightly.md
+            if [[ "$DRAFT_ONLY" != true ]]; then
+              gh release edit "$tag" --draft=false --latest=false
+            fi
+          else
+            gh release create "$tag" muswag-* latest*.yml SHA256SUMS SHA256SUMS.sig \
+              --target "$GITHUB_SHA" --draft --title "$MUSWAG_RELEASE_VERSION" --notes-file ../.github/stable.md
           fi

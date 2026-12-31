@@ -24,7 +24,7 @@ impl Music {
     }
 
     pub(super) fn updates_row(&self, compact: bool) -> El {
-        let installed = updates::NIGHTLY.unwrap_or_default();
+        let installed = updates::INSTALLED_VERSION.unwrap_or_default();
         let ready = self.updates.ready();
         let (title, detail) = match &self.updates {
             Status::Local => ("Updates", "Automatic updates are off in local builds."),

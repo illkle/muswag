@@ -29,14 +29,22 @@ fn blockmap(bytes: &[u8]) -> Vec<u8> {
     .into_bytes()
 }
 
-pub fn write(dir: &Path, version: &Version, manifest: &str, files: &[&str]) -> Result<()> {
+pub fn write(dir: &Path, version: &Version, suffix: &str, files: &[&str]) -> Result<()> {
+    let channel = if version.pre.is_empty() {
+        "latest"
+    } else {
+        "nightly"
+    };
+    let manifest = format!("{channel}{suffix}");
     let mut yaml = format!("version: {version}\nfiles:\n");
     let mut primary = String::new();
     for name in files {
         let path = dir.join(name);
         let mut bytes = fs::read(&path)?;
         let mut extra = String::new();
-        if name.ends_with(".exe") {
+        if name.ends_with(".exe")
+            || (version.pre.is_empty() && (name.ends_with(".zip") || name.ends_with(".dmg")))
+        {
             let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
             gzip.write_all(&blockmap(&bytes))?;
             fs::write(dir.join(format!("{name}.blockmap")), gzip.finish()?)?;
@@ -80,6 +88,34 @@ mod tests {
     use serde_json::Value;
 
     #[test]
+    fn stable_feeds_use_latest_and_include_mac_blockmaps() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let version = Version::parse("0.6.0")?;
+        for (suffix, files) in [
+            (".yml", &["setup.exe"][..]),
+            ("-linux.yml", &["app.AppImage", "app.deb"]),
+            ("-mac.yml", &["app.zip", "app.dmg"]),
+        ] {
+            for file in files {
+                fs::write(dir.join(file), b"fixture")?;
+            }
+            write(dir, &version, suffix, files)?;
+            let yaml = fs::read_to_string(dir.join(format!("latest{suffix}")))?;
+            assert!(yaml.starts_with("version: 0.6.0\n"));
+            assert!(yaml.contains(&format!("path: {}\n", files[0])));
+            assert!(!dir.join(format!("nightly{suffix}")).exists());
+        }
+        for file in ["app.zip", "app.dmg", "setup.exe"] {
+            let map: Value = serde_json::from_reader(GzDecoder::new(fs::File::open(
+                dir.join(format!("{file}.blockmap")),
+            )?))?;
+            assert_eq!(map["files"][0]["sizes"], json!([7]));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn legacy_clients_can_read_both_blockmap_formats() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let dir = temp.path();
@@ -87,13 +123,8 @@ mod tests {
         for file in ["setup.exe", "app.AppImage", "app.deb"] {
             fs::write(dir.join(file), b"fixture")?;
         }
-        write(dir, &version, "nightly.yml", &["setup.exe"])?;
-        write(
-            dir,
-            &version,
-            "nightly-linux.yml",
-            &["app.AppImage", "app.deb"],
-        )?;
+        write(dir, &version, ".yml", &["setup.exe"])?;
+        write(dir, &version, "-linux.yml", &["app.AppImage", "app.deb"])?;
         let win: Value = serde_json::from_reader(GzDecoder::new(fs::File::open(
             dir.join("setup.exe.blockmap"),
         )?))?;

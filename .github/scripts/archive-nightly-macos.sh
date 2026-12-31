@@ -1,18 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-mkdir -p target/packaging/dist
-cd target/packaging/dist
-zip="muswag-$MUSWAG_NIGHTLY_VERSION-arm64-mac.zip"
-ditto -c -k --keepParent ../../release/nightly/muswag.app "$zip"
-sha512=$(openssl dgst -sha512 -binary "$zip" | openssl base64 -A)
-cat > nightly-mac.yml <<YAML
-version: $MUSWAG_NIGHTLY_VERSION
-files:
-  - url: $zip
-    sha512: $sha512
-    size: $(stat -f %z "$zip")
-path: $zip
-sha512: $sha512
-releaseDate: '$(date -u +%FT%TZ)'
-YAML
+version="$MUSWAG_RELEASE_VERSION"
+app=target/release/production/muswag.app
+dist=target/packaging/dist
+mkdir -p "$dist"
+ditto -c -k --keepParent "$app" "$dist/muswag-$version-arm64-mac.zip"
+if [[ "$version" != *-nightly.* ]]; then
+  stage=$(mktemp -d)
+  trap 'rm -rf "$stage"' EXIT
+  ditto "$app" "$stage/muswag.app"
+  ln -s /Applications "$stage/Applications"
+  hdiutil create -quiet -volname muswag -srcfolder "$stage" -format UDZO "$dist/muswag-$version-arm64.dmg"
+fi
+cargo run --locked -p muswag-package -- macos "$dist"

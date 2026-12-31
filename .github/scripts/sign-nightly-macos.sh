@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-app='target/release/nightly/muswag.app'
+app='target/release/production/muswag.app'
 identity=7341BDEE4BFD60D3F17072BE8F6A2038C67808F1
 [[ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" == com.muswag.desktop ]]
 [[ "$(uname -m)" == arm64 ]]
-[[ "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" == "$MUSWAG_NIGHTLY_VERSION" ]]
+[[ "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" == "$MUSWAG_RELEASE_VERSION" ]]
 
 keychain="$RUNNER_TEMP/nightly.keychain-db"
 p12="$RUNNER_TEMP/nightly.p12"
