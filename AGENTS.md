@@ -24,9 +24,9 @@ cargo test --locked -p muswag --features snap --bin muswag
 cargo test --locked -p muswag-library --lib player::tests -- --ignored
 ```
 
-The last test requires mpv and uses null audio. The `snap` tests run on Rune’s headless runtime without a server. Debug builds can also replay the scripts in `crates/desktop/scenes` with `--realtime --script` and `--snap`. Use a disposable profile. See README.md for the native end-to-end checks with Rune’s stdin inspector.
+The last test requires mpv and uses null audio. The `snap` tests run on Rune’s headless runtime without a server. Debug builds can also replay the scripts in `crates/desktop/scenes` with `--realtime --script` and `--snap`. Use a disposable profile. See the [native end-to-end checks](docs/guide.md#native-end-to-end-checks) for Rune’s stdin inspector.
 
-After changing Subsonic or sync behavior, check Navidrome, gonic and LMS separately. With Docker, ffmpeg and mpv installed, use the disposable fixtures in README.md. Set `MUSWAG_TEST_SERVER` to `navidrome`, `gonic` or `lms` for the command below. These fixtures need no account credentials. The server test streams via mpv, creates a playlist, updates it and deletes it.
+After changing Subsonic or sync behavior, check Navidrome, gonic and LMS separately. With Docker, ffmpeg and mpv installed, use the [disposable server fixtures](docs/guide.md#server-tests). Set `MUSWAG_TEST_SERVER` to `navidrome`, `gonic` or `lms` for the command below. These fixtures need no account credentials. The server test streams via mpv, creates a playlist, updates it and deletes it.
 
 For an existing disposable loopback fixture instead, unset `MUSWAG_TEST_SERVER` and set `MUSWAG_TEST_URL`, `MUSWAG_TEST_USER` and `MUSWAG_TEST_PASSWORD`. LMS takes an API key. The fixture needs artwork, a track longer than ten seconds and a user who can manage playlists.
 
