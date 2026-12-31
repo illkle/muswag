@@ -116,12 +116,12 @@ fn oldest_favorite_edit_only_counts_outstanding_revisions() -> Result<()> {
     )?;
     db.want_star(Media::Album, "b", true)?;
     let first = UNIX_EPOCH + Duration::from_millis(1_735_689_600_250);
-    assert_eq!(db.personal_pending(None)?.oldest_edit, Some(first));
+    assert_eq!(db.personal_pending()?.oldest_edit, Some(first));
     db.want_star(Media::Song, "a", false)?;
-    assert!(db.personal_pending(None)?.oldest_edit.unwrap() > first);
+    assert!(db.personal_pending()?.oldest_edit.unwrap() > first);
     db.want_star(Media::Album, "b", false)?;
     db.reconcile_stars()?;
-    assert!(db.personal_pending(None)?.oldest_edit.is_none());
+    assert!(db.personal_pending()?.oldest_edit.is_none());
     Ok(())
 }
 
@@ -313,7 +313,7 @@ fn saved_source_retains_unloaded_tracks_until_the_queue_is_replaced() -> Result<
 }
 
 #[test]
-fn rejected_listen_survives_detail_refresh_then_retry_counts_it_once() -> Result<()> {
+fn unsent_listen_survives_detail_refresh_then_retry_counts_it_once() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut db = Library::open(dir.path(), None)?;
     let r = Resource::Album("a".into());
@@ -325,10 +325,9 @@ fn rejected_listen_survives_detail_refresh_then_retry_counts_it_once() -> Result
     db.apply_personal(&r, response()?, 1)?;
     db.log_listen("s", 1, 35.)?;
     let listen = db.claim_listen()?.unwrap();
-    db.reject_listen(listen.seq)?;
+    db.fail_listen(listen.seq, ListenFailure::worker_unavailable())?;
     db.apply_personal(&r, response()?, 2)?;
-    let issue = db.personal_pending(None)?.issues.remove(0);
-    db.resolve_issue(&issue, true)?;
+    assert!(db.personal_pending()?.is_empty());
     let retry = db.claim_listen()?.unwrap();
     assert_eq!(retry.seq, listen.seq);
     db.finish_listen(retry.seq, true)?;
@@ -454,12 +453,12 @@ fn scrobble_distinguishes_denied_access_from_rejected_items() -> Result<()> {
     for _ in 0..3 {
         assert!(matches!(
             send().downcast_ref::<ListenRefused>(),
-            Some(ListenRefused::Access)
+            Some(refused) if refused.access_denied()
         ));
     }
     assert!(matches!(
         send().downcast_ref::<ListenRefused>(),
-        Some(ListenRefused::Rejected)
+        Some(ListenRefused::Subsonic(70))
     ));
     assert!(!send().is::<ListenRefused>());
     mock.join().unwrap();
@@ -525,7 +524,7 @@ fn detail_favorites_preserve_edits_and_rejection_does_not_block_other_items() ->
     db.apply_personal(&Resource::Album("z".into()), data, 1)?;
     assert_eq!(db.favorite_range(Media::Song, 0..3)?, ["a"]);
     assert!(db.is_starred(Media::Album, "z")?);
-    let pending = db.personal_pending(None)?;
+    let pending = db.personal_pending()?;
     assert_eq!(pending.issues.len(), 1);
     assert!(db.logout().is_err());
     db.resolve_issue(&pending.issues[0], true)?;
@@ -746,15 +745,170 @@ fn upgraded_outbox_skips_the_completed_listening_history() -> Result<()> {
     )?;
     drop(db);
     let mut db = Library::open(dir.path(), None)?;
-    let pending = db.personal_pending(None)?;
-    assert_eq!((pending.listens, pending.issues.len()), (3, 2));
+    assert!(db.personal_pending()?.is_empty());
+    assert_eq!(db.queued_listens()?, 1);
+    let diagnostics = db.diagnostics()?;
+    assert_eq!(diagnostics.len(), 2);
+    assert!(
+        diagnostics
+            .iter()
+            .all(|d| d.recorded.is_none() && d.status == ListenStatus::Local)
+    );
     {
-        let mut stmt = db.db.prepare(outbox::PENDING_LISTENS)?;
-        let latest = stmt.query_row([], |r| r.get::<_, i64>(1))?;
-        assert_eq!(latest, 10003);
+        let mut stmt = db
+            .db
+            .prepare("SELECT seq FROM listens WHERE delivery='pending' ORDER BY seq LIMIT 1")?;
+        let next = stmt.query_row([], |r| r.get::<_, i64>(0))?;
+        assert_eq!(next, 10002);
         assert_eq!(stmt.get_status(rusqlite::StatementStatus::FullscanStep), 0);
     }
     assert_eq!(db.claim_listen()?.unwrap().song, "b");
+    Ok(())
+}
+
+#[test]
+fn listen_diagnostics_upgrade_once_keep_favorites_and_never_block_logout() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Library::open(dir.path(), None)?;
+    db.want_star(Media::Song, "fav", true)?;
+    db.db.execute_batch(
+        "PRAGMA user_version=10;
+         DROP TABLE listen_diagnostics;
+         WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<120)
+         INSERT INTO listens SELECT i,'s','a',i,35,'uncertain' FROM n;
+         INSERT INTO listens VALUES (121,'r','a',121,35,'rejected'), (122,'p','a',122,35,'pending');",
+    )?;
+    drop(db);
+    for _ in 0..2 {
+        let mut db = Library::open(dir.path(), None)?;
+        db.recover_listens()?;
+        let rows = db.diagnostics()?;
+        assert_eq!(rows.len(), 100);
+        assert_eq!(
+            db.diagnostic_stats()?,
+            DiagnosticStats {
+                total: 121,
+                last_24h: 0
+            }
+        );
+        assert!(rows[0].reason.contains("rejected"));
+        assert_eq!(rows[0].recorded, None);
+        assert_eq!(db.personal_pending()?.edits, 1);
+        assert!(db.logout().is_err());
+    }
+    let mut db = Library::open(dir.path(), None)?;
+    assert_eq!(db.claim_listen()?.unwrap().seq, 122);
+    db.confirm_star(&db.next_star()?.unwrap())?;
+    db.logout()?;
+    assert!(db.diagnostics()?.is_empty());
+    assert_eq!(db.diagnostic_stats()?, DiagnosticStats::default());
+    assert!(db.claim_listen()?.is_none());
+    Ok(())
+}
+
+#[test]
+fn diagnostic_stats_use_a_rolling_day_and_survive_an_existing_trimmed_log() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Library::open(dir.path(), None)?;
+    db.log_listen("s", 1, 35.)?;
+    db.db.execute_batch(
+        "PRAGMA user_version=11;
+         DROP TRIGGER count_listen_error;
+         DROP TABLE listen_error_counts;
+         INSERT INTO listen_diagnostics(id,listen,occurred_at,reason) VALUES
+            (21,1,NULL,'legacy'),(22,1,unixepoch()-86400,'expired'),
+            (23,1,unixepoch()-86300,'yesterday'),(24,1,unixepoch(),'recent'),
+            (25,1,unixepoch(),'same second');",
+    )?;
+    drop(db);
+    let mut db = Library::open(dir.path(), None)?;
+    assert_eq!(
+        db.diagnostic_stats()?,
+        DiagnosticStats {
+            total: 25,
+            last_24h: 3
+        }
+    );
+    // Let the earlier failure age out without writing any new events.
+    db.db.execute(
+        "UPDATE listen_error_counts SET occurred_at=unixepoch()-86410
+                   WHERE occurred_at>0 AND errors=1",
+        [],
+    )?;
+    assert_eq!(
+        db.diagnostic_stats()?,
+        DiagnosticStats {
+            total: 25,
+            last_24h: 2
+        }
+    );
+    let seq = db.claim_listen()?.unwrap().seq;
+    db.fail_listen(seq, ListenFailure::shutdown())?;
+    assert_eq!(
+        db.diagnostic_stats()?,
+        DiagnosticStats {
+            total: 26,
+            last_24h: 3
+        }
+    );
+    assert_eq!(
+        db.db.query_row(
+            "SELECT errors FROM listen_error_counts WHERE occurred_at=0",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        23
+    );
+    db.clear_diagnostics()?;
+    assert_eq!(db.diagnostic_stats()?, DiagnosticStats::default());
+    Ok(())
+}
+
+#[test]
+fn diagnostics_are_bounded_safe_and_independent_of_delivery() -> Result<()> {
+    use std::time::Duration;
+    let dir = tempfile::tempdir()?;
+    let mut db = Library::open(dir.path(), None)?;
+    db.log_listen("private-id", 1, 35.)?;
+    let error = anyhow::Error::from(ureq::Error::Io(std::io::Error::new(
+        std::io::ErrorKind::ConnectionRefused,
+        "private-error-details",
+    )))
+    .context("private-request");
+    for ms in 1..=103 {
+        let seq = db.claim_listen()?.unwrap().seq;
+        db.fail_listen(
+            seq,
+            ListenFailure::request(&error, Duration::from_millis(ms)),
+        )?;
+    }
+    drop(db);
+    let mut db = Library::open(dir.path(), None)?;
+    let rows = db.diagnostics()?;
+    assert_eq!(rows.len(), 100);
+    assert_eq!(
+        db.diagnostic_stats()?,
+        DiagnosticStats {
+            total: 103,
+            last_24h: 103
+        }
+    );
+    assert_eq!(rows[0].elapsed_ms, Some(103));
+    assert_eq!(rows[99].elapsed_ms, Some(4));
+    assert!(rows[0].recorded.is_some());
+    assert!(rows[0].reason.contains("refused"));
+    assert_eq!(rows[0].status, ListenStatus::Queued);
+    assert!(!format!("{rows:?}").contains("private-"));
+    let seq = db.claim_listen()?.unwrap().seq;
+    db.finish_listen(seq, true)?;
+    assert_eq!(db.diagnostics()?[0].status, ListenStatus::Recovered);
+    assert_eq!(db.diagnostic_stats()?.total, 103);
+    db.log_listen("next", 2, 35.)?;
+    db.clear_diagnostics()?;
+    assert!(db.diagnostics()?.is_empty());
+    assert_eq!(db.diagnostic_stats()?, DiagnosticStats::default());
+    assert_eq!(db.claim_listen()?.unwrap().song, "next");
+    assert_eq!(db.counts()?[&Media::Song]["private-id"], 1);
     Ok(())
 }
 
@@ -775,10 +929,16 @@ fn offline_listens_resume_but_ambiguous_submissions_do_not() -> Result<()> {
     db.finish_listen(second.seq, true)?;
     assert!(db.claim_listen()?.is_none());
     assert_eq!(db.counts()?[&Media::Song]["a"], 1);
-    assert!(db.logout().is_err());
-    let issue = db.personal_pending(None)?.issues.remove(0);
-    db.resolve_issue(&issue, false)?;
+    assert!(db.diagnostics()?.is_empty());
+    db.recover_listens()?;
+    db.recover_listens()?;
+    let rows = db.diagnostics()?;
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].reason.contains("Previous session"));
+    assert_eq!(rows[0].status, ListenStatus::Local);
+    assert!(db.personal_pending()?.is_empty());
     db.logout()?;
+    assert!(db.diagnostics()?.is_empty());
     assert!(db.counts()?.is_empty());
     Ok(())
 }

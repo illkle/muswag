@@ -1,4 +1,125 @@
 use super::*;
+
+#[test]
+fn quitting_records_a_successful_reply_behind_the_shutdown_request() -> Result<()> {
+    let server = tiny_http::Server::http("127.0.0.1:0").map_err(anyhow::Error::from_boxed)?;
+    let dir = tempfile::tempdir()?;
+    let (mut state, _) = super::super::tests::state(dir.path())?;
+    state.client = Some(Client::new(Credentials::new(
+        &format!("http://{}", server.server_addr()),
+        "fixture",
+        "fixture",
+    )?)?);
+    state.db.log_listen("song", 1, 35.)?;
+    state.db.log_listen("backlog", 2, 35.)?;
+    let (tx, work) = unbounded();
+    state.tx = tx.clone();
+    state.submit_next()?;
+    let request = server
+        .recv_timeout(Duration::from_secs(3))?
+        .context("no listen")?;
+    ensure!(request.url() == "/rest/scrobble.view", "unexpected method");
+    tx.try_send(Request::Shutdown).unwrap();
+    request.respond(tiny_http::Response::from_string(
+        r#"{"subsonic-response":{"status":"ok"}}"#,
+    ))?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while work.len() < 2 {
+        ensure!(Instant::now() < deadline, "no reply");
+        thread::yield_now();
+    }
+    state.process(work)?;
+    state.db.recover_listens()?;
+    assert!(
+        state.db.diagnostics()?.is_empty(),
+        "a successful reply was lost during shutdown"
+    );
+    assert_eq!(state.db.claim_listen()?.unwrap().song, "backlog");
+    assert!(server.try_recv()?.is_none());
+    Ok(())
+}
+
+#[test]
+fn quitting_does_not_start_the_next_listen_when_a_reply_is_already_queued() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut state, _) = super::super::tests::state(dir.path())?;
+    state.client = Some(Client::new(Credentials::new(
+        "http://127.0.0.1:1",
+        "fixture",
+        "fixture",
+    )?)?);
+    state.db.log_listen("first", 1, 35.)?;
+    state.db.log_listen("second", 2, 35.)?;
+    let seq = state.db.claim_listen()?.unwrap().seq;
+    let (done, reply) = mpsc::channel();
+    done.send(Ok(())).unwrap();
+    state.personal.submitting = Some(Submission { seq, reply });
+    let (tx, work) = unbounded();
+    state.tx = tx.clone();
+    tx.try_send(Request::Personal(
+        state.personal.epoch,
+        Message::Submitted(seq),
+    ))
+    .unwrap();
+    tx.try_send(Request::Shutdown).unwrap();
+    tx.close();
+    state.process(work)?;
+    assert!(state.db.diagnostics()?.is_empty());
+    assert_eq!(state.db.claim_listen()?.unwrap().song, "second");
+    Ok(())
+}
+
+#[test]
+fn quitting_stops_waiting_for_a_hung_request_and_records_the_interruption() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut state, _) = super::super::tests::state(dir.path())?;
+    state.db.log_listen("song", 1, 35.)?;
+    let seq = state.db.claim_listen()?.unwrap().seq;
+    let (done, reply) = mpsc::channel();
+    state.personal.submitting = Some(Submission { seq, reply });
+    let (tx, work) = unbounded();
+    tx.try_send(Request::Shutdown).unwrap();
+    let start = Instant::now();
+    state.process(work)?;
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(done.send(Ok(())).is_err());
+    state.db.recover_listens()?;
+    let events = state.db.diagnostics()?;
+    assert_eq!(events.len(), 1);
+    assert!(events[0].reason.contains("App closed"));
+    assert!(state.db.claim_listen()?.is_none());
+    Ok(())
+}
+
+#[test]
+fn quitting_leaves_deferred_listens_for_the_next_session() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut state, _) = super::super::tests::state(dir.path())?;
+    state.client = Some(Client::new(Credentials::new(
+        "http://127.0.0.1:1",
+        "fixture",
+        "fixture",
+    )?)?);
+    let (tx, work) = unbounded();
+    state.tx = tx.clone();
+    state.deferred = Some(Deferred {
+        listens: vec![PendingListen {
+            id: "song".into(),
+            key: 1,
+            started: 1,
+            heard: 35.,
+        }],
+        ..Default::default()
+    });
+    tx.try_send(Request::Shutdown).unwrap();
+    state.process(work)?;
+    assert!(
+        state.db.claim_listen()?.is_some(),
+        "started a new submission while exiting"
+    );
+    Ok(())
+}
+
 #[test]
 fn late_favorites_do_not_undo_newer_stats_in_the_ui() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -36,7 +157,7 @@ fn replay_after_eof_starts_a_new_listen_for_the_same_queue_item() -> Result<()> 
         state.listen_tick(start, 0.)?;
         state.listen_tick(start + Duration::from_secs(16), 16.)?;
         state.playback(Update::Ended)?;
-        assert_eq!(state.db.personal_pending(None)?.listens, pass);
+        assert_eq!(state.db.queued_listens()?, pass);
     }
     Ok(())
 }
@@ -338,10 +459,20 @@ fn pending_reads_follow_the_last_open_page() -> Result<()> {
     Ok(())
 }
 
+fn reply(state: &mut State, seq: i64, result: Result<()>) -> Result<()> {
+    let (done, reply) = mpsc::channel();
+    done.send(
+        result.map_err(|error| api::ListenFailure::request(&error, Duration::from_millis(32))),
+    )
+    .unwrap();
+    state.personal.submitting = Some(Submission { seq, reply });
+    state.handle_personal(Message::Submitted(seq))
+}
+
 #[test]
 fn access_failure_preserves_the_backlog_and_unknown_outcome_is_not_replayed() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let (mut state, _) = super::super::tests::state(dir.path())?;
+    let (mut state, events) = super::super::tests::state(dir.path())?;
     for i in 1..=3 {
         state.db.log_listen("s", i, 35.)?;
     }
@@ -351,74 +482,75 @@ fn access_failure_preserves_the_backlog_and_unknown_outcome_is_not_replayed() ->
         "fixture",
         "fixture",
     )?)?);
-    state.handle_personal(Message::Submitted(
+    reply(
+        &mut state,
         first.seq,
-        Err(api::ListenRefused::Access.into()),
-    ))?;
+        Err(api::ListenRefused::Http(401).into()),
+    )?;
     state.submit_next()?;
     assert!(state.personal.submitting.is_none());
-    let pending = state.db.personal_pending(None)?;
-    assert_eq!(pending.listens, 3);
-    assert!(pending.issues.is_empty());
+    assert_eq!(state.db.queued_listens()?, 3);
+    assert!(state.db.personal_pending()?.is_empty());
     state.handle_personal(Message::ListenProbe(false))?;
     assert!(state.personal.submitting.is_none());
     state.handle_personal(Message::ListenProbe(true))?;
-    assert_eq!(state.personal.submitting, Some(first.seq));
-    state.handle_personal(Message::Submitted(
+    assert_eq!(state.personal.submitting.as_ref().unwrap().seq, first.seq);
+    reply(
+        &mut state,
         first.seq,
-        Err(anyhow::anyhow!("lost response")),
-    ))?;
+        Err(ureq::Error::StatusCode(502).into()),
+    )?;
     assert!(state.personal.submitting.is_none());
-    let issue = state.db.personal_pending(None)?.issues.remove(0);
-    assert!(!issue.retryable);
-    assert!(state.db.resolve_issue(&issue, true).is_err());
     let second = state.db.claim_listen()?.unwrap();
     assert_eq!(second.started, 2);
     state.client = None;
-    state.handle_personal(Message::Submitted(
+    reply(
+        &mut state,
         second.seq,
-        Err(api::ListenRefused::Rejected.into()),
-    ))?;
-    let rejected = state.db.personal_pending(None)?.issues.remove(1);
-    assert!(rejected.retryable);
-    state.resolve_personal(rejected, true)?;
-    assert_eq!(state.db.claim_listen()?.unwrap().started, 2);
+        Err(api::ListenRefused::Subsonic(70).into()),
+    )?;
+    assert_eq!(state.db.claim_listen()?.unwrap().started, 3);
+    let diagnostics = state.db.diagnostics()?;
+    assert_eq!(diagnostics.len(), 3);
+    for (row, code) in diagnostics
+        .iter()
+        .zip(["Subsonic 70", "HTTP 502", "HTTP 401"])
+    {
+        assert!(row.reason.contains(code));
+        assert_eq!(row.elapsed_ms, Some(32));
+    }
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .all(|e| matches!(e, Event::DiagnosticsChanged))
+    );
     Ok(())
 }
 
 #[test]
-fn logout_waits_for_both_writes_and_stops_on_uncertainty() -> Result<()> {
-    for success in [true, false] {
-        let dir = tempfile::tempdir()?;
-        let (mut state, _) = super::super::tests::state(dir.path())?;
-        let auth = Credentials::new("http://127.0.0.1:1", "fixture", "fixture")?;
-        state.db.login(&auth)?;
-        state.client = Some(Client::new(auth)?);
-        state.db.want_star(Media::Song, "a", true)?;
-        let star = state.db.next_star()?.unwrap();
-        state.personal.writing = true;
-        state.db.log_listen("a", 1, 35.)?;
-        let seq = state.db.claim_listen()?.unwrap().seq;
-        state.personal.submitting = Some(seq);
-        state.sync_logout()?;
-        state.flush_edits()?;
-        assert!(state.db.credentials()?.is_some());
-        state.handle_personal(Message::Star(star, Ok(())))?;
-        state.flush_edits()?;
-        assert!(state.db.credentials()?.is_some());
-        let reply = if success {
-            Ok(())
-        } else {
-            Err(anyhow::anyhow!("lost response"))
-        };
-        state.handle_personal(Message::Submitted(seq, reply))?;
-        assert_eq!(state.flush_edits().is_ok(), success);
-        assert_eq!(state.db.credentials()?.is_none(), success);
-        if !success {
-            assert!(state.db.claim_listen()?.is_none());
-            assert_eq!(state.db.personal_pending(None)?.issues.len(), 1);
-        }
-    }
+fn logout_waits_for_favorites_but_never_for_a_listen_or_probe() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut state, _) = super::super::tests::state(dir.path())?;
+    let auth = Credentials::new("http://127.0.0.1:1", "fixture", "fixture")?;
+    state.db.login(&auth)?;
+    state.client = Some(Client::new(auth)?);
+    state.db.want_star(Media::Song, "a", true)?;
+    let star = state.db.next_star()?.unwrap();
+    state.personal.writing = true;
+    state.db.log_listen("a", 1, 35.)?;
+    let seq = state.db.claim_listen()?.unwrap().seq;
+    let (done, reply) = mpsc::channel();
+    let epoch = state.personal.epoch;
+    state.personal.submitting = Some(Submission { seq, reply });
+    state.personal.probing = true;
+    state.sync_logout()?;
+    state.flush_edits()?;
+    assert!(state.db.credentials()?.is_some());
+    state.handle_personal(Message::Star(star, Ok(())))?;
+    state.flush_edits()?;
+    assert!(state.db.credentials()?.is_none());
+    assert!(done.send(Ok(())).is_err());
+    state.handle(Request::Personal(epoch, Message::Submitted(seq)))?;
+    assert!(state.db.diagnostics()?.is_empty());
     Ok(())
 }
 
@@ -612,7 +744,7 @@ fn deferred_listen_survives_track_change_without_marking_the_next_one_sent() -> 
     for seconds in [0, 16, 17] {
         state.listen_tick(start + Duration::from_secs(seconds), seconds as f64)?;
     }
-    assert_eq!(state.db.personal_pending(None)?.listens, 0);
+    assert_eq!(state.db.queued_listens()?, 0);
     assert!(state.queue.advance());
     state.playback(Update::Duration(35.))?;
     state.persist()?;
@@ -620,7 +752,7 @@ fn deferred_listen_survives_track_change_without_marking_the_next_one_sent() -> 
     tx.try_send(Request::Meter(false)).unwrap();
     tx.try_send(Request::Shutdown).unwrap();
     state.process(rx)?;
-    assert_eq!(state.db.personal_pending(None)?.listens, 1);
+    assert_eq!(state.db.queued_listens()?, 1);
     let clock: Clock = state.db.load("listen_clock")?;
     assert!(!clock.sent);
     assert_eq!(clock.key, state.queue.current.as_ref().map(|item| item.key));

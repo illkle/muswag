@@ -19,6 +19,8 @@ pub struct Faults {
     pub lose_create: AtomicBool,
     pub lose_update: AtomicBool,
     pub lose_scrobble: AtomicBool,
+    pub gateway_before: AtomicBool,
+    pub gateway_after: AtomicBool,
     pub creates: AtomicUsize,
     pub updates: AtomicUsize,
     pub scrobbles: AtomicUsize,
@@ -75,6 +77,7 @@ fn relay(mut socket: TcpStream, upstream: SocketAddr, state: &Faults) -> io::Res
     let stream = path.starts_with("/rest/stream.");
     // Count methods only. Never retain signed URLs, bodies or credentials.
     let method = path.split('.').next();
+    let listen = method == Some("/rest/scrobble");
     let lose = match method {
         Some("/rest/createPlaylist") => Some(&state.lose_create),
         Some("/rest/updatePlaylist") => Some(&state.lose_update),
@@ -129,13 +132,21 @@ fn relay(mut socket: TcpStream, upstream: SocketAddr, state: &Faults) -> io::Res
             b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
         );
     }
+    const BAD_GATEWAY: &[u8] =
+        b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+    if listen && state.gateway_before.swap(false, SeqCst) {
+        return socket.write_all(BAD_GATEWAY);
+    }
     let mut server = TcpStream::connect(upstream)?;
     server.set_read_timeout(Some(Duration::from_secs(15)))?;
     write!(server, "{request}Connection: close\r\n\r\n")?;
     server.write_all(&body)?;
     // Let the upstream finish the mutation, then close the client connection
     // without sending a status line. The flag doubles as a completion signal.
-    if let Some(flag) = lose.filter(|flag| flag.load(SeqCst)) {
+    if listen && state.gateway_after.swap(false, SeqCst) {
+        io::copy(&mut server, &mut io::sink())?;
+        socket.write_all(BAD_GATEWAY)?;
+    } else if let Some(flag) = lose.filter(|flag| flag.load(SeqCst)) {
         io::copy(&mut server, &mut io::sink())?;
         flag.store(false, SeqCst);
     } else {

@@ -48,8 +48,7 @@ pub(super) fn sidebar_frame(width: f32, header: El, links: El) -> El {
 }
 
 impl Music {
-    // Automatic listen submissions stay in Server & sync. Only explicit
-    // playlist and favorite edits need a delayed reminder in the library.
+    // Only explicit playlist and favorite edits need a delayed reminder.
     pub(super) fn oldest_edit(&self) -> Option<SystemTime> {
         self.m
             .oldest_playlist_edit

@@ -57,9 +57,21 @@ Browse, search and edit playlists offline. Fully cached tracks also play offline
 
 Playlist edits and favorites survive restarts and catalog refreshes. If an edit fails, review it in **Settings → Server & sync**. **Retry** sends it again. **Use server** discards your local change. For playlist conflicts, **Save as copy** keeps a separate playlist. Another client can still change a playlist during an update, so keep a copy of important edits.
 
-For tracks longer than 30 seconds, muswag submits a listen after half the track or four minutes of playback, whichever comes first. If the server may have received a listen but the reply was lost, **Keep local** acknowledges it without risking a duplicate.
+### Listen sync and diagnostics
 
-**Sync and log out** waits for pending changes and listens. If any remain unresolved, you stay signed in. **Discard changes and log out** drops pending changes. Signing out clears the saved login, local library and cached audio. The old Electron login won't be imported again.
+For tracks longer than 30 seconds, muswag submits a listen after half the track or four minutes of playback, whichever comes first. This happens in the background. Listen sync never asks you to resolve a conflict or holds up logout.
+
+**Settings → Diagnostics** shows the total number of listen sync errors on this device since the last reset and the number in the last 24 hours. Each failed attempt counts once, even if a retry succeeds. Errors without a recorded time count only toward the total.
+
+Select **View log** to open the 100 most recent errors in a separate dialog. This limit only applies to the details. Entries show the reason, current status and, when available, the local event time, request duration and track. The playback start time is separate. Press Escape to return to the counts. **Clear log** removes the entries and resets both counts without changing your listening history or retry queue.
+
+When a request could not be sent, muswag queues it for retry. A proxy can return HTTP 502 even after the server counted the play. If the result is unknown, muswag keeps the listen locally and skips automatic resubmission to avoid a duplicate. Older profiles may have entries with no recorded cause or event time.
+
+### Logging out
+
+Open **Settings → Server & sync → Log out**. You can resolve rejected favorites and playlist conflicts in the confirmation. **Sync and log out** waits for those edits to finish. If an edit fails, you stay signed in. **Discard and log out** drops the pending edits shown in the confirmation.
+
+Logging out clears the saved login, local library, cached audio, queue, listening history (including any unsent listens) and diagnostics on this device. Music and saved changes stay on the server. The old Electron login won’t be imported again.
 
 ### Storage
 
@@ -114,6 +126,8 @@ Install Docker, ffmpeg and mpv. Each run starts a disposable server, syncs its l
 ### Native end-to-end checks
 
 With the same dependencies, build both debug binaries. The runner launches the desktop with a temporary profile and null audio, then drives it through Rune's stdin inspector. It checks playback, offline edits, recovery after a restart and the resulting server state.
+
+The runner also simulates two identical HTTP 502 replies. In one case the proxy stops the request before it reaches the server. In the other it replaces a successful reply. The test checks the server's play count, both diagnostic entries and logout without a duplicate submission.
 
 ```sh
 cargo build --locked -p muswag -p muswag-e2e

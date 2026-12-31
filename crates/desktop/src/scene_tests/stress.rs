@@ -52,6 +52,8 @@ const SCENES: &[&str] = &[
     "Song actions + queue",
     "Album actions",
     "Queue selection",
+    "Diagnostics",
+    "Error log",
 ];
 const CASES: &[(&str, usize)] = &[
     ("Demo data", 12),
@@ -574,17 +576,49 @@ fn open(s: &mut Music, tx: &mut Tx, scene: &str, worst: bool) {
                 s.m.error = ERROR.into();
             }
         }
+        "Diagnostics" | "Error log" => {
+            use muswag_library::personal::{Diagnostic, DiagnosticStats, ListenStatus};
+            s.act(A::Settings(Section::Diagnostics), tx);
+            let recent = n.div_ceil(4);
+            s.m.diagnostic_stats = Some(Ok(DiagnosticStats {
+                total: n as i64,
+                last_24h: recent as i64,
+            }));
+            if scene == "Error log" {
+                s.act(A::OpenDiagnosticLog, tx);
+                let rows = (0..n.min(100))
+                    .map(|i| {
+                        let (reason, status) = [
+                            ("HTTP 502 · Bad Gateway", ListenStatus::Local),
+                            ("Network I/O · connection refused", ListenStatus::Recovered),
+                            ("Subsonic 40 · Access denied", ListenStatus::Queued),
+                            (
+                                "Previous session ended before saving a reply",
+                                ListenStatus::Local,
+                            ),
+                        ][i % 4];
+                        let day = if i < recent { 31 } else { 29 };
+                        Diagnostic {
+                            recorded: Some(format!("2026-12-{day} 10:{:02}:23", 59 - i % 56)),
+                            started: format!("2026-12-{day} 10:{:02}:05", 56 - i % 56),
+                            track: Some(s.m.item(i).unwrap().title.clone()),
+                            reason: reason.into(),
+                            elapsed_ms: (i % 4 != 3).then_some(if worst { 45_000 } else { 246 }),
+                            status,
+                        }
+                    })
+                    .collect();
+                s.m.diagnostics = Some(Ok(rows));
+            }
+        }
         "Setup" => m.dialog = Some(Dialog::Setup),
         "Download" | "Update ready" | "Syncing" | "General" | "Reset" | "Playback"
         | "Engine menu" | "Server" | "Pending" | "Intervals" | "Invalid interval" | "Logout" => {
-            if n > 0 && (worst || n == 1 || scene == "Pending") {
+            if n > 0 && (worst || (n == 1 && scene != "Logout") || scene == "Pending") {
                 m.personal_pending.edits = if worst { 1284 } else { 1 };
-                m.personal_pending.listens = if worst { 1_000_000 } else { 1 };
                 for i in 0..if worst { 2 } else { 1 } {
                     m.personal_pending.issues.push(Issue {
                         revision: i as i64 + 1,
-                        listen: false,
-                        retryable: true,
                         title: m.item(i).unwrap().title.clone(),
                     });
                 }
@@ -595,8 +629,22 @@ fn open(s: &mut Music, tx: &mut Tx, scene: &str, worst: bool) {
                 });
                 m.playlist_issues.insert(
                     "list-0".into(),
-                    "This playlist was changed on another device.".into(),
+                    PlaylistIssue {
+                        message: "This playlist was changed on another device.".into(),
+                        retrying: false,
+                    },
                 );
+            }
+            if scene == "Logout" && !worst && (n == 1 || n > 1000) {
+                m.personal_pending.edits = n as i64;
+                if n > 1000 {
+                    for i in 0..50 {
+                        m.personal_pending.issues.push(Issue {
+                            revision: i as i64 + 1,
+                            title: m.item(i).unwrap().title.clone(),
+                        });
+                    }
+                }
             }
             let section = match scene {
                 "Download" | "Update ready" | "General" | "Reset" => Section::General,
@@ -734,6 +782,93 @@ fn render(scene: &'static str, case: usize, size: usize, path: &Path) {
     let pixels = rt.capture_subtree_pixels("capture").unwrap();
     let (width, height) = pixels.size();
     image::save_buffer(path, &pixels.rgba(), width, height, image::ColorType::Rgba8).unwrap();
+}
+
+#[test]
+fn diagnostics_empty_and_single_error_dialogs_fit_their_contents() {
+    for n in [0, 1] {
+        let mut rt = scene_size((900., 600.));
+        rt.update(|s, tx| {
+            s.m = fixture("Error log", n, false);
+            open(s, tx, "Error log", false);
+        });
+        draw(&mut rt);
+        let [_, y, _, h] = rt.presented("diagnostic-log").unwrap().0;
+        assert!(h < 260.);
+        let key = if n == 0 {
+            "diagnostics-empty"
+        } else {
+            "diagnostic-0"
+        };
+        let [_, top, _, row] = rt.presented(key).unwrap().0;
+        assert!(top > y && top + row < y + h);
+        assert_eq!(rt.presented("clear-diagnostics").is_some(), n == 1);
+        rt.click("close-log");
+        draw(&mut rt);
+        assert_eq!(rt.state.m.dialog, None);
+        assert_eq!(rt.state.m.settings, Some(Section::Diagnostics));
+    }
+}
+
+#[test]
+fn diagnostics_log_scrolls_independently_and_returns_to_the_summary() {
+    let mut rt = scene_size((900., 600.));
+    rt.update(|s, tx| {
+        s.m = fixture("Error log", 1284, false);
+        open(s, tx, "Error log", false);
+    });
+    draw(&mut rt);
+    let controls = |rt: &Runtime<Music>| {
+        ["clear-diagnostics", "close-log"].map(|key| rt.presented(key).unwrap().0)
+    };
+    let pinned = controls(&rt);
+    let behind = rt.scroll_offset_f64("diagnostics-scroll");
+    rt.update(|_, tx| tx.scroll_to_instant("log-scroll", 0., 1e6));
+    draw(&mut rt);
+    assert!(rt.scroll_offset_f64("log-scroll").unwrap().1 > 0.);
+    assert_eq!(behind, rt.scroll_offset_f64("diagnostics-scroll"));
+    assert_eq!(controls(&rt), pinned);
+    let [_, y, _, h] = rt.presented("log-scroll").unwrap().0;
+    let [_, last, _, row] = rt.presented("diagnostic-99").unwrap().0;
+    assert!(last >= y && last + row <= y + h);
+    key(&mut rt, Key::Escape, false, false);
+    assert_eq!(rt.state.m.settings, Some(Section::Diagnostics));
+    assert!(rt.state.m.diagnostics.is_none());
+    assert!(rt.state.m.dialog.is_none());
+    assert_eq!(rt.presented_focus_key(), Some("open-log"));
+    let elements = rt.elements();
+    for text in ["1,284", "321", "Total errors", "Last 24 hours"] {
+        assert!(elements.iter().any(|e| e.text.as_deref() == Some(text)));
+    }
+}
+
+#[test]
+fn logout_keeps_the_decision_visible_while_reviewing_a_long_list() {
+    let mut rt = scene_size((900., 600.));
+    rt.update(|s, tx| {
+        s.m = fixture("Logout", 1284, false);
+        open(s, tx, "Logout", false);
+    });
+    draw(&mut rt);
+    let actions =
+        |rt: &Runtime<Music>| ["cancel", "discard-logout"].map(|key| rt.presented(key).unwrap().0);
+    let original = actions(&rt);
+    let [_, y, _, h] = rt.presented("logout-details").unwrap().0;
+    for [x, top, w, height] in original {
+        assert!(x > 0. && x + w < 900. && top >= y + h && top + height < 600.);
+    }
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("1,284 favorite changes pending"))
+    );
+    rt.update(|_, tx| tx.scroll_to_instant("logout-details", 0., 1e6));
+    draw(&mut rt);
+    assert!(rt.scroll_offset_f64("logout-details").unwrap().1 > 0.);
+    assert_eq!(original, actions(&rt));
+    key(&mut rt, Key::Escape, false, false);
+    assert_eq!(rt.state.m.settings, Some(Section::ServerSync));
+    assert_eq!(rt.presented_focus_key(), Some("logout"));
 }
 
 #[test]

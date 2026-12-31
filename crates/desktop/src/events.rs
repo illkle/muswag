@@ -50,7 +50,10 @@ impl<I> Model<I> {
                 self.playlist_issues = issues;
                 self.oldest_playlist_edit = oldest;
             }
-            Event::LoggingOut(active) => self.logging_out = active,
+            Event::LogoutFailed(error) => {
+                self.logout_status = None;
+                self.error = error;
+            }
             Event::Stats(counts, home) => {
                 for (kind, values) in counts {
                     self.counts.entry(kind).or_default().extend(values);
@@ -111,6 +114,24 @@ impl<I> Model<I> {
                 }
             }
             Event::PersonalPending(pending) => self.personal_pending = pending,
+            Event::DiagnosticsChanged => {
+                if self.settings == Some(Section::Diagnostics) {
+                    self.send(Request::DiagnosticStats);
+                    if self.dialog == Some(Dialog::DiagnosticLog) {
+                        self.send(Request::Diagnostics { clear: false });
+                    }
+                }
+            }
+            Event::DiagnosticStats(stats) => {
+                if self.settings == Some(Section::Diagnostics) {
+                    self.diagnostic_stats = Some(stats);
+                }
+            }
+            Event::Diagnostics(rows) => {
+                if self.dialog == Some(Dialog::DiagnosticLog) {
+                    self.diagnostics = Some(rows);
+                }
+            }
             Event::PersonalError(r) => {
                 self.failures.insert(r);
             }
@@ -324,7 +345,9 @@ impl<I> Model<I> {
         self.playlist_comments = true;
         self.unplayable.clear();
         self.playlist_issues.clear();
-        self.logging_out = false;
+        self.logout_status = None;
+        self.diagnostic_stats = None;
+        self.diagnostics = None;
         self.cover_cache = CoverCache::Idle;
         self.audio_cache_warning = None;
         self.sync = SyncState::default();

@@ -10,6 +10,7 @@ pub enum Dialog {
     SidebarMenu(i32, i32),
     Setup,
     ResetSettings,
+    DiagnosticLog,
     Create,
     Edit,
     Delete,
@@ -98,7 +99,7 @@ impl<I> Model<I> {
                 self.dialog = Some(dialog);
             }
             A::Cancel => {
-                if !self.logging_out && !self.url.is_empty() {
+                if self.logout_status.is_none() && !self.url.is_empty() {
                     self.dialog = None;
                     self.form = Form::default()
                 }

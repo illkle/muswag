@@ -1,6 +1,7 @@
 //! Only this worker mutates playlist state. Network threads receive immutable plans,
 // never the live queue of local edits. Playback and browsing remain available.
 use super::*;
+use crate::PlaylistIssue;
 use muswag_library::playlists::{Operation, Plan, Remote};
 use std::time::SystemTime;
 
@@ -27,10 +28,22 @@ impl State {
         self.writes.queued = !pending.is_empty() || self.writes.logout;
         for edit in pending {
             oldest = Some(oldest.map_or(edit.queued_at, |time| time.min(edit.queued_at)));
-            if let Some(issue) = edit.issue {
-                issues.insert(edit.id, issue);
+            if let Some(message) = edit.issue {
+                issues.insert(
+                    edit.id,
+                    PlaylistIssue {
+                        message,
+                        retrying: false,
+                    },
+                );
             } else if let Some(retry) = self.writes.pauses.get(&edit.id) {
-                issues.insert(edit.id, retry.message.clone());
+                issues.insert(
+                    edit.id,
+                    PlaylistIssue {
+                        message: retry.message.clone(),
+                        retrying: true,
+                    },
+                );
             }
         }
         self.emit(Event::PlaylistIssues(issues, oldest));
@@ -151,16 +164,25 @@ impl State {
             self.writes.wakeup = Some(at);
         }
         if self.writes.logout {
-            if self.personal_busy() {
+            if self.favorite_edits_busy() {
                 self.writes.queued = true;
                 return Ok(());
             }
-            self.cancel_sync_logout();
             ensure!(
                 pending.is_empty(),
-                "Resolve unsynced playlist edits before logging out"
+                "Playlist changes couldn’t sync. You’re still signed in."
             );
-            self.handle(Request::Logout)?;
+            let remaining = self.db.personal_pending()?;
+            if !remaining.is_empty() {
+                let message = if !remaining.issues.is_empty() {
+                    "The server rejected a favorite change. You’re still signed in."
+                } else {
+                    "Couldn’t sync favorites. Check your connection and try again."
+                };
+                self.emit(Event::PersonalPending(remaining));
+                bail!(message);
+            }
+            self.logout(vec![])?;
         }
         Ok(())
     }
@@ -315,17 +337,12 @@ impl State {
         self.schedule_edits()
     }
 
-    pub(super) fn cancel_sync_logout(&mut self) {
-        if std::mem::take(&mut self.writes.logout) {
-            self.emit(Event::LoggingOut(false));
-        }
-    }
-
     pub(super) fn sync_logout(&mut self) -> Result<()> {
-        ensure!(self.client.is_some(), "Sign in before syncing playlists");
-        self.retry_personal()?;
+        ensure!(self.client.is_some(), "Sign in before syncing changes");
+        if !self.db.personal_pending()?.is_empty() {
+            self.retry_favorites()?;
+        }
         self.writes.logout = true;
-        self.emit(Event::LoggingOut(true));
         self.writes.pauses.clear();
         self.writes.queued = true;
         Ok(())
@@ -402,11 +419,11 @@ fn edits_continue_during_a_refresh_and_failed_signout_keeps_the_outbox() -> Resu
     assert!(state.logout(stale).is_err());
     state.sync_logout()?;
     state.failed_write("p".into(), anyhow::anyhow!("offline"))?;
-    assert!(state.flush_edits().is_err());
+    state.dispatch(Request::FlushEdits);
     assert!(!state.writes.logout && state.writes.running.is_none());
     assert!(
         std::iter::from_fn(|| rx.try_recv().ok())
-            .any(|event| matches!(event, Event::LoggingOut(false)))
+            .any(|event| matches!(event, Event::LogoutFailed(_)))
     );
     assert!(state.db.credentials()?.is_some());
     let latest = state.db.pending()?;

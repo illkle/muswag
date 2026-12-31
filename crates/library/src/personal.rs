@@ -6,6 +6,11 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
+mod diagnostics;
+pub(crate) use diagnostics::trim_log;
+pub use diagnostics::{
+    Diagnostic, DiagnosticStats, ListenFailure, ListenFailureKind, ListenStatus,
+};
 mod filtered;
 mod outbox;
 pub use filtered::{FavoriteIndex, FavoriteOrder};

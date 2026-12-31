@@ -62,7 +62,7 @@ impl Library {
         )?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 10, "This library requires a newer Muswag");
+        ensure!(version <= 12, "This library requires a newer Muswag");
         if version == 0 {
             tx.execute_batch(SCHEMA)?;
             if let Some(path) = legacy
@@ -111,6 +111,15 @@ impl Library {
             tx.execute_batch(include_str!("search/triggers.sql"))?;
             tx.pragma_update(None, "user_version", 10)?;
         }
+        if version < 11 {
+            tx.execute_batch(include_str!("diagnostics.sql"))?;
+            tx.pragma_update(None, "user_version", 11)?;
+        }
+        if version < 12 {
+            tx.execute_batch(include_str!("diagnostic_counts.sql"))?;
+            crate::personal::trim_log(&tx)?;
+            tx.pragma_update(None, "user_version", 12)?;
+        }
         // Older clients saved playlist edits without a timestamp. Start the
         // reminder delay once and preserve both the journal and rowid order.
         tx.execute(
@@ -154,7 +163,7 @@ impl Library {
         if switching {
             ensure!(
                 crate::catalog::pending(&tx)?.is_empty()
-                    && crate::personal::pending(&tx, None)?.is_empty(),
+                    && crate::personal::pending(&tx)?.is_empty(),
                 "Resolve pending changes before changing accounts"
             );
             clear(&tx)?;
@@ -182,12 +191,12 @@ impl Library {
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         ensure!(
-            &crate::personal::pending(&tx, None)? == personal,
-            "Review pending favorites and listens before logging out"
+            &crate::personal::pending(&tx)? == personal,
+            "Pending favorites changed. Review them and try again."
         );
         ensure!(
             crate::catalog::pending(&tx)? == expected,
-            "Review the latest playlist edits before signing out"
+            "Pending playlist edits changed. Review them and try again."
         );
         clear(&tx)?;
         tx.execute("DELETE FROM credentials", [])?;
@@ -284,6 +293,7 @@ fn clear(db: &Connection) -> Result<()> {
     db.execute_batch(
         "DELETE FROM playlists; DELETE FROM edits;
         DELETE FROM favorites; DELETE FROM favorite_edits; DELETE FROM play_stats;
+        DELETE FROM listen_diagnostics; DELETE FROM listen_error_counts;
         DELETE FROM listens; DELETE FROM refresh_times;
         DELETE FROM favorite_changes; DELETE FROM queue_source; DELETE FROM album_updates;
         DELETE FROM song_deletions; DELETE FROM artist_pages;
@@ -380,7 +390,7 @@ mod tests {
         assert_eq!(
             db.db
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))?,
-            10
+            12
         );
         assert!(
             db.db
@@ -550,7 +560,7 @@ mod tests {
             );
             assert_eq!(w.snapshot(), 0);
             assert!(db.stars()?.is_empty());
-            assert!(db.personal_pending(None)?.is_empty());
+            assert!(db.personal_pending()?.is_empty());
         }
         Ok(())
     }
@@ -630,8 +640,8 @@ mod tests {
                 let w = db.load_queue()?.window.unwrap();
                 assert_eq!(serde_json::to_value(&w.source)?, expected);
                 assert_eq!(db.queued_source(w.snapshot(), 0..10)?, ["a", "b"]);
-                let pending = db.personal_pending(None)?;
-                assert_eq!((pending.edits, pending.listens), (1, 1));
+                let pending = db.personal_pending()?;
+                assert_eq!((pending.edits, db.queued_listens()?), (1, 1));
                 assert_eq!(db.artist_extras("artist")?[0].id, "new");
                 assert!(db.fresh(&crate::personal::Resource::Favorites, 1, 124)?);
                 if version == 8 {
@@ -682,7 +692,7 @@ mod tests {
         let song = crate::personal::Media::Song;
         assert_eq!(db.favorite_range(song, 0..10)?, ["c", "b"]);
         assert_eq!(db.favorite_page(song, 0, 10)?.1, 2);
-        assert_eq!(db.personal_pending(None)?.edits, 2);
+        assert_eq!(db.personal_pending()?.edits, 2);
         Ok(())
     }
 

@@ -3,6 +3,7 @@
 use super::*;
 use muswag_library::personal::{self as api, Media, Resource};
 use std::collections::{HashSet, VecDeque};
+use std::sync::mpsc;
 
 pub enum Message {
     Read {
@@ -14,7 +15,7 @@ pub enum Message {
     },
     Favorites(u64, Result<api::Applied>),
     Star(api::Edit, Result<()>),
-    Submitted(i64, Result<()>),
+    Submitted(i64),
     ListenProbe(bool),
 }
 
@@ -23,6 +24,13 @@ pub(super) struct PendingListen {
     key: u64,
     started: i64,
     heard: f64,
+}
+
+// Keep the reply available independently of the worker wakeup. A quit can
+// overtake that wakeup, even after the server has already replied.
+struct Submission {
+    seq: i64,
+    reply: mpsc::Receiver<Result<(), api::ListenFailure>>,
 }
 
 #[derive(Default)]
@@ -37,7 +45,7 @@ pub(super) struct Personal {
     listen_revision: u64,
     stats_revision: u64,
     writing: bool,
-    submitting: Option<i64>,
+    submitting: Option<Submission>,
     listens_paused: bool,
     probing: bool,
     reconcile: bool,
@@ -184,8 +192,7 @@ impl State {
                 }
             };
         self.publish_stats(counts)?;
-        self.submit_next()?;
-        self.pending_personal()
+        self.retry_listens()
     }
     pub(super) fn publish_stats(&mut self, counts: Counts) -> Result<()> {
         if !counts.is_empty() {
@@ -209,6 +216,7 @@ impl State {
             ..Default::default()
         };
         if self.client.is_some() {
+            self.db.recover_listens()?;
             self.db.begin_personal_session()?;
             self.db.retry_transient()?;
             self.emit(Event::Stars(self.db.stars()?));
@@ -224,31 +232,23 @@ impl State {
         self.pending_personal()
     }
 
-    pub(super) fn personal_busy(&self) -> bool {
+    pub(super) fn favorite_edits_busy(&self) -> bool {
         !self.personal.selections.is_empty()
             || self.personal.writing
-            || self.personal.probing
-            || self.personal.submitting.is_some()
             || (self.personal.reconcile
                 && (self.personal.running.contains(&Resource::Favorites)
                     || self.personal.waiting.contains(&Resource::Favorites)))
     }
     fn pending_personal(&self) -> Result<()> {
-        self.emit(Event::PersonalPending(
-            self.db.personal_pending(self.personal.submitting)?,
-        ));
+        self.emit(Event::PersonalPending(self.db.personal_pending()?));
         Ok(())
     }
     pub(super) fn resolve_personal(&mut self, issue: api::Issue, retry: bool) -> Result<()> {
         self.db.resolve_issue(&issue, retry)?;
-        if issue.listen && retry {
-            self.submit_next()?;
-        } else if !issue.listen {
-            if retry {
-                self.send_star()?;
-            } else {
-                self.emit(Event::Stars(self.db.stars()?));
-            }
+        if retry {
+            self.send_star()?;
+        } else {
+            self.emit(Event::Stars(self.db.stars()?));
         }
         self.pending_personal()
     }
@@ -326,42 +326,70 @@ impl State {
         Ok(())
     }
     pub(super) fn submit_next(&mut self) -> Result<()> {
-        if self.personal.listens_paused
+        if self.shutting_down
+            || self.writes.logout
+            || self.personal.listens_paused
             || self.personal.submitting.is_some()
             || self.client.is_none()
         {
             return Ok(());
         }
-        if let Some(l) = self.db.claim_listen()? {
-            let seq = l.seq;
-            if let Err(error) = self.task(move |c| Message::Submitted(seq, c.scrobble(&l))) {
-                // No thread was created, so the claimed listen was never sent.
-                self.db.finish_listen(seq, false)?;
-                return Err(error);
-            }
-            self.personal.submitting = Some(seq);
-        }
-        Ok(())
-    }
-    pub(super) fn retry_personal(&mut self) -> Result<()> {
-        if self.client.is_some() {
-            if !self.personal.writing {
-                if self.personal.retry_stars || self.personal.reconcile {
-                    self.personal.reconcile = true;
-                    self.read_personal(Resource::Favorites, true)?;
-                } else {
-                    self.send_star()?;
-                }
-            }
-            if self.personal.listens_paused && !self.personal.probing {
-                self.task(|client| Message::ListenProbe(client.ping().is_ok()))?;
-                self.personal.probing = true;
+        if let Some(listen) = self.db.claim_listen()? {
+            let seq = listen.seq;
+            let (done, reply) = mpsc::channel();
+            let start = self.task(move |client| {
+                let sent = Instant::now();
+                let result = client
+                    .scrobble(&listen)
+                    .map_err(|error| api::ListenFailure::request(&error, sent.elapsed()));
+                let _ = done.send(result);
+                Message::Submitted(seq)
+            });
+            if start.is_err() {
+                self.db
+                    .fail_listen(seq, api::ListenFailure::worker_unavailable())?;
+                self.emit(Event::DiagnosticsChanged);
             } else {
-                self.submit_next()?;
+                self.personal.submitting = Some(Submission { seq, reply });
             }
         }
         Ok(())
     }
+
+    pub(super) fn retry_favorites(&mut self) -> Result<()> {
+        if self.client.is_some() && !self.personal.writing {
+            if self.personal.retry_stars || self.personal.reconcile {
+                self.personal.reconcile = true;
+                self.read_personal(Resource::Favorites, true)?;
+            } else {
+                self.send_star()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn retry_listens(&mut self) -> Result<()> {
+        if self.client.is_none() || self.shutting_down || self.writes.logout {
+            return Ok(());
+        }
+        if self.personal.listens_paused {
+            // Check connectivity before risking the next item in an offline backlog.
+            if !self.personal.probing && self.db.queued_listens()? > 0 {
+                self.personal.probing = self
+                    .task(|client| Message::ListenProbe(client.ping().is_ok()))
+                    .is_ok();
+            }
+            Ok(())
+        } else {
+            self.submit_next()
+        }
+    }
+
+    pub(super) fn retry_personal(&mut self) -> Result<()> {
+        self.retry_favorites()?;
+        self.retry_listens()
+    }
+
     pub(super) fn handle_personal(&mut self, msg: Message) -> Result<()> {
         match msg {
             Message::Favorites(revision, result) => self.favorites_read(revision, result),
@@ -373,7 +401,17 @@ impl State {
                 result,
             } => self.page_read(resource, listen_revision, version, received_at, result),
             Message::Star(edit, result) => self.star_written(edit, result),
-            Message::Submitted(seq, result) => self.listen_submitted(seq, result),
+            Message::Submitted(seq) => {
+                if self
+                    .personal
+                    .submitting
+                    .as_ref()
+                    .is_some_and(|s| s.seq == seq)
+                {
+                    self.complete_listen(Duration::ZERO)?;
+                }
+                Ok(())
+            }
             Message::ListenProbe(ok) => {
                 self.personal.probing = false;
                 if ok {
@@ -474,8 +512,10 @@ impl State {
         data.expected_version = Some(version);
         data.preserve_local_counts = changed || self.personal.submitting.is_some();
         if r == Resource::Recent {
-            self.db
-                .include_pending_albums(&mut data, self.personal.submitting)?;
+            self.db.include_pending_albums(
+                &mut data,
+                self.personal.submitting.as_ref().map(|s| s.seq),
+            )?;
         }
         let applied = match self.db.apply_personal(&r, data, received_at) {
             Ok(applied) => applied,
@@ -517,37 +557,35 @@ impl State {
         self.pending_personal()
     }
 
-    fn listen_submitted(&mut self, seq: i64, result: Result<()>) -> Result<()> {
-        self.personal.submitting = None;
+    /// Called on the library worker. Normal wakeups follow the reply. At quit
+    /// allow a short grace period for just this request, never drain the backlog.
+    pub(super) fn complete_listen(&mut self, grace: Duration) -> Result<()> {
+        let Some(submission) = self.personal.submitting.take() else {
+            return Ok(());
+        };
+        let seq = submission.seq;
         self.personal.listen_revision += 1;
-        match result {
+        let result = submission
+            .reply
+            .recv_timeout(grace)
+            .unwrap_or_else(|_| Err(api::ListenFailure::shutdown()));
+        let advance = match result {
             Ok(()) => {
                 self.db.finish_listen(seq, true)?;
-                self.submit_next()?;
+                true
             }
-            Err(e) if api::not_sent(&e) => self.db.finish_listen(seq, false)?,
-            Err(e) => match e.downcast_ref::<api::ListenRefused>() {
-                Some(api::ListenRefused::Access) => {
-                    self.personal.listens_paused = true;
-                    self.db.finish_listen(seq, false)?;
-                    self.emit(Event::Error(e.to_string()));
-                }
-                Some(api::ListenRefused::Rejected) => {
-                    self.db.reject_listen(seq)?;
-                    self.emit(Event::Error(e.to_string()));
-                    self.submit_next()?;
-                }
-                None => {
-                    // Only the in-flight listen is ambiguous. Probe connectivity
-                    // before risking the rest of the offline backlog.
-                    self.personal.listens_paused = true;
-                    self.emit(Event::Error(
-                        "Could not confirm a listen. Review it in Library sync.".into(),
-                    ));
-                }
-            },
+            Err(error) => {
+                use api::ListenFailureKind::*;
+                let kind = self.db.fail_listen(seq, error)?;
+                self.personal.listens_paused = matches!(kind, AccessDenied | UnknownOutcome);
+                kind == Rejected
+            }
+        };
+        self.emit(Event::DiagnosticsChanged);
+        if advance {
+            self.submit_next()?;
         }
-        self.pending_personal()
+        Ok(())
     }
 
     fn publish_update(&mut self, r: Resource, mut applied: api::Applied) -> Result<()> {

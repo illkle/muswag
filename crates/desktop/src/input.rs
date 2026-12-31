@@ -50,6 +50,10 @@ impl Music {
             self.refresh_library();
         }
         for event in batch {
+            if matches!(event, Event::LogoutFailed(_)) {
+                tx.scroll_to_instant("logout-details", 0., 0.);
+                tx.focus("cancel", false);
+            }
             if matches!(event, Event::Session(..)) {
                 transport = true;
                 track_changed = true;
@@ -193,6 +197,7 @@ impl Music {
             self.playlist_menu = None;
         }
         let was_settings = self.m.settings.is_some();
+        let was_logout = self.m.settings == Some(Section::Logout);
         let generation = self.m.generation;
         let was_menu = self.settings_menu.is_some();
         let toggle_queue = matches!(a, A::ShowQueue);
@@ -217,10 +222,19 @@ impl Music {
             _ => None,
         };
         self.panel_action(a, tx);
-        if self.m.dialog == Some(Dialog::ResetSettings) {
+        if self.m.dialog == Some(Dialog::DiagnosticLog) && old != self.m.dialog {
+            tx.focus("close-log", false);
+        } else if old == Some(Dialog::DiagnosticLog) && self.m.dialog.is_none() {
+            tx.focus("open-log", false);
+        } else if self.m.dialog == Some(Dialog::ResetSettings) {
             tx.focus("cancel", false);
         } else if old == Some(Dialog::ResetSettings) {
             tx.focus("reset-settings", false);
+        } else if !was_logout && self.m.settings == Some(Section::Logout) {
+            tx.focus("cancel", false);
+        } else if was_logout && self.m.settings == Some(Section::ServerSync) {
+            tx.scroll_key_to(Section::ServerSync.anchor(), 0.);
+            tx.focus("logout", false);
         } else if was_settings && self.m.settings.is_none() {
             tx.blur();
             self.restore_inner_lists(tx);

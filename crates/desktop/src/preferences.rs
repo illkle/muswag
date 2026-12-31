@@ -1,5 +1,7 @@
 mod activity;
+mod diagnostics;
 mod engine;
+mod logout;
 mod menus;
 use super::panel::{button, prose};
 use super::popovers::divider;
@@ -7,7 +9,7 @@ use super::sidebar::{sidebar_frame, sidebar_links};
 use super::*;
 pub(crate) use menus::Menu;
 
-const SECTIONS: [(Section, &str, &str, Icon); 3] = [
+const SECTIONS: [(Section, &str, &str, Icon); 4] = [
     (Section::General, "general", "General", SlidersHorizontal),
     (Section::Playback, "playback-settings", "Playback", Waveform),
     (
@@ -16,10 +18,25 @@ const SECTIONS: [(Section, &str, &str, Icon); 3] = [
         "Server & sync",
         ArrowsClockwise,
     ),
+    (
+        Section::Diagnostics,
+        "diagnostics",
+        "Diagnostics",
+        MagnifyingGlass,
+    ),
 ];
 
+fn grouped(n: i64) -> String {
+    let mut digits = n.to_string();
+    let len = digits.len();
+    for offset in (3..len).step_by(3) {
+        digits.insert(len - offset, ',');
+    }
+    digits
+}
+
 fn quantity(n: i64, noun: &str) -> String {
-    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+    format!("{} {noun}{}", grouped(n), if n == 1 { "" } else { "s" })
 }
 
 fn setting(title: &str, detail: &str, action: El) -> El {
@@ -93,6 +110,9 @@ impl Music {
         height: f32,
         layout: Layout,
     ) -> El {
+        if section == Section::Logout {
+            return self.logout_settings(width, height, layout.caption_height);
+        }
         let nav_width = layout.nav;
         let m = &self.m;
         let compact = width - nav_width < 840. - NAV;
@@ -128,12 +148,16 @@ impl Music {
                 Section::ServerSync
             };
         }
+        // The log is opt-in. It never appears while scrolling normal settings.
+        let diagnostics = section == Section::Diagnostics;
+        if diagnostics {
+            active = Section::Diagnostics;
+        }
         let mut content = col().gap(14.);
         for (page, key, title, icon) in SECTIONS {
             let mut item = self
                 .sidebar_link(key, icon, title, page == active, A::Settings(page))
-                .focusable(true)
-                .disabled(m.logging_out);
+                .focusable(true);
             if (page == Section::ServerSync && self.pending_badge.visible())
                 || (page == Section::General && self.updates.ready())
             {
@@ -142,12 +166,15 @@ impl Music {
                     .child(el().size(6., 6.).radius(3.).fill(rgb(INK)));
             }
             links = links.child(item);
+            if (page == Section::Diagnostics) != diagnostics {
+                continue;
+            }
             let mut section = col()
                 .key(page.anchor())
                 .pt(if layout.caption_height > 0. { 6. } else { 23. })
                 .gap(22.)
                 .child(weight(title, 22., INK, 660.).window_drag());
-            if page == Section::ServerSync {
+            if matches!(page, Section::ServerSync | Section::Diagnostics) {
                 section = section.pb(26.);
             }
             let gap = if compact { 12. } else { 15. };
@@ -156,6 +183,7 @@ impl Music {
                 Section::General => self.general(block, compact),
                 Section::Playback => self.playback_settings(block),
                 Section::ServerSync => self.server_settings(block, compact, gap),
+                Section::Diagnostics => self.diagnostic_settings(block),
                 Section::Logout => unreachable!(),
             };
             content = content.child(section.child(fields));
@@ -176,7 +204,6 @@ impl Music {
                     A::ResetSettings,
                 )
                 .focusable(true)
-                .disabled(m.logging_out || section == Section::Logout)
                 .help("Review what will change before you reset"),
             )
             .child(divider())
@@ -184,29 +211,19 @@ impl Music {
                 self.sidebar_link(
                     "back-to-library",
                     CaretLeftFill,
-                    if section == Section::Logout {
-                        "Cancel"
-                    } else {
-                        "Back to library"
-                    },
+                    "Back to library",
                     false,
                     A::Cancel,
                 )
-                .focusable(true)
-                .disabled(m.logging_out),
+                .focusable(true),
             );
-        let close = if section == Section::Logout {
-            "Cancel logout"
-        } else {
-            "Close settings"
-        };
+        let close = "Close settings";
         let nav = sidebar_frame(
             nav_width,
             line().window_drag().justify_end().child(
                 click("close-settings", A::Cancel)
                     .label(close)
                     .help(close)
-                    .disabled(m.logging_out)
                     .size(30., 30.)
                     .center()
                     .child(self.icon(X, NAV_INK)),
@@ -222,7 +239,11 @@ impl Music {
             .child(el().h(layout.caption_height).window_drag())
             .child(
                 col()
-                    .key("settings-scroll")
+                    .key(if diagnostics {
+                        "diagnostics-scroll"
+                    } else {
+                        "settings-scroll"
+                    })
                     .grow(1.)
                     .min_h(0.)
                     .px(inset)
@@ -494,11 +515,7 @@ impl Music {
 
     fn server_settings(&self, body: El, compact: bool, gap: f32) -> El {
         let m = &self.m;
-        let account = if m.settings == Some(Section::Logout) {
-            self.logout_settings()
-        } else {
-            self.account(compact).key("server-account")
-        };
+        let account = self.account(compact).key("server-account");
         let schedule = setting(
             "Automatic sync",
             "",
@@ -542,133 +559,55 @@ impl Music {
         }
     }
 
-    fn logout_settings(&self) -> El {
-        let m = &self.m;
-        if m.logging_out {
-            return line()
-                .key(Section::Logout.anchor())
-                .gap(10.)
-                .min_h(44.)
-                .child(self.activity(19.))
-                .child(weight("Syncing changes before logout…", 15., INK, 530.));
-        }
-        let mut panel = col()
-            .key(Section::Logout.anchor())
-            .gap(12.)
-            .pt(10.)
-            .child(weight(format!("Log out of {}?", m.server), 15., INK, 500.))
-            .child(prose(
-                "Logging out clears this device’s library, audio cache, queue and listening history. Music and saved changes stay on the server.",
-                14.,
-                DIM,
-            ));
-        let pending = !m.pending_changes.is_empty() || !m.personal_pending.is_empty();
-        if pending {
-            panel = panel
-                .child(prose(
-                    format!(
-                        "Pending changes · {} · {} · {}",
-                        quantity(m.pending_changes.len() as i64, "playlist"),
-                        quantity(m.personal_pending.edits, "favorite"),
-                        quantity(m.personal_pending.listens, "listen")
-                    ),
-                    14.,
-                    INK,
-                ))
-                .child(button(
-                    "sync-logout",
-                    "Sync and log out",
-                    A::SyncLogout,
-                    true,
-                ));
-        }
-        let (key, name, action) = if pending {
-            (
-                "discard-logout",
-                "Discard changes and log out",
-                A::DiscardLogout,
-            )
-        } else {
-            ("confirm-logout", "Log out", A::ConfirmLogout)
-        };
-        let confirm = click(key, action)
-            .h(36.)
-            .px(12.)
-            .gap(6.)
-            .fill(rgb(theme::DANGER).alpha(0.13))
-            .hover_fill(rgb(theme::DANGER).alpha(0.25))
-            .child(self.icon(SignOut, theme::DANGER))
-            .child(weight(name, 14., theme::DANGER, 500.));
-        panel.child(
-            line()
-                .flex_wrap()
-                .gap(8.)
-                .justify_end()
-                .child(button("cancel", "Cancel", A::Cancel, false))
-                .child(confirm),
-        )
-    }
     fn pending_settings(&self, mut panel: El, compact: bool) -> El {
         let m = &self.m;
         let outbox = &m.personal_pending;
-        if !outbox.is_empty() {
-            panel = panel.child(label(
-                format!(
-                    "{} · {} pending",
-                    quantity(outbox.edits, "favorite change"),
-                    quantity(outbox.listens, "listen")
-                ),
-                13.,
-                DIM,
-            ));
-            if outbox.issues.iter().any(|issue| !issue.retryable) {
-                panel = panel.child(prose(
-                    "The server may have received these listens. Keep them locally to avoid sending duplicates.",
-                    13., DIM,
-                ));
-            }
-            for (i, issue) in outbox.issues.iter().enumerate() {
-                let mut actions = line().gap(6.).child(
-                    prose(&issue.title, 13., INK)
-                        .wrap_anywhere()
-                        .grow(1.)
-                        .min_w(0.),
-                );
-                if issue.retryable {
-                    actions = actions.child(button(
-                        format!("retry-favorite-{i}"),
-                        "Retry",
-                        A::ResolvePersonal(issue.clone(), true),
-                        false,
-                    ));
-                }
-                panel = panel
-                    .child(label(
-                        if !issue.retryable {
-                            "Unconfirmed listen"
-                        } else if issue.listen {
-                            "Listen rejected"
-                        } else {
-                            "Favorite change rejected"
-                        },
-                        12.,
-                        DIM,
-                    ))
-                    .child(actions.child(button(
-                        format!("resolve-personal-{i}"),
-                        if issue.listen {
-                            "Keep local"
-                        } else {
-                            "Use server"
-                        },
-                        A::ResolvePersonal(issue.clone(), false),
-                        false,
-                    )));
-            }
+        let logout = m.settings == Some(Section::Logout);
+        let counts = [
+            (m.pending_changes.len() as i64, "playlist"),
+            (outbox.edits, "favorite change"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, name)| quantity(count, name))
+        .collect::<Vec<_>>();
+        if !counts.is_empty() {
+            panel = panel.child(prose(format!("{} pending", counts.join(" · ")), 14., INK));
         }
-        if !m.pending_changes.is_empty() {
+        for (i, issue) in outbox.issues.iter().enumerate() {
+            let actions = line()
+                .gap(6.)
+                .child(
+                    col()
+                        .gap(2.)
+                        .grow(1.)
+                        .min_w(0.)
+                        .child(weight("Favorite change rejected", 14., INK, 530.))
+                        .child(prose(&issue.title, 13., theme::DESCRIPTION).wrap_anywhere()),
+                )
+                .child(button(
+                    format!("retry-favorite-{i}"),
+                    "Retry",
+                    A::ResolvePersonal(issue.clone(), true),
+                    false,
+                ))
+                .child(button(
+                    format!("resolve-personal-{i}"),
+                    "Use server",
+                    A::ResolvePersonal(issue.clone(), false),
+                    false,
+                ));
+            panel = panel.child(actions);
+        }
+        let mut playlists = m
+            .pending_changes
+            .iter()
+            .enumerate()
+            .filter(|(_, change)| !logout || m.playlist_needs_review(change.id()))
+            .peekable();
+        if playlists.peek().is_some() {
             let mut pending = col().key("pending-list").gap(12.);
-            for (i, change) in m.pending_changes.iter().enumerate() {
+            for (i, change) in playlists {
                 let Some(p) = change.local.as_ref().or(change.base.as_ref()) else {
                     continue;
                 };
@@ -678,7 +617,7 @@ impl Music {
                         .help(&p.name),
                 );
                 if let Some(issue) = m.playlist_issues.get(change.id()) {
-                    copy = copy.child(prose(issue, 13., DIM));
+                    copy = copy.child(prose(&issue.message, 13., DIM).wrap_anywhere());
                 }
                 let mut actions = line().flex_wrap().gap(8.);
                 if change.local.is_some() {

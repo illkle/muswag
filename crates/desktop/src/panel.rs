@@ -286,6 +286,9 @@ impl Music {
             }
             VolumeMenu => return app.child(self.volume_menu()),
             AlbumMenu => return app.child(self.album_menu(reduced)),
+            DiagnosticLog => {
+                return Self::dialog_layer(app, d, self.diagnostic_log(width, height), reduced);
+            }
             Login if m.url.is_empty() => return app.child(self.welcome(width, height, false)),
             Setup => return app.child(self.welcome(width, height, true)),
             Login => ("Update login", "Log in"),
@@ -301,10 +304,6 @@ impl Music {
             .scroll(ScrollSpec::default())
             .padding(24.)
             .gap(22.)
-            .modal_tx(true, |s: &mut Self, tx| {
-                s.act(A::Cancel, tx);
-                motion::animate(tx);
-            })
             .child(weight(title, 20., INK, 650.).pr(22.));
         panel = match d {
             Login | Create | Edit => panel.child(self.fields(d)),
@@ -368,7 +367,14 @@ impl Music {
             .px(14.)
         };
         footer = footer.child(b);
-        panel = panel.child(footer);
+        Self::dialog_layer(app, d, panel.child(footer), reduced)
+    }
+
+    fn dialog_layer(app: El, d: Dialog, panel: El, reduced: bool) -> El {
+        let panel = panel.modal_tx(true, |s: &mut Self, tx| {
+            s.act(A::Cancel, tx);
+            motion::animate(tx);
+        });
         let overlay = col()
             .absolute(0., 0.)
             .key("overlay")

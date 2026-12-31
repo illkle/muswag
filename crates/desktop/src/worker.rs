@@ -130,6 +130,9 @@ impl Worker {
     pub(super) fn stop(&mut self) -> Option<thread::JoinHandle<()>> {
         let join = self.join.take()?;
         let _ = self.requests.try_send(Request::Shutdown);
+        // Keep earlier work in order, but let the worker know that a reply
+        // ahead of Shutdown must not trigger the next network submission.
+        self.requests.close();
         Some(join)
     }
 
@@ -299,6 +302,7 @@ impl State {
         let publication = self.db.publication_lock();
         while let Ok(request) = work.recv_blocking() {
             let shutdown = matches!(request, Request::Shutdown);
+            self.shutting_down = shutdown || work.is_closed();
             // Both bulk writers send a completion request after dropping the
             // lock, even on failure. Shutdown must drain without that wakeup.
             let mut guard = if shutdown {
@@ -339,7 +343,9 @@ impl State {
             }
             if shutdown {
                 guard.close();
-                return self.persist();
+                drop(guard);
+                self.persist()?;
+                return self.complete_listen(Duration::from_millis(250));
             }
             self.dispatch(request);
         }
@@ -365,6 +371,9 @@ impl State {
         let failure: fn(anyhow::Error) -> Event = match request {
             Request::Sync { .. } | Request::Synced(_) => Event::catalog_failed,
             Request::RefreshPlaylists | Request::PlaylistsRefreshed(_) => Event::playlists_failed,
+            Request::Logout | Request::SyncLogout | Request::DiscardLogout(..) => {
+                |error| Event::LogoutFailed(format!("{error:#}"))
+            }
             _ => |error| Event::Error(format!("{error:#}")),
         };
         if let Err(err) = self.handle(request) {
@@ -377,9 +386,14 @@ impl State {
 
     fn dispatch(&mut self, request: Request) {
         self.process_request(request);
+        let logging_out = self.writes.logout;
         if let Err(err) = self.flush_edits() {
-            self.cancel_sync_logout();
-            self.emit(Event::Error(format!("{err:#}")));
+            if logging_out {
+                self.writes.logout = false;
+                self.emit(Event::LogoutFailed(format!("{err:#}")));
+            } else {
+                self.emit(Event::Error(format!("{err:#}")));
+            }
         }
     }
 
@@ -426,6 +440,7 @@ struct State {
     seek: playback::SeekState,
     last_save: Instant,
     session: u64,
+    shutting_down: bool,
     busy: bool,
     reading_playlists: bool,
     writes: playlist::Writes,
@@ -478,6 +493,7 @@ impl State {
             seek: Default::default(),
             last_save: Instant::now(),
             session: 0,
+            shutting_down: false,
             busy: false,
             reading_playlists: false,
             writes: Default::default(),
@@ -540,6 +556,29 @@ impl State {
             Request::DiscardLogout(expected, pending) => self.logout_all(expected, pending)?,
             Request::ResolvePersonal(issue, retry) => self.resolve_personal(issue, retry)?,
 
+            Request::DiagnosticStats => {
+                self.emit(Event::DiagnosticStats(
+                    self.db
+                        .diagnostic_stats()
+                        .map_err(|_| "Could not read the error counts."),
+                ));
+            }
+            Request::Diagnostics { clear } => {
+                let rows = if clear {
+                    self.db
+                        .clear_diagnostics()
+                        .and_then(|_| self.db.diagnostics())
+                } else {
+                    self.db.diagnostics()
+                };
+                self.emit(Event::Diagnostics(rows.map_err(|_| {
+                    if clear {
+                        "Could not clear the event log."
+                    } else {
+                        "Could not read the event log."
+                    }
+                })));
+            }
             Request::CheckServer(id) => {
                 let events = self.events.clone();
                 let check = self.client().and_then(|client| {
@@ -552,6 +591,8 @@ impl State {
                 }
             }
             Request::AutoSync => {
+                // Expire yesterday's errors even when no new failures arrive.
+                self.emit(Event::DiagnosticsChanged);
                 self.retry_personal()?;
                 if self.client.is_some()
                     && self.sync_due()?

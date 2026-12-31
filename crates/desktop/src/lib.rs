@@ -131,6 +131,11 @@ impl Art {
     }
 }
 
+pub struct PlaylistIssue {
+    pub message: String,
+    pub retrying: bool,
+}
+
 pub struct Model<I> {
     pub stars: Stars,
     star_intents: HashMap<Media, HashMap<String, (bool, usize)>>,
@@ -166,8 +171,10 @@ pub struct Model<I> {
     pub pending_changes: Vec<Change>,
     pub oldest_playlist_edit: Option<std::time::SystemTime>,
     pub personal_pending: muswag_library::personal::Pending,
-    pub playlist_issues: HashMap<String, String>,
-    pub logging_out: bool,
+    pub playlist_issues: HashMap<String, PlaylistIssue>,
+    pub diagnostic_stats: Option<Result<muswag_library::personal::DiagnosticStats, &'static str>>,
+    pub diagnostics: Option<Result<Vec<muswag_library::personal::Diagnostic>, &'static str>>,
+    pub logout_status: Option<&'static str>,
     pub prefs: Preferences,
     pub panel_preview: Option<(Pane, u16)>,
     pub engine: Option<Result<muswag_library::engine::Engine, String>>,
@@ -302,7 +309,9 @@ impl<I> Model<I> {
             oldest_playlist_edit: None,
             personal_pending: Default::default(),
             playlist_issues: Default::default(),
-            logging_out: false,
+            diagnostic_stats: None,
+            diagnostics: None,
+            logout_status: None,
             prefs: Preferences::default(),
             panel_preview: None,
             engine: None,

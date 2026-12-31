@@ -202,7 +202,16 @@ fn failed_background_launch_leaves_the_session_ready_for_retry() -> Result<()> {
     assert!(!s.reading_playlists);
     FAIL_JOB.set("personal-sync");
     s.db.log_listen("track", 1, 50.)?;
-    assert!(s.submit_next().is_err());
+    s.submit_next()?;
+    assert_eq!(s.db.queued_listens()?, 1);
+    assert_eq!(
+        s.db.diagnostics()?[0].status,
+        muswag_library::personal::ListenStatus::Queued
+    );
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|e| matches!(e, Event::DiagnosticsChanged))
+    );
     assert_eq!(s.db.claim_listen()?.unwrap().song, "track");
     let draft = Playlist {
         id: "local".into(),

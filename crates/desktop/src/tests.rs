@@ -10,6 +10,40 @@ fn model() -> (Model<()>, async_channel::Receiver<Request>) {
 }
 
 #[test]
+fn diagnostics_fetch_details_only_while_the_log_is_open() {
+    let (mut m, requests) = model();
+    m.act(Action::Settings(Section::Diagnostics));
+    assert!(matches!(requests.try_recv(), Ok(Request::DiagnosticStats)));
+    m.update(Event::DiagnosticsChanged, drop);
+    assert!(matches!(requests.try_recv(), Ok(Request::DiagnosticStats)));
+    m.act(Action::ClearDiagnostics);
+    assert!(requests.is_empty());
+
+    m.act(Action::OpenDiagnosticLog);
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::Diagnostics { clear: false })
+    ));
+    m.update(Event::DiagnosticsChanged, drop);
+    assert!(matches!(requests.try_recv(), Ok(Request::DiagnosticStats)));
+    assert!(matches!(
+        requests.try_recv(),
+        Ok(Request::Diagnostics { clear: false })
+    ));
+    m.act(Action::Cancel);
+    m.update(Event::Diagnostics(Ok(Vec::new())), drop);
+    assert!(
+        m.diagnostics.is_none(),
+        "late log reply reached the summary"
+    );
+    m.act(Action::Cancel);
+    m.update(Event::DiagnosticsChanged, drop);
+    m.update(Event::DiagnosticStats(Ok(Default::default())), drop);
+    assert!(m.diagnostic_stats.is_none());
+    assert!(requests.is_empty());
+}
+
+#[test]
 fn volume_drag_unmutes_skips_duplicate_steps_and_commits_on_release() {
     let (mut m, requests) = model();
     m.update(Event::Volume(70, true), drop);
@@ -613,16 +647,41 @@ fn logout_requires_an_explicit_choice_for_pending_edits() {
     assert!(requests.is_empty());
     model.act(Action::SyncLogout);
     assert!(matches!(requests.try_recv(), Ok(Request::SyncLogout)));
-    model.update(Event::LoggingOut(true), |_| ());
+    assert!(model.logout_status.is_some());
     model.act(Action::DiscardLogout);
     model.act(Action::Cancel);
     assert!(model.settings == Some(Section::Logout));
     assert!(requests.is_empty());
-    model.update(Event::LoggingOut(false), |_| ());
+    model.update(Event::LogoutFailed("Offline".into()), |_| ());
     model.act(Action::DiscardLogout);
     assert!(
         matches!(requests.try_recv(),Ok(Request::DiscardLogout(expected, _)) if expected == model.pending_changes)
     );
+}
+
+#[test]
+fn sync_logout_retries_paused_edits_and_stops_for_conflicts() {
+    let (mut model, requests) = model();
+    model.act(Action::Settings(Section::Logout));
+    let draft = playlist();
+    let id = draft.id.clone();
+    model.pending_changes.push(Change {
+        base: None,
+        local: Some(draft),
+        attempted: false,
+    });
+    model.playlist_issues.insert(
+        id.clone(),
+        PlaylistIssue {
+            message: "Playlist changed".into(),
+            retrying: false,
+        },
+    );
+    model.act(Action::SyncLogout);
+    assert!(requests.is_empty());
+    model.playlist_issues.get_mut(&id).unwrap().retrying = true;
+    model.act(Action::SyncLogout);
+    assert!(matches!(requests.try_recv(), Ok(Request::SyncLogout)));
 }
 
 #[test]

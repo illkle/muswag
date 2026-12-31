@@ -446,7 +446,7 @@ fn reminder_uses_the_oldest_outstanding_edit_and_cancels_stale_wakeups() {
     let mut pending = muswag_library::personal::Pending::default();
     pending.edits = 1;
     pending.oldest_edit = Some(SystemTime::now() - Duration::from_secs(59));
-    rt.update(|s, tx| s.events(vec![Event::PersonalPending(pending.clone())], tx));
+    rt.update(|s, tx| s.events(vec![Event::PersonalPending(pending)], tx));
     draw(&mut rt);
     assert!(!dot(&rt) && rt.presented("pending").is_none());
     for _ in 0..70 {
@@ -468,10 +468,7 @@ fn reminder_uses_the_oldest_outstanding_edit_and_cancels_stale_wakeups() {
     assert!(!dot(&rt));
     rt.update(|s, tx| s.events(vec![Event::PlaylistIssues(HashMap::new(), None)], tx));
     assert!(!rt.state.pending_badge.poll(1000.));
-    pending.edits = 0;
-    pending.oldest_edit = None;
-    pending.listens = 1;
-    rt.update(|s, tx| s.events(vec![Event::PersonalPending(pending)], tx));
+    rt.update(|s, tx| s.events(vec![Event::DiagnosticsChanged], tx));
     draw(&mut rt);
     assert!(!rt.state.pending_badge.poll(1000.));
     assert!(!dot(&rt));

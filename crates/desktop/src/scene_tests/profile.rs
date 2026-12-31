@@ -436,6 +436,158 @@ fn page_cache_settings_survive_restart() -> Result<()> {
 }
 
 #[test]
+fn logout_with_an_unconfirmed_listen_never_displays_or_resends_it() -> Result<()> {
+    let (profile, mut db) = Profile::new()?;
+    db.log_listen("track", 1_767_225_600_000, 35.)?;
+    assert!(db.claim_listen()?.is_some());
+    drop(db);
+
+    let (mut rt, events) = profile.launch()?;
+    rt.update(|s, tx| s.act(A::Settings(Section::ServerSync), tx));
+    profile.respond_to_ping(true)?;
+    wait(&mut rt, &events, |m| m.server_reachable == Some(true))?;
+    assert!(rt.presented("pending-changes").is_none());
+    assert!(rt.presented("diagnostic-0").is_none());
+    rt.click("logout");
+    draw(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("cancel"));
+    for key in [
+        "sync-now",
+        "pending-changes",
+        "discard-logout",
+        "sync-logout",
+        "unconfirmed-listens",
+        "logout-error",
+    ] {
+        assert!(rt.presented(key).is_none(), "{key}");
+    }
+    rt.click("confirm-logout");
+    wait(&mut rt, &events, |m| m.url.is_empty())?;
+    assert!(profile.server.try_recv()?.is_none());
+    drop(rt);
+    let db = Library::open(profile.dir.path(), None)?;
+    assert!(db.credentials()?.is_none());
+    assert!(db.diagnostics()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn logout_does_not_wait_for_a_listen_or_a_queued_backlog() -> Result<()> {
+    let (profile, mut db) = Profile::new()?;
+    db.log_listen("sending", 1, 35.)?;
+    db.log_listen("queued", 2, 35.)?;
+    let (mut rt, events) = profile.launch()?;
+    let request = profile
+        .server
+        .recv_timeout(Duration::from_secs(5))?
+        .context("no listen")?;
+    ensure!(request.url() == "/rest/scrobble.view", "unexpected method");
+    rt.update(|s, tx| s.act(A::Settings(Section::Logout), tx));
+    profile.respond_to_ping(true)?;
+    wait(&mut rt, &events, |m| m.server_reachable == Some(true))?;
+    assert!(rt.presented("sync-logout").is_none());
+    rt.click("confirm-logout");
+    wait(&mut rt, &events, |m| m.url.is_empty())?;
+    assert!(db.credentials()?.is_none());
+    request.respond(Response::empty(502))?;
+    drop(rt);
+    assert_eq!(db.queued_listens()?, 0);
+    assert!(db.diagnostics()?.is_empty());
+    assert!(profile.server.try_recv()?.is_none());
+    Ok(())
+}
+
+#[test]
+fn diagnostics_show_live_failures_only_on_request_and_clear_without_erasing_plays() -> Result<()> {
+    use muswag_library::{Record, Snapshot};
+    let (profile, mut db) = Profile::new()?;
+    db.replace(&Snapshot {
+        songs: vec![Record {
+            id: "song".into(),
+            title: "Ночной поезд".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })?;
+    db.prepare_search();
+    db.log_listen("song", 1_767_225_600_000, 35.)?;
+    let (mut rt, events) = profile.launch()?;
+    let request = profile
+        .server
+        .recv_timeout(Duration::from_secs(5))?
+        .context("no listen")?;
+    ensure!(request.url() == "/rest/scrobble.view", "unexpected method");
+    rt.click("server");
+    draw(&mut rt);
+    profile.respond_to_ping(true)?;
+    rt.click("diagnostics");
+    wait(&mut rt, &events, |m| {
+        m.diagnostic_stats == Some(Ok(Default::default()))
+    })?;
+    assert!(rt.presented("open-log").is_some());
+    assert!(rt.state.m.diagnostics.is_none());
+    request.respond(Response::from_string("private server message").with_status_code(502))?;
+    wait(
+        &mut rt,
+        &events,
+        |m| matches!(m.diagnostic_stats, Some(Ok(stats)) if stats.total == 1 && stats.last_24h == 1),
+    )?;
+    assert!(rt.state.m.diagnostics.is_none());
+    assert!(rt.presented("diagnostic-0").is_none());
+    assert!(rt.presented("clear-diagnostics").is_none());
+    rt.click("open-log");
+    wait(
+        &mut rt,
+        &events,
+        |m| matches!(&m.diagnostics, Some(Ok(rows)) if rows.len()==1),
+    )?;
+    assert!(rt.state.m.error.is_empty());
+    assert!(rt.presented("diagnostic-0").is_some());
+    let elements = rt.elements();
+    let text = elements
+        .iter()
+        .filter_map(|e| e.text.as_deref())
+        .collect::<Vec<_>>();
+    assert!(text.contains(&"HTTP 502 · Bad Gateway"));
+    assert!(text.contains(&"Kept locally"));
+    assert!(text.iter().any(|t| t.contains("Ночной поезд")));
+    assert!(!text.iter().any(|t| t.contains("private server message")));
+    assert_eq!(rt.presented_focus_key(), Some("close-log"));
+    rt.click("close-log");
+    draw(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("open-log"));
+    assert!(rt.state.m.diagnostics.is_none());
+    rt.click("server-sync");
+    draw(&mut rt);
+    assert!(rt.presented("pending-changes").is_none());
+    assert!(rt.presented("diagnostic-0").is_none());
+    assert!(rt.presented("logout").is_some());
+    rt.click("diagnostics");
+    draw(&mut rt);
+    rt.click("open-log");
+    wait(
+        &mut rt,
+        &events,
+        |m| matches!(&m.diagnostics, Some(Ok(rows)) if rows.len()==1),
+    )?;
+    rt.click("clear-diagnostics");
+    wait(&mut rt, &events, |m| {
+        matches!(&m.diagnostics, Some(Ok(rows)) if rows.is_empty())
+            && m.diagnostic_stats == Some(Ok(Default::default()))
+    })?;
+    assert!(rt.presented("diagnostics-empty").is_some());
+    assert_eq!(rt.state.m.dialog, Some(Dialog::DiagnosticLog));
+    key(&mut rt, Key::Escape, false, false);
+    assert_eq!(rt.state.m.settings, Some(Section::Diagnostics));
+    assert_eq!(rt.presented_focus_key(), Some("open-log"));
+    assert!(db.diagnostics()?.is_empty());
+    assert_eq!(db.counts()?[&Media::Song]["song"], 1);
+    assert!(db.claim_listen()?.is_none());
+    assert!(profile.server.try_recv()?.is_none());
+    Ok(())
+}
+
+#[test]
 fn logout_preserves_all_unsynced_changes_until_explicit_discard() -> Result<()> {
     let (profile, mut db) = Profile::new()?;
     conflict(&mut db)?;
@@ -448,24 +600,36 @@ fn logout_preserves_all_unsynced_changes_until_explicit_discard() -> Result<()> 
     for discard in [false, true] {
         let (mut rt, events) = profile.launch()?;
         assert_eq!(rt.state.m.pending_changes.len(), 1);
-        assert_eq!(rt.state.m.personal_pending.issues.len(), 2);
+        assert_eq!(rt.state.m.personal_pending.issues.len(), 1);
         rt.update(|s, tx| s.act(A::Settings(Section::Logout), tx));
         draw(&mut rt);
+        assert!(rt.presented("sync-logout").is_none());
+        for key in [
+            "retry-favorite-0",
+            "resolve-personal-0",
+            "copy-0",
+            "retry-0",
+            "discard-0",
+        ] {
+            assert!(rt.presented(key).is_some(), "{key}");
+        }
         if discard {
             rt.click("discard-logout");
             wait(&mut rt, &events, |m| m.url.is_empty())?;
         } else {
-            rt.click("sync-logout");
-            wait(&mut rt, &events, |m| !m.logging_out && !m.error.is_empty())?;
+            rt.click("cancel");
+            draw(&mut rt);
+            assert_eq!(rt.state.m.settings, Some(Section::ServerSync));
+            assert_eq!(rt.presented_focus_key(), Some("logout"));
             assert!(!rt.state.m.url.is_empty());
         }
         drop(rt);
         let db = Library::open(profile.dir.path(), None)?;
         assert_eq!(db.credentials()?.is_none(), discard);
         assert_eq!(db.pending()?.len(), usize::from(!discard));
-        let pending = db.personal_pending(None)?;
+        let pending = db.personal_pending()?;
         assert_eq!(
-            (pending.edits, pending.listens),
+            (pending.edits, db.diagnostics()?.len()),
             if discard { (0, 0) } else { (1, 1) }
         );
     }
@@ -473,24 +637,61 @@ fn logout_preserves_all_unsynced_changes_until_explicit_discard() -> Result<()> 
 }
 
 #[test]
-fn discard_cannot_erase_a_listen_added_after_the_logout_prompt() -> Result<()> {
+fn logout_resolves_conflicts_in_place_and_syncs_the_remaining_favorite() -> Result<()> {
+    let (profile, mut db) = Profile::new()?;
+    conflict(&mut db)?;
+    db.want_star(Media::Song, "track", true)?;
+    db.fail_star(db.next_star()?.unwrap().revision, true)?;
+    db.log_listen("earlier", 1, 35.)?;
+    db.claim_listen()?.unwrap();
+    drop(db);
+
+    let (mut rt, events) = profile.launch()?;
+    rt.update(|s, tx| s.act(A::Settings(Section::Logout), tx));
+    profile.respond_to_ping(true)?;
+    wait(&mut rt, &events, |m| m.server_reachable == Some(true))?;
+    rt.click("discard-0");
+    wait(&mut rt, &events, |m| m.pending_changes.is_empty())?;
+    assert!(rt.presented("sync-logout").is_none());
+    rt.click("retry-favorite-0");
+    wait(&mut rt, &events, |m| !m.logout_needs_review())?;
+    assert_eq!(rt.state.m.settings, Some(Section::Logout));
+    let request = profile
+        .server
+        .recv_timeout(Duration::from_secs(5))?
+        .context("no retry")?;
+    ensure!(request.url() == "/rest/star.view", "unexpected method");
+    rt.click("sync-logout");
+    request.respond(Response::from_string(
+        r#"{"subsonic-response":{"status":"ok"}}"#,
+    ))?;
+    wait(&mut rt, &events, |m| m.url.is_empty())?;
+    assert!(profile.server.try_recv()?.is_none());
+    Ok(())
+}
+
+#[test]
+fn discard_cannot_erase_a_favorite_added_after_the_logout_prompt() -> Result<()> {
     let (profile, mut db) = Profile::new()?;
     conflict(&mut db)?;
     let (mut rt, events) = profile.launch()?;
     rt.update(|s, tx| s.act(A::Settings(Section::Logout), tx));
     draw(&mut rt);
 
-    // Playback has committed a listen, but the window hasn't received it yet.
-    db.log_listen("track", 1, 35.)?;
+    // The local favorite edit has committed before the window received it.
+    db.want_star(Media::Song, "track", true)?;
     rt.click("discard-logout");
     wait(&mut rt, &events, |m| {
         !m.error.is_empty() || m.url.is_empty()
     })?;
     assert!(!rt.state.m.url.is_empty());
+    assert!(rt.presented("logout-error").is_some());
+    assert!(rt.presented("cancel").is_some());
+    assert_eq!(rt.state.m.personal_pending.edits, 1);
     drop(rt);
     assert!(db.credentials()?.is_some());
     assert_eq!(db.pending()?.len(), 1);
-    assert_eq!(db.personal_pending(None)?.listens, 1);
+    assert_eq!(db.personal_pending()?.edits, 1);
     Ok(())
 }
 
@@ -567,7 +768,7 @@ fn rejected_favorite_can_be_retried_or_discarded() -> Result<()> {
         drop(rt);
         let db = Library::open(profile.dir.path(), None)?;
         assert_eq!(db.is_starred(Media::Song, "track")?, retry);
-        assert!(db.personal_pending(None)?.is_empty());
+        assert!(db.personal_pending()?.is_empty());
     }
     Ok(())
 }

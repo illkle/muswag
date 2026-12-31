@@ -7,6 +7,7 @@ pub enum Section {
     General,
     Playback,
     ServerSync,
+    Diagnostics,
     Logout,
 }
 
@@ -44,6 +45,7 @@ impl Section {
             Self::General => "settings-general",
             Self::Playback => "settings-playback",
             Self::ServerSync => "settings-server-sync",
+            Self::Diagnostics => "settings-diagnostics",
             Self::Logout => "settings-logout",
         }
     }
@@ -184,7 +186,7 @@ impl<I> Model<I> {
     }
 
     pub(super) fn open_settings(&mut self, section: Section) {
-        if self.logging_out {
+        if self.logout_status.is_some() {
             return;
         }
         if self.settings.is_none() {
@@ -195,6 +197,11 @@ impl<I> Model<I> {
             self.check_server();
         }
         self.settings = Some(section);
+        self.diagnostic_stats = None;
+        self.diagnostics = None;
+        if section == Section::Diagnostics {
+            self.send(Request::DiagnosticStats);
+        }
     }
 
     /// Each editor is independent. A partial number in one field must not
@@ -235,22 +242,46 @@ impl<I> Model<I> {
         }
     }
 
+    pub fn playlist_needs_review(&self, id: &str) -> bool {
+        self.playlist_issues
+            .get(id)
+            .is_some_and(|issue| !issue.retrying)
+    }
+
+    pub fn logout_needs_review(&self) -> bool {
+        !self.personal_pending.issues.is_empty()
+            || self
+                .pending_changes
+                .iter()
+                .any(|change| self.playlist_needs_review(change.id()))
+    }
+
     pub(super) fn logout(&mut self, action: Action) {
-        if self.settings != Some(Section::Logout) || self.logging_out {
+        if self.settings != Some(Section::Logout) || self.logout_status.is_some() {
             return;
         }
-        match action {
-            Action::SyncLogout => self.send(Request::SyncLogout),
-            Action::DiscardLogout => self.send(Request::DiscardLogout(
-                self.pending_changes.clone(),
-                self.personal_pending.clone(),
-            )),
+        let request = match action {
+            Action::SyncLogout if !self.logout_needs_review() => Request::SyncLogout,
+            Action::DiscardLogout => {
+                Request::DiscardLogout(self.pending_changes.clone(), self.personal_pending.clone())
+            }
             Action::ConfirmLogout
                 if self.pending_changes.is_empty() && self.personal_pending.is_empty() =>
             {
-                self.send(Request::Logout)
+                Request::Logout
             }
-            _ => (),
+            _ => return,
+        };
+        // Lock the decision immediately, including while publication defers the request.
+        let status = if matches!(request, Request::SyncLogout) {
+            "Syncing changes before logging out…"
+        } else {
+            "Logging out…"
+        };
+        if self.worker.requests.try_send(request).is_ok() {
+            self.logout_status = Some(status);
+        } else {
+            self.error = "Could not log out. Restart the app and try again.".into();
         }
     }
 }

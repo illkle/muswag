@@ -273,6 +273,9 @@ impl Client {
             .with_context(|| {
                 format!("{method} failed. Check your connection and server address")
             })?;
+        if method == "scrobble" && !r.status().is_success() {
+            return Err(ureq::Error::StatusCode(r.status().as_u16()).into());
+        }
         ensure!(
             r.status().is_success(),
             "Unexpected server response. Check your server address"
@@ -311,16 +314,13 @@ impl Client {
             {
                 return Err(crate::personal::StarRefused.into());
             }
-            if method == "scrobble"
-                && body["status"] == "failed"
-                && let Some(code) = body["error"]["code"].as_i64()
-            {
-                use crate::personal::ListenRefused;
-                return Err(match code {
-                    40..=44 | 50 => ListenRefused::Access,
-                    _ => ListenRefused::Rejected,
+            if method == "scrobble" {
+                if body["status"] == "failed"
+                    && let Some(code) = body["error"]["code"].as_i64()
+                {
+                    return Err(crate::personal::ListenRefused::Subsonic(code).into());
                 }
-                .into());
+                bail!("Invalid scrobble response");
             }
             if body["error"]["code"] == 40 {
                 bail!("Sign in again with your username and password or LMS API key")
@@ -876,5 +876,69 @@ fn first_song_page_timeout_does_not_enable_album_fallback() -> Result<()> {
         error.downcast_ref::<ureq::Error>(),
         Some(ureq::Error::Timeout(_))
     ));
+    Ok(())
+}
+
+#[test]
+fn listen_log_distinguishes_timeout_invalid_payload_and_server_error() -> Result<()> {
+    use crate::personal::{ListenFailure, ListenFailureKind, ListenStatus};
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let mut client = Client::new(Credentials::new(
+        &format!("http://{}", server.server_addr()),
+        "fixture",
+        "fixture",
+    )?)?;
+    client.http = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_millis(350)))
+        .build()
+        .into();
+    let dir = tempfile::tempdir()?;
+    let mut db = crate::Library::open(dir.path(), None)?;
+    for (status, body, expected) in [
+        (200, None, "timed out"),
+        (200, Some("private-server-text"), "Invalid JSON"),
+        (
+            200,
+            Some(r#"{"subsonic-response":{"error":{"message":"private-server-text"}}}"#),
+            "Invalid or missing Subsonic",
+        ),
+        (502, Some("private-server-text"), "HTTP 502"),
+        (303, Some("private-server-text"), "HTTP 303"),
+    ] {
+        db.log_listen("song", 1, 32.)?;
+        let listen = db.claim_listen()?.unwrap();
+        let seq = listen.seq;
+        let worker = client.clone();
+        let job = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            let error = worker.scrobble(&listen).unwrap_err();
+            ListenFailure::request(&error, start.elapsed())
+        });
+        let request = server
+            .recv_timeout(Duration::from_secs(3))?
+            .context("no listen")?;
+        if let Some(body) = body {
+            let mut response = tiny_http::Response::from_string(body).with_status_code(status);
+            if status == 303 {
+                response.add_header(tiny_http::Header::from_bytes("Location", "/login").unwrap());
+            }
+            request.respond(response)?;
+        }
+        let failure = job.join().unwrap();
+        assert_eq!(
+            db.fail_listen(seq, failure)?,
+            ListenFailureKind::UnknownOutcome
+        );
+        let rows = db.diagnostics()?;
+        assert!(
+            rows[0].reason.contains(expected),
+            "expected {expected}, got {}",
+            rows[0].reason
+        );
+        assert_eq!(rows[0].status, ListenStatus::Local);
+        assert!(!rows[0].reason.contains("private-server-text"));
+        assert!(db.claim_listen()?.is_none());
+    }
     Ok(())
 }

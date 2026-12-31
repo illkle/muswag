@@ -146,17 +146,74 @@ fn lost_replies(client: &Client, password: &str) -> Result<()> {
         }
         local = saved;
         ensure!(faults.creates.load(SeqCst) == 1, "creation retried");
-        let pending = db.personal_pending(None)?;
         ensure!(
-            matches!(pending.issues.as_slice(), [issue] if issue.listen && !issue.retryable),
-            "lost listen not flagged for review"
+            db.personal_pending()?.is_empty(),
+            "listen blocked user edits"
         );
+        ensure!(db.diagnostics()?.len() == 1, "missing lost reply event");
         ensure!(
             faults.scrobbles.load(SeqCst) == 1 && plays()? == before + 1,
             "lost or repeated scrobble"
         );
     }
-    println!("Passed restart after lost create, append and scrobble responses");
+    // The exact same HTTP 502 may be generated on either side of the
+    // mutation. Observe the actual play count directly on the origin.
+    for (i, flag) in [&faults.gateway_before, &faults.gateway_after]
+        .into_iter()
+        .enumerate()
+    {
+        db.log_listen(
+            &song.id,
+            now.as_millis() as i64 - (2 - i as i64) * 1_200_000,
+            31.,
+        )?;
+        flag.store(true, SeqCst);
+        let app = App::launch(dir.path(), None)?;
+        until("gateway diagnostics", || {
+            let events = db.diagnostics()?;
+            Ok(events.len() == i + 2 && events[0].reason == "HTTP 502 · Bad Gateway")
+        })?;
+        app.quit()?;
+        ensure!(!flag.load(SeqCst), "missed fault injection");
+        ensure!(
+            faults.scrobbles.load(SeqCst) == i + 2,
+            "retried 502 automatically"
+        );
+        ensure!(
+            plays()? == before + 1 + i as i64,
+            "unexpected count after 502"
+        );
+    }
+    println!("Passed identical 502 responses before and after the origin counted a play");
+    let mut app = App::launch(dir.path(), None)?;
+    app.wait("id:row-3")?;
+    app.click("server")?;
+    app.click("diagnostics")?;
+    app.wait("id:errors-day")?;
+    let stats = db.diagnostic_stats()?;
+    ensure!(
+        stats.total == 3 && stats.last_24h == 3,
+        "missing error counts"
+    );
+    app.click("open-log")?;
+    app.wait("id:diagnostic-0")?;
+    app.click("close-log")?;
+    app.click("server-sync")?;
+    app.click("logout")?;
+    app.click("confirm-logout")?;
+    app.wait("id:connect")?;
+    app.quit()?;
+    ensure!(
+        db.credentials()?.is_none()
+            && db.diagnostics()?.is_empty()
+            && db.diagnostic_stats()?.total == 0,
+        "logout did not clear the local session"
+    );
+    ensure!(
+        faults.scrobbles.load(SeqCst) == 3 && plays()? == before + 2,
+        "logout repeated a scrobble"
+    );
+    println!("Passed recovery, diagnostics and logout after lost replies");
     Ok(())
 }
 
@@ -428,7 +485,7 @@ fn favorites(app: &mut App, faults: &Faults, client: &Client, profile: &Path) ->
     app.click("track-star-0")?;
     app.wait("id:track-star-0 label:'Remove Song 1 from favorites'")?;
     until("song favorite saved", || {
-        Ok(db.favorite_page(Media::Song, 0, 1)?.1 == 1 && db.personal_pending(None)?.is_empty())
+        Ok(db.favorite_page(Media::Song, 0, 1)?.1 == 1 && db.personal_pending()?.is_empty())
     })?;
     app.click("Home")?;
     app.wait("id:search-field")?;
@@ -448,7 +505,7 @@ fn favorites(app: &mut App, faults: &Faults, client: &Client, profile: &Path) ->
     }
     app.click("track-star-0")?;
     until("song favorite removed", || {
-        Ok(app.find("id:row-0")?.is_none() && db.personal_pending(None)?.is_empty())
+        Ok(app.find("id:row-0")?.is_none() && db.personal_pending()?.is_empty())
     })?;
 
     // Changes from another client only appear after an explicit refresh while
@@ -470,7 +527,7 @@ fn favorites(app: &mut App, faults: &Faults, client: &Client, profile: &Path) ->
     until("album detail", || fresh(&Resource::Album(album.clone())))?;
     app.click("album-star")?;
     until("album favorite removed", || {
-        Ok(!db.is_starred(Media::Album, album)? && db.personal_pending(None)?.is_empty())
+        Ok(!db.is_starred(Media::Album, album)? && db.personal_pending()?.is_empty())
     })?;
     app.click("server")?;
     app.click("shortcut-Artists")?;
@@ -481,7 +538,7 @@ fn favorites(app: &mut App, faults: &Faults, client: &Client, profile: &Path) ->
     until("artist detail", || fresh(&Resource::Artist(artist.clone())))?;
     app.click("artist-star")?;
     until("artist favorite removed", || {
-        Ok(!db.is_starred(Media::Artist, artist)? && db.personal_pending(None)?.is_empty())
+        Ok(!db.is_starred(Media::Artist, artist)? && db.personal_pending()?.is_empty())
     })?;
     ensure!(
         faults.favorite_reads.load(SeqCst) == favorites + 1,

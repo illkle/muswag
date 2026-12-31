@@ -285,14 +285,19 @@ impl State {
         pending: muswag_library::personal::Pending,
     ) -> Result<()> {
         ensure!(
-            !self.personal_busy(),
-            "Wait for favorite changes and listens to finish"
+            !self.favorite_edits_busy(),
+            "Wait for favorite changes to finish"
         );
         ensure!(
             !self.busy && !self.reading_playlists && self.writes.running.is_none(),
             "Please wait for sync to finish"
         );
-        self.db.logout_all(&expected, &pending)?;
+        if let Err(error) = self.db.logout_all(&expected, &pending) {
+            // A stale confirmation must present the latest snapshot on the next click.
+            self.emit(Event::PersonalPending(self.db.personal_pending()?));
+            self.playlists()?;
+            return Err(error);
+        }
         self.db.save("preferences", &self.prefs)?;
         self.restore()
     }

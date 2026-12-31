@@ -32,6 +32,7 @@ pub(super) fn dialog(d: Option<Dialog>) -> bool {
                 | Dialog::Edit
                 | Dialog::Delete
                 | Dialog::ResetSettings
+                | Dialog::DiagnosticLog
                 | Dialog::AlbumMenu
         )
     )

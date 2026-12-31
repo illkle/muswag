@@ -88,6 +88,8 @@ pub enum Action {
     SignIn,
     ConfirmLogout,
     SyncLogout,
+    OpenDiagnosticLog,
+    ClearDiagnostics,
     DiscardLogout,
     Submit,
     Cancel,
@@ -199,25 +201,43 @@ impl<I> Model<I> {
                 self.save_preferences()
             }
             Action::Settings(section) => self.open_settings(section),
+            Action::OpenDiagnosticLog => {
+                if self.settings == Some(Section::Diagnostics) && self.dialog.is_none() {
+                    self.dialog = Some(Dialog::DiagnosticLog);
+                    self.send(Request::Diagnostics { clear: false });
+                }
+            }
+            Action::ClearDiagnostics => {
+                if self.dialog == Some(Dialog::DiagnosticLog) {
+                    self.send(Request::Diagnostics { clear: true });
+                    self.send(Request::DiagnosticStats);
+                }
+            }
             Action::ResetSettings => {
                 if self.settings.is_some()
                     && self.settings != Some(Section::Logout)
-                    && !self.logging_out
+                    && self.logout_status.is_none()
                 {
                     self.dialog = Some(Dialog::ResetSettings);
                 }
             }
             Action::Cancel if self.dialog == Some(Dialog::ResetSettings) => self.dialog = None,
+            Action::Cancel if self.dialog == Some(Dialog::DiagnosticLog) => {
+                self.dialog = None;
+                self.diagnostics = None;
+            }
             Action::Zoom(step) => self.change_zoom(step),
             Action::ConfirmLogout | Action::SyncLogout | Action::DiscardLogout => self.logout(a),
             Action::Cancel if self.settings.is_some() => {
-                if self.logging_out {
+                if self.logout_status.is_some() {
                     return;
                 }
                 if self.settings == Some(Section::Logout) {
                     self.settings = Some(Section::ServerSync);
                 } else {
                     self.settings = None;
+                    self.diagnostic_stats = None;
+                    self.diagnostics = None;
                     self.form = Form::default();
                 }
             }

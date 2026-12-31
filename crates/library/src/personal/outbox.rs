@@ -37,30 +37,38 @@ impl Client {
                 ("time", &listen.started.to_string()),
             ],
         )
-        .map_err(|error| {
-            if matches!(
-                error.downcast_ref::<ureq::Error>(),
-                Some(ureq::Error::StatusCode(401 | 403))
-            ) {
-                ListenRefused::Access.into()
-            } else {
-                error
+        .map_err(|error| match error.downcast_ref::<ureq::Error>() {
+            Some(ureq::Error::StatusCode(status @ (401 | 403))) => {
+                ListenRefused::Http(*status).into()
             }
+            _ => error,
         })?;
         Ok(())
     }
 }
 #[derive(Debug)]
 pub enum ListenRefused {
-    Access,
-    Rejected,
+    Http(u16),
+    Subsonic(i64),
+}
+impl ListenRefused {
+    pub fn access_denied(&self) -> bool {
+        matches!(self, Self::Http(401 | 403) | Self::Subsonic(40..=44 | 50))
+    }
 }
 impl std::fmt::Display for ListenRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Access => "Listen sync paused. Check your login and scrobbling permissions.",
-            Self::Rejected => "The server rejected a listen. Review it in Library sync.",
-        })
+        match self {
+            Self::Http(code) => write!(f, "HTTP {code} · Access denied"),
+            Self::Subsonic(code) => {
+                let reason = match code {
+                    40..=44 | 50 => "Access denied",
+                    70 => "Track not found",
+                    _ => "Server rejected the listen",
+                };
+                write!(f, "Subsonic {code} · {reason}")
+            }
+        }
     }
 }
 impl std::error::Error for ListenRefused {}
@@ -91,40 +99,32 @@ pub fn not_sent(error: &anyhow::Error) -> bool {
         _ => false,
     }
 }
+/// Only user edits require confirmation at logout. Listen delivery is best effort.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pending {
     pub edits: i64,
     pub oldest_edit: Option<SystemTime>,
-    pub listens: i64,
     pub issues: Vec<Issue>,
     last_edit: i64,
-    last_listen: i64,
 }
 impl Pending {
     pub fn is_empty(&self) -> bool {
-        self.edits == 0 && self.listens == 0
+        self.edits == 0
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issue {
     pub revision: i64,
-    pub listen: bool,
-    pub retryable: bool,
     pub title: String,
 }
 
-pub(super) const PENDING_LISTENS: &str = "SELECT count(*),coalesce(max(seq),0) FROM listens
-     WHERE delivery='pending' OR delivery='uncertain' OR delivery='rejected'";
-
-pub(crate) fn pending(db: &rusqlite::Connection, sending: Option<i64>) -> Result<Pending> {
+pub(crate) fn pending(db: &rusqlite::Connection) -> Result<Pending> {
     let (edits, last_edit, oldest) = db.query_row(
         "SELECT count(*),coalesce(max(revision),0),unixepoch(min(changed),'subsec')
          FROM favorite_edits",
         [],
         |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<f64>>(2)?)),
     )?;
-    let (listens, last_listen) =
-        db.query_row(PENDING_LISTENS, [], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let mut issues = Vec::new();
     if edits > 0 {
         let mut rejected = db.prepare(
@@ -142,39 +142,17 @@ pub(crate) fn pending(db: &rusqlite::Connection, sending: Option<i64>) -> Result
         while let Some(row) = rows.next()? {
             issues.push(Issue {
                 revision: row.get(0)?,
-                listen: false,
-                retryable: true,
                 title: row.get(1)?,
             });
         }
-    }
-    let mut uncertain = db.prepare(
-        "SELECT l.seq,coalesce(json_extract(s.data,'$.title'),json_extract(d.data,'$.title'),l.song),
-             datetime(l.started/1000,'unixepoch','localtime'),l.delivery='rejected'
-         FROM listens l LEFT JOIN songs s ON s.id=l.song
-         LEFT JOIN favorite_info d ON d.kind='song' AND d.id=l.song
-         WHERE (l.delivery='uncertain' OR l.delivery='rejected') AND l.seq IS NOT ?
-         ORDER BY l.seq LIMIT 50",
-    )?;
-    for row in uncertain.query_map([sending], |r| {
-        Ok(Issue {
-            revision: r.get(0)?,
-            listen: true,
-            retryable: r.get(3)?,
-            title: format!("{} · {}", r.get::<_, String>(1)?, r.get::<_, String>(2)?),
-        })
-    })? {
-        issues.push(row?);
     }
     Ok(Pending {
         edits,
         oldest_edit: oldest
             .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
             .map(|age| UNIX_EPOCH + age),
-        listens,
         issues,
         last_edit,
-        last_listen,
     })
 }
 
@@ -194,8 +172,8 @@ impl Library {
             [],
         )?)
     }
-    pub fn personal_pending(&self, sending: Option<i64>) -> Result<Pending> {
-        pending(&self.db, sending)
+    pub fn personal_pending(&self) -> Result<Pending> {
+        pending(&self.db)
     }
     pub fn fail_star(&self, revision: i64, refused: bool) -> Result<()> {
         self.db.execute(
@@ -211,24 +189,7 @@ impl Library {
         Ok(())
     }
     pub fn resolve_issue(&self, issue: &Issue, retry: bool) -> Result<()> {
-        if issue.listen {
-            ensure!(
-                !retry || issue.retryable,
-                "Cannot resend an unconfirmed listen"
-            );
-            self.db.execute(
-                "UPDATE listens SET delivery=? WHERE delivery=? AND seq=?",
-                params![
-                    if retry { "pending" } else { "local" },
-                    if issue.retryable {
-                        "rejected"
-                    } else {
-                        "uncertain"
-                    },
-                    issue.revision
-                ],
-            )?;
-        } else if retry {
+        if retry {
             self.db.execute(
                 "DELETE FROM star_failures WHERE revision=?",
                 [issue.revision],
@@ -404,14 +365,16 @@ impl Library {
             )
             .optional()?)
     }
-    pub fn reject_listen(&self, seq: i64) -> Result<()> {
-        self.db
-            .execute("UPDATE listens SET delivery='rejected' WHERE seq=?", [seq])?;
-        Ok(())
+    pub fn queued_listens(&self) -> Result<i64> {
+        Ok(self.db.query_row(
+            "SELECT count(*) FROM listens WHERE delivery='pending'",
+            [],
+            |row| row.get(0),
+        )?)
     }
     pub fn finish_listen(&self, seq: i64, confirmed: bool) -> Result<()> {
         self.db.execute(
-            "UPDATE listens SET delivery=? WHERE seq=?",
+            "UPDATE listens SET delivery=? WHERE seq=? AND delivery='uncertain'",
             params![if confirmed { "confirmed" } else { "pending" }, seq],
         )?;
         Ok(())
